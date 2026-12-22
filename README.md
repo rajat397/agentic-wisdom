@@ -23,6 +23,8 @@ Wisdom is whatever survives those boundaries with authority.
 | [docs/04-evidence-from-kodand.md](docs/04-evidence-from-kodand.md) | Measured state of the predecessor, with numbers and sources |
 | [docs/05-open-questions.md](docs/05-open-questions.md) | Pre-registered questions, their cheapest decisive test, and kill signals |
 | [docs/06-decisions.md](docs/06-decisions.md) | Decided, pending, rejected - with reasons |
+| [docs/07-product-thesis.md](docs/07-product-thesis.md) | The category attempt: the claim, the vocabulary, the moat stack, the falsifiable world-change test |
+| [docs/08-roadmap.md](docs/08-roadmap.md) | Gated rungs R0-R4: ambition sets direction, evidence sets pace |
 | [docs/PROGRAM-STATE.md](docs/PROGRAM-STATE.md) | Durable session checkpoint: current phase, next move, resume pointers |
 | [docs/reference/kodand-agent-feedback.md](docs/reference/kodand-agent-feedback.md) | The original agent-feedback design note (source spec, copied from kodand) |
 

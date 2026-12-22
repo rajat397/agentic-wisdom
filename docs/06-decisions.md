@@ -29,6 +29,20 @@ Append-only. Each entry: date, decision, reason, and what would reopen it.
   hot path is SQLite C plus model weights. Reopen on any trigger.
 - **D7 (2026-12-23): docs before code.** This repo is the durable discussion
   until the protocol spec exists.
+- **D8 (2026-12-23, user): the ambition is category-defining, not a toy.**
+  Success = the agentic world adopts the vocabulary, the protocol and the
+  eval standard for memory. Recorded in
+  [07-product-thesis.md](07-product-thesis.md). Reopen only if the user
+  narrows the goal.
+- **D9 (2026-12-23): the deliverable is protocol + reference implementation +
+  eval standard, in that order of durability.** The spec is written to be
+  publishable from v0.1 (language-neutral, conformance-testable). Reason:
+  whoever defines vocabulary and measurement defines the paradigm; features
+  are absorbed. Reopen if no external implementer interest emerges by R3.
+- **D10 (2026-12-23): ambition sets direction, evidence sets pace** - the
+  gated rungs in [08-roadmap.md](08-roadmap.md). No rung skipped because the
+  vision is exciting; each has a gate and a kill signal. Reopen never
+  (this is the discipline that keeps the ambition honest).
 
 ## Pending (defaults set, user confirmation needed)
 

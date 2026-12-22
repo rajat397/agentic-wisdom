@@ -4,13 +4,17 @@ Durable checkpoint. Read this first at session start; update it at the end.
 
 ## Current phase
 
+R0 of [08-roadmap.md](08-roadmap.md): name the category and prove the loop.
 Protocol design (intent-driven-build Phase 1-4). No code exists.
 
 ## Current task
 
-Turn the design discussion in this repo into a protocol spec: datom schema,
-the five operations, trust taxonomy, paging policy - then pick the first
-vertical slice.
+Write the publishable protocol spec v0.1 AND the wisdom-bench metric
+definitions (what would make the world change its mind), then build the
+first reference slice on opencode and dogfood it for a week.
+
+Ambition is now a constraint (D8): the artifact is protocol + reference
+implementation + eval standard, not a private utility.
 
 ## Open questions
 
