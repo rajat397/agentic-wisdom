@@ -10,9 +10,14 @@ Protocol design (intent-driven-build Phase 1-4). No code exists.
 ## Current task
 
 Protocol spec v0.1 written (docs/09, 2186 lines, 76 conformance tests),
-landscape researched (docs/10), gap map done (docs/11). Next: adversarial
-review of the spec, resolve findings, then the R0 reference slice on
-opencode and a one-week dogfood.
+landscape researched (docs/10), gap map done (docs/11), adversarial review
+done (docs/12: PARTIAL, 0 P0, 4 P1, 17 P2, 9 P3).
+
+**AWAITING USER CONFIRMATION** on the review findings before fixing them.
+Proposed order: F1 retract bound -> F2 freshness rule -> F3 import trust ->
+F4 handoff tiers -> P2 batch.
+
+After fixes: build the R0 reference slice on opencode and dogfood one week.
 
 Ambition is now a constraint (D8): the artifact is protocol + reference
 implementation + eval standard, not a private utility.
