@@ -9,9 +9,10 @@ Protocol design (intent-driven-build Phase 1-4). No code exists.
 
 ## Current task
 
-Write the publishable protocol spec v0.1 AND the wisdom-bench metric
-definitions (what would make the world change its mind), then build the
-first reference slice on opencode and dogfood it for a week.
+Protocol spec v0.1 written (docs/09, 2186 lines, 76 conformance tests),
+landscape researched (docs/10), gap map done (docs/11). Next: adversarial
+review of the spec, resolve findings, then the R0 reference slice on
+opencode and a one-week dogfood.
 
 Ambition is now a constraint (D8): the artifact is protocol + reference
 implementation + eval standard, not a private utility.
@@ -30,10 +31,10 @@ implementation + eval standard, not a private utility.
 
 ## Next move
 
-Write `docs/07-protocol-spec.md` (or `protocol/` directory) covering:
-datom schema with both time axes, trust field, the five ops with their
-inputs/outputs, paging budget policy, expiry/erasure, and the harness hook
-mapping for the first harness (opencode, pending P2).
+Write `docs/09-protocol-spec.md` v0.1 (publishable): datom schema with both
+time axes, trust field, the five ops with inputs/outputs, paging budget
+policy, expiry/erasure, harness profile - plus the wisdom-bench metric
+definitions. Then the opencode reference slice (pending P2/P3).
 
 ## Resume pointers
 

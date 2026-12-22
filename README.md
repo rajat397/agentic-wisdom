@@ -25,9 +25,13 @@ Wisdom is whatever survives those boundaries with authority.
 | [docs/06-decisions.md](docs/06-decisions.md) | Decided, pending, rejected - with reasons |
 | [docs/07-product-thesis.md](docs/07-product-thesis.md) | The category attempt: the claim, the vocabulary, the moat stack, the falsifiable world-change test |
 | [docs/08-roadmap.md](docs/08-roadmap.md) | Gated rungs R0-R4: ambition sets direction, evidence sets pace |
+| [docs/09-protocol-spec.md](docs/09-protocol-spec.md) | Protocol spec v0.1: datoms, trust, five ops, paging, erasure, concurrency, harness profile, wire surface, conformance tests, wisdom-bench metrics |
+| [docs/10-landscape-research.md](docs/10-landscape-research.md) | Verified external landscape: harness hook surfaces and transcripts, prior art, protocols, benchmarks |
+| [docs/11-gap-map.md](docs/11-gap-map.md) | Nine gaps nobody owns, why they persist, and the conversations worth joining |
 | [docs/PROGRAM-STATE.md](docs/PROGRAM-STATE.md) | Durable session checkpoint: current phase, next move, resume pointers |
 | [docs/reference/kodand-agent-feedback.md](docs/reference/kodand-agent-feedback.md) | The original agent-feedback design note (source spec, copied from kodand) |
 
 ## Status
 
-Pre-code. Protocol design in progress. No implementation exists yet.
+Pre-code. Protocol spec v0.1 written; landscape researched; gap map done.
+No implementation exists yet.

@@ -1,0 +1,47 @@
+# 11 - Gap map and conversations to join
+
+Provenance: `scout-gap-analyst` subagent, 2026-12-23, read-only over this repo
+plus verified web checks (MCP discussion #2687, SEP-2342, UMP repo, Neo4j
+TCK, LongMemEval). Confidence: H = primary source read, M = summary or
+inference, L = unverified. Citations `[10:C]` = docs/10 section C.
+
+## 1. The gaps
+
+| # | Gap (authority / provenance / trust / paging / portability) | Closest today and how close | Why it persists | Minimum artifact to own it | Evidence needed before claiming | Conf |
+|---|---|---|---|---|---|---|
+| 1 | **The record is not the authority**: no plane keeps both time axes plus provenance as primary truth and treats every index as a rebuildable, paged view. | Zep/Graphiti is close on time (`t_valid/t_invalid`, `t'_created/t'_expired`, invalidate never delete) [10:C]; UMP is close in spec (bi-temporal `valid_at` at L2) [10:D]. Neither publishes a log-over-index authority guarantee. | Technical: as-of queries on two axes are real work. Incentive: buyers reward recall, not history. | R0 slice: delete every derived index, rebuild from the log, answer the same as-of queries identically. | Rebuild-equivalence test + M1 stale-return rate + conformance A [09 §15A]. | H prior / M close |
+| 2 | **Trust is not derived from channel of origin**, so untrusted input has no authority class. | Nobody in the survey [10: implication 4]. Adjacent: UMP L3 signed integrity proves *who signed*, not *which channel* [10:D]. | Nobody-noticed; a trust model makes demos return less. | Channel map + normative verdict `rely/caution/quote_only/deny` [09 §8], demoed on a real poisoned tool output: quoted, never promoted. | M2 poison rejection **and** false-rejection rate [09 §16.3]; Q8 kill signal [05]. | H |
+| 3 | **Revocation is not a first-class authority act**: no auditable demotion and non-redelivery path. | Graphiti: contradiction invalidation, no quarantine [10:C]. Provenant Memory: supersede/contest/revoke, revision recovery 100% vs 25% [10:E]. UMP: revise/forget in spec [10:D]. | Technical: delivered context cannot be un-delivered; revocation must purge indexes, briefs, handoffs and stay auditable. Incentive: harness memory tools push expiry to the app [10:B]. | Revocation datoms + `deny` + replay proving a revoked item is never redelivered, with an erasure receipt [09 §11]. | M1 "returned despite revocation", M7 demotion rate, §11.4 erasure verification. | H |
+| 4 | **Portability of authority**: provenance and trust do not travel across harness boundaries. | UMP is the closest protocol (portable record, MCP/HTTP/file bindings) [10:D], but single-author, no second implementer (docs/10 unknown 6). Harnesses each keep only their own memory [10:B]. | Incentive: vendors cannot be Switzerland and don't want to [07]. Technical: transcript heterogeneity (opencode SQLite, Claude/Codex JSONL, Cursor hidden). | Second harness adapter + JSONL export/import; one real project moved A->B->A (R1). | M6 portability fidelity; Q9 cross-harness reuse >= 1 (R1 gate). | H |
+| 5 | **No standard handoff artifact**: authority transfer across a context boundary is unbudgeted and unmeasured. | Every harness has subagent spawn, but as an internal mechanism with no artifact schema, trust fields or budget [02; 10:A1]. UMP has no handoff op. | Technical: smallest sufficient artifact unsolved (Q5). Nobody-noticed. | `handoff` op emitting the six-field brief at a fixed budget [09 §9.5], consumed by a blank-slate subagent. | M3 handoff success vs transcript replay and raw parent context at equal budget [09 §16.4]; Q5 kill signal. | H landscape / M why |
+| 6 | **Auditability for regulated buyers**: cannot reconstruct what an agent believed, when, on whose authority, or verify an erasure without the vendor. | cognee: provenance in relational store; Zep: non-lossy episode provenance; Claude Code: local transcripts [10:B-C]. Pieces exist; no audited belief log with erasure receipts. | Incentive: compliance is a later paid surface [07 moat 4; 08 R4]. Technical: erasure vs auditability, resolved by hash chain + crypto-shredding [09 §11.3]. | Auditor-runnable offline verifier over an exported log [09 §11.4, §20.5]. | Independent verifier passes on an export; retention/legal hold configured; v0.1 claims no certification. | H prior / M incentive |
+| 7 | **Multi-writer authority**: concurrent agents have no ownership or conflict record; belief degrades to last-write-wins. | Letta: anti-pattern, blocks are LWW, documented [10:C]. Graphiti: contradiction invalidation. Neo4j TCK Gold covers multi-agent sharing on a vendor model [10:D]. | Technical: one SQLite writer is easy; merging logs with leases and fencing is hard. Incentive: parallel agents sell; conflict UX does not. | Ownership + conflict records + resolution datoms [09 §8.6]; two concurrent sessions on overlapping facts. | M5 lost updates = 0 across 2-10 writers [09 §16.6]; C-206 (LWW across owners = conformance failure). | H |
+| 8 | **Eval vocabulary measures recall accuracy**, not whether memory changed a decision, went stale, or was revoked. | LongMemEval/LoCoMo are de facto but scoring-target sensitive and confounded [10:E]. Provenant Memory is closest to decision-relevant reporting (stale 19.4->10.9%, revision recovery 100% vs 25%). | Technical: counterfactual attribution is expensive. Incentive: leaderboard culture. | Executable wisdom-bench M1-M8 with FTS baseline and pre-registered kill signals [09 §16] (R2). | Beat baseline on M1/M2/M4 without losing recall quality (R2 gate); a third party cites the eval [07]. | M |
+| 9 | **Local custody of authority**: local-first storage exists, but portable local beliefs with verified erasure are neither offered by hosted products nor audited in local ones. | Local: MCP memory server, Mnemosyne, UMP reference server, Claude Code files [10:C]. Hosted opposite: Mem0 platform, Zep Cloud, supermemory, Letta Cloud. | Incentive: hosted memory is the business model. Technical: privacy + erasure + audit, then team sync [09 §12.5]. | Reference slice with the network disabled: no telemetry, project isolation, erasure receipt [09 §20.2]. | Offline run; packet capture showing no outbound traffic; export round-trip; erasure verification. | H options / M why |
+
+**Sequencing:** gaps 1, 2, 3, 7 are the R0 protocol core; 5 is gated by
+Q5-Q7; 4 is the R1 gate; 8 is the R2 gate and the real standard-position
+lever; 6 and 9 are held from day one and monetized at R4.
+
+## 2. Conversations worth joining
+
+| # | Conversation | Where | What is debated | What we could contribute | Priority |
+|---|---|---|---|---|---|
+| 1 | **MCP memory standard** | modelcontextprotocol/modelcontextprotocol discussion #2687 (closed to replies 2026-09-25), SEP-2342 (closed), extension proposal #3564 | Whether MCP should define memory at all. Maintainers: not until providers converge; a middle path sketched: standardize only the contract - search returns source/provenance, invalidate/forget, receipts, envelope (subject, type, scope, source, valid_from, valid_to, confidence, provenance). | Our mandatory recall payload + five ops **is** that narrow contract. Post it with the conformance suite on #3564 or its successor. | P0 |
+| 2 | **MIF (Memory Interchange Format)** | varun29ankuS/mif-spec (spec v2.0 draft) | Minimal interchange envelope, vendor extensions, round-trip preservation, PII redaction. | Extension proposal: bitemporal + trust-class fields; or implement MIF export and publish a field-loss report. | P0 |
+| 3 | **UMP** | edihasaj/universal-memory-protocol; universalmemoryprotocol.io | Record shape, L0-L3 conformance, signed integrity, injection-resistant rehydration. Single-author adoption. | Independent conformance run; an issue arguing signed integrity proves authorship, not channel-of-origin trust; cross-import test. | P1 |
+| 4 | **Neo4j agent-memory TCK** | neo4j-labs/agent-memory-tck | Cross-language conformance via HTTP bridge; Bronze-Platinum tiers; how much is Neo4j-specific. | An adapter for our slice; revocation/trust/conflict scenarios (absent from the landscape). | P1 |
+| 5 | **LongMemEval / -V2** | xiaowu0162/LongMemEval, /LongMemEval-V2 | Which abilities count (knowledge updates, abstention, temporal); scoring; agentic-context V2. | Adversarial knowledge-update/revocation slice with a pre-registered scoring target; replicate the scoring-target sensitivity result. | P1 |
+| 6 | **Graphiti/Zep OSS** | github.com/getzep/graphiti | Temporal KG semantics, invalidation, episode provenance. | A semantics cross-map of datom fields; ask where channel provenance and trust would live. | P2 |
+| 7 | **opencode plugin ecosystem** | opencode.ai docs + local plugin typings | Plugin hooks, compaction, context injection. | The R0 reference plugin + transcript ingester - dogfood, not standards. | P0 dogfood |
+
+## 3. Needs verification
+
+- MCP #3564 state and whether #2687's closure moved the conversation elsewhere.
+- MIF repo activity after the SEP closed; any provider adoption.
+- UMP adoption beyond one author; whether its conformance suite is independent.
+- Licenses of Graphiti, Mem0, MemoryOS, A-MEM; Graphiti repo URL.
+- opencode plugin/docs URL; hook reliability in every path.
+- Cursor transcript path/format and Memories status; Codex hook wiring.
+- LoCoMo, MemoryAgentBench, PersonaMem-v2 repo URLs.
+- Whether any harness vendor has shipped portable belief export since 2026-12 (the R3 kill signal).
