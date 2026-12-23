@@ -13,10 +13,12 @@ from .errors import (
     OWNER_REQUIRED,
     PROMOTION_DENIED,
     TARGET_NOT_FOUND,
+    SECRET_BLOCKED,
     TRUST_ESCALATION,
     UNAUTHORIZED,
     WisdomError,
 )
+from .scope import find_secret
 from .paging import (
     QUOTE_PREFIX,
     RUNG_ORDER,
@@ -56,6 +58,11 @@ def _build_datoms(req):
     for obs in req.get("observations", []):
         if "e" not in obs or "a" not in obs or "v" not in obs:
             raise WisdomError(INVALID_REQUEST, "observation needs e, a, v")
+        secret = find_secret(obs["v"])
+        if secret:
+            raise WisdomError(
+                SECRET_BLOCKED, f"a {secret}-shaped secret was blocked at the write boundary"
+            )
         if obs.get("trust") is not None and obs["trust"] != derived:
             raise WisdomError(
                 TRUST_ESCALATION,
