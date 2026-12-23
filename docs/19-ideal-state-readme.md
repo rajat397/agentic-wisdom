@@ -52,31 +52,31 @@ remember, no daemons to babysit. If it cannot help, it gets out of the way.
 
 ## How people use it
 
-**Developers.** Your agent stops re-discovering your project every morning.
-Switch from one harness to another and keep the mind, not just the files:
-`wisdom export | wisdom import` moves beliefs, trust and history intact. A
-mistake you corrected once does not come back.
+**Developers.** The morning brief carries yesterday's decisions, the failing
+test and your corrections, so work starts in the first minute. Switch
+harnesses and keep the mind, not just the files. A fixed mistake stays fixed.
+*(Buys: 10-20 fewer orientation minutes per day and fewer regressions [est].)*
 
-**Agents and subagents.** Every fresh context starts with a brief instead of
-a blank slate, and a six-field handoff instead of a transcript. Untrusted
-tool output is quoted as data, never promoted to belief. An agent can ask
-"what do I know, how sure am I, and who says so?" and get an answer with
-receipts.
+**Agents and subagents.** A six-field handoff in ~1.5k tokens instead of a
+50k-token transcript; untrusted tool output quoted as data, never promoted.
+*(Buys: ~90% fewer tokens per spawn and no contradictory edits [est].)*
 
-**Startups.** Ship governed memory without building it: embed the protocol,
-inherit the conformance suite, and put the wisdom-bench badge in your own
-README. Your customers' security reviews ask "where does memory live and can
-we get it out?" - the answer is already audited.
+**Startups.** Embed the protocol instead of building memory: conformance
+badge, wisdom-bench numbers, and the security review already answered -
+"local, exportable, erasable with a receipt". *(Buys: 2-6 engineer-months and
+a shorter enterprise sales cycle [est].)*
 
-**Companies and teams.** One authority-bearing log per project or team,
-many agents as writers with ownership and merge rules. Stale facts retire
-themselves; conflicting beliefs surface instead of silently overwriting;
-retention and erasure policy are configuration, not cleanup.
+**Companies and teams.** One authority-bearing log per project: support
+continuity across channels, parallel agents without lost updates,
+postmortems that stay useful at 3am, onboarding on day one, audit prep as a
+query instead of a scramble.
 
-**Enterprises and regulated industries.** Air-gapped by default: SQLite,
-plain files, no network on the recall path. An offline verifier proves the
-log's integrity and every erasure receipt to an auditor without the vendor.
-Retention classes, legal holds, crypto-shredding and export are first-class.
+**Enterprises and regulated industries.** Air-gapped, offline-verified,
+with retention classes, legal holds, crypto-shredding and erasure receipts.
+*(Buys: agent deployments that stop being blocked by "we cannot explain what
+it knew".)*
+
+Long version with the arithmetic: [20-real-world-value.md](20-real-world-value.md).
 
 ## The eval standard
 
