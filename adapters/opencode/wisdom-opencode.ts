@@ -54,6 +54,7 @@ function call(directory: string, op: string, sessionID: string, request: unknown
 }
 
 const briefs = new Map<string, string>()
+const lastPrompt = new Map<string, string>()
 
 function harness() {
   return { id: "opencode", version: process.env.OPENCODE_VERSION || "1.18.35" }
@@ -125,11 +126,31 @@ export const WisdomOpencode: Plugin = async ({ directory }) => {
         log(`event error: ${e?.message ?? e}`)
       }
     },
+    "chat.message": async (input: any, output: any) => {
+      try {
+        if (!optedIn()) return
+        const text = (output?.parts ?? [])
+          .filter((p: any) => p?.type === "text" && typeof p?.text === "string")
+          .map((p: any) => p.text)
+          .join("\n")
+        if (!text.trim()) return
+        lastPrompt.set(input.sessionID, text)
+        // Lazy prime: resumed or pre-existing sessions never saw session.created.
+        if (!briefs.has(input.sessionID)) primeBrief(directory, input.sessionID, text)
+      } catch (e: any) {
+        log(`chat.message error: ${e?.message ?? e}`)
+      }
+    },
     "experimental.chat.system.transform": async (input: any, output: any) => {
       try {
         if (!optedIn()) return
         const sessionID = input?.sessionID
-        const brief = sessionID ? briefs.get(sessionID) : undefined
+        if (!sessionID) return
+        if (!briefs.has(sessionID)) {
+          const prompt = lastPrompt.get(sessionID)
+          if (prompt) primeBrief(directory, sessionID, prompt)
+        }
+        const brief = briefs.get(sessionID)
         if (brief) output.system.push(brief)
       } catch (e: any) {
         log(`system.transform error: ${e?.message ?? e}`)

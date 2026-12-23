@@ -14,10 +14,16 @@ Code in `wisdom/` (Python, stdlib, SQLite+FTS5), TDD one failing test at a time:
 - `wisdom/canonical.py` - canonical JSON: key sort, NFC, JCS number forms, UTF-16 key order (4 tests).
 - `wisdom/datom.py` - content-addressed datom id; matches the spec vector `sha256:5de825e6...` (2 tests).
 - `wisdom/txlog.py` - append-only SQLite log with hash chain, contiguous `tx_seq`, tamper detection over stored bytes, duplicate no-op, derived FTS5 view with digest-verified rebuild (4 tests).
-- `wisdom/errors.py`, `wisdom/channel.py`, `wisdom/ops.py` - typed error codes, trust by channel (unknown fails closed), `checkpoint` op with provenance validation and the trust-ceiling rule (3 tests).
-- 13 tests green total. Next per [13-R0-slice-plan.md](13-R0-slice-plan.md): recall + paging (budget, mandatory payload, tiers), then CLI, then the opencode adapter.
+- `wisdom/errors.py`, `wisdom/channel.py`, `wisdom/ops.py` - typed error codes, trust by channel (unknown fails closed), `checkpoint` and `recall` ops with provenance validation, trust ceiling, budgeted paging, mandatory payload (4 tests).
+- `wisdom/paging.py` - rank/render/fit into a token budget (`approx:chars/4`), freshness R0 subset, authority verdicts.
+- `wisdom/cli.py` + `__main__.py` - JSON stdin/stdout contract, exit codes 0/2/3; `init`, `checkpoint`, `recall`, `ingest` (3 tests).
+- `wisdom/ingest.py` - read-only opencode transcript ingester, idempotent per session (1 test).
+- `tests/test_properties.py` - hypothesis property guards (canonical fixed point, key-order invariance, datom id ignores log coordinates).
+- **20 tests green.** `wisdom` installed (`pip --user -e`), opencode plugin installed at `~/.config/opencode/plugins/wisdom-opencode.ts` (auto-loaded, no config edit), adapter documented in `adapters/opencode/`.
 
-**Open flag for the user:** the next rung after recall is installing the opencode plugin into the live harness config (`~/.config/opencode/plugin`) - that touches global config and needs consent.
+**Dogfood target - needs correction:** `/home/rajat/development` has **0** opencode sessions. Real sessions: `/home/rajat/Documents/Default Project` 1051, `/home/rajat` 393, `/home/rajat/agentic-memory-workspace` 53. A first real-trace ingest (36 sessions / 80 parts, read-only) into `/tmp/opencode/wisdom-traces` worked and recall returns real transcript text.
+
+**Next:** pick the dogfood repo with real sessions, smoke-test the plugin in a live opencode session, then `commit`/`forget`/`handoff` ops and the wisdom-bench measurement loop.
 
 Spec v0.1 is at 2,469 lines / 83 conformance tests after adversarial rounds.
 Import trust decided as D11/D12 in [06-decisions.md](06-decisions.md).
