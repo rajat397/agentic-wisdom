@@ -9,15 +9,22 @@ Protocol design (intent-driven-build Phase 1-4). No code exists.
 
 ## Current task
 
-Protocol spec v0.1 written (docs/09, 2186 lines, 76 conformance tests),
-landscape researched (docs/10), gap map done (docs/11), adversarial review
-done (docs/12: PARTIAL, 0 P0, 4 P1, 17 P2, 9 P3).
+Protocol spec v0.1 iterated through two adversarial fix rounds:
+- docs/09 is at 2,418 lines with 82 conformance tests (was 2,186 / 76).
+- Round 1 review (docs/12): PARTIAL, 0 P0, 4 P1, 17 P2, 9 P3 - all fixed.
+- Round 2 focused verification: 2 of 4 P1s fully resolved; 8 of 11 new
+  findings fixed; `C-605b` added.
+- Landscape researched (docs/10), gap map done (docs/11).
 
-**AWAITING USER CONFIRMATION** on the review findings before fixing them.
-Proposed order: F1 retract bound -> F2 freshness rule -> F3 import trust ->
-F4 handoff tiers -> P2 batch.
+**AWAITING USER DECISION on two semantic questions (ASK items):**
+1. Import role: `owner` only, or `owner or user`? (Default: owner only -
+   the `user` channel is the top trust class, so owner-or-user makes the
+   import trust cap useless on that path.)
+2. Cap release: an explicit owner re-endorsement datom (default), or treat
+   an owner-performed import as itself the endorsement and drop the cap
+   (ADR-015's own reevaluation path - simpler)?
 
-After fixes: build the R0 reference slice on opencode and dogfood one week.
+After those: build the R0 reference slice on opencode and dogfood one week.
 
 Ambition is now a constraint (D8): the artifact is protocol + reference
 implementation + eval standard, not a private utility.
@@ -26,7 +33,8 @@ implementation + eval standard, not a private utility.
 
 - All ten in [05-open-questions.md](05-open-questions.md); Q6, Q7, Q8 gate
   the spec.
-- Pending user decisions P1-P4 in [06-decisions.md](06-decisions.md).
+- P1-P4 in [06-decisions.md](06-decisions.md) were proceeded on by default
+  (ladder, opencode first, Python slice, spec before code).
 
 ## Decisions so far
 
@@ -36,13 +44,12 @@ implementation + eval standard, not a private utility.
 
 ## Next move
 
-Write `docs/09-protocol-spec.md` v0.1 (publishable): datom schema with both
-time axes, trust field, the five ops with inputs/outputs, paging budget
-policy, expiry/erasure, harness profile - plus the wisdom-bench metric
-definitions. Then the opencode reference slice (pending P2/P3).
+Resolve the two ASK items (user), then either a third focused verification
+of docs/09 or proceed to the opencode reference slice - whichever the user
+prefers.
 
 ## Resume pointers
 
-- Predecessor evidence: [04-evidence-from-kodand.md](04-evidence-from-kodand.md)
-- Source spec: [reference/kodand-agent-feedback.md](reference/kodand-agent-feedback.md)
+- Spec: [09-protocol-spec.md](09-protocol-spec.md) · Review record: [12-spec-adversarial-review.md](12-spec-adversarial-review.md)
+- Evidence: [04-evidence-from-kodand.md](04-evidence-from-kodand.md) · Source spec: [reference/kodand-agent-feedback.md](reference/kodand-agent-feedback.md)
 - Predecessor repo: `/home/rajat/kodand` (untouched, dirty tree as of 2026-12-23)

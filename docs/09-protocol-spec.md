@@ -25,8 +25,9 @@ Unlabelled prose is either a normative requirement or design rationale - never a
 empirical claim. No benchmark number appears in this document unless it is
 [measured] and cited.
 
-**Normative scope.** Sections 6-14 are normative. Sections 1-5 and 18-25 are the
-design record (informative for implementers, binding for this project's decisions).
+**Normative scope.** Sections 6-17 are normative (including the metric definitions
+in §16 and the open-decision defaults in §17). Sections 1-5 and 18-25 are the design
+record (informative for implementers, binding for this project's decisions).
 Appendices are normative only where explicitly stated. Each MUST has a conformance
 test ID in §15.
 
@@ -53,7 +54,7 @@ stay exact. These constraints are irreducible for this context and are derived i
 The predecessor system proved the failure mode: [measured] **69 memories across six
 real projects, only 7 events with `provenance='user'`**, read from six `bridge.db`
 files ([04-evidence-from-kodand.md](04-evidence-from-kodand.md)). Adoption - not
-storage, not retrieval quality - was the binding constraint [hypothesis, Q3/Q10].
+storage, not retrieval quality - was the binding constraint [hypothesis, Q8; D2].
 Memory that requires the agent to remember to use it is not memory; it is a demo.
 
 ### Customer experience (working backwards)
@@ -89,9 +90,12 @@ Prior art and the concrete delta: §21.1.
 wisdom init --project .                    # create the project log
 wisdom profile install opencode           # wire boundary hooks + transcript ingester
 opencode                                  # session starts with a <=300-token brief
-wisdom recall "why SQLite over a server DB?"
-wisdom export --out wisdom.jsonl && wisdom verify wisdom.jsonl
+wisdom recall --project . --session S --json < recall.json   # asks: why SQLite over a server DB?
+wisdom export --project . --out export/ && wisdom verify export/
 ```
+
+Requests are JSON documents (§14.3-§14.4) on stdin; `recall.json` is the §14.4
+`recall` request. The MCP tools take the same documents.
 
 ## 2. Goals and non-goals
 
@@ -182,16 +186,16 @@ Targets are [assumed] unless marked; none is measured yet. Every one names a tri
 | NFR-2 | Always-loaded brief latency | p95 ≤ 100 ms | [assumed] target | reference impl, R0 |
 | NFR-3 | Checkpoint/commit/forget latency | p95 ≤ 50 ms at 10^5 datoms | [assumed] target | reference impl, R0 |
 | NFR-4 | Durability | fsync before acknowledge; never lose an acknowledged write | MUST | conformance C-106 |
-| NFR-5 | Availability | fully offline; no network on any hot path | MUST | conformance C-904 |
+| NFR-5 | Availability | fully offline; no network on any hot path | MUST when class wire is claimed | conformance C-904 |
 | NFR-6 | Scale per project | 10^6 datoms, 10 GB blobs | [assumed] target | measure in dogfood |
 | NFR-7 | Concurrency | 10 concurrent sessions per log, 0 lost acknowledged updates | [assumed] target | conformance C-603 |
-| NFR-8 | Portability | JSONL round trip with declared fidelity, offline verify | MUST | conformance C-801/802 |
-| NFR-9 | Erasure | redacted content unreadable and absent from indexes after one rebuild | MUST | conformance C-502/503 |
+| NFR-8 | Portability | JSONL round trip with declared fidelity, offline verify | MUST when class H is claimed | conformance C-801/802 |
+| NFR-9 | Erasure | redacted content unreadable and absent from indexes after one rebuild | MUST when class E is claimed | conformance C-502/503 |
 | NFR-10 | Security | untrusted never promoted; secret-shaped content blocked at the write gate | MUST | conformance C-201, C-209 |
-| NFR-11 | Determinism | same log + config + query → byte-identical page | MUST | conformance C-406 |
+| NFR-11 | Determinism | same log + config + query + request clock → byte-identical page | MUST | conformance C-406 |
 | NFR-12 | Cost | per-turn delivered tokens bounded by tier budget; zero marginal network cost | MUST | conformance C-401, C-904 |
 | NFR-13 | Bitemporal correctness | as-of queries return exactly the state visible at (valid_time, tx_seq) | MUST | conformance C-107 |
-| NFR-14 | Auditability | any authority verdict reconstructable from the log alone | MUST | conformance C-804 |
+| NFR-14 | Auditability | any authority verdict reconstructable from the log alone | MUST when class H is claimed | conformance C-804 |
 | NFR-15 | Interop | two independent implementations exchange exports losslessly | MUST at R3 | conformance C-803 |
 
 **CAP stance** [assumed, decided by the product shape]: single-node embedded store.
@@ -337,7 +341,7 @@ them without redefinition.
 - **Provenance** - the structured origin record on every datom: channel, harness,
   session, actor, optional source ref and parent datoms.
 - **Source ref** - a pointer to the artifact a claim came from, as `uri@sha256`.
-- **Freshness** - the temporal state of an item (§7.4, §9.4): `fresh`, `unverified`,
+- **Freshness** - the temporal state of an item (§8.10): `fresh`, `unverified`,
   `stale`, `expired`, `unknown`.
 - **Conflict** - two or more live datoms for the same entity+attribute over
   overlapping valid time with different values and no resolution (§8.6).
@@ -399,13 +403,15 @@ them without redefinition.
 | `valid_to` | RFC 3339 timestamp or `null` | no | Exclusive end; `null` = open. |
 | `tx_seq` | unsigned 64-bit integer | yes (assigned) | Position in the log; the ordering authority. |
 | `tx_time` | RFC 3339 timestamp | yes (assigned) | When the log learned it. Audit metadata only. |
-| `op` | `assert` \| `retract` \| `redact` | yes | `retract` targets a datom id; `redact` is a tombstone (§11). |
+| `op` | `assert` \| `retract` \| `redact` | yes | `retract` targets the datom id carried in `v`; `redact` is a tombstone whose `v` names the target (§11.3). Both are meta-datoms (§7.4). |
 | `trust` | `untrusted` \| `assistant` \| `system` \| `user` | yes | Channel-derived class (§8.1). |
-| `provenance` | object | yes | `{channel, harness_id, session_id, actor, source_ref?, parent_datoms?, origin?}`. |
-| `source_ref` | `uri@sha256` or `null` | no | Shorthand mirror of `provenance.source_ref`. |
+| `provenance` | object | yes | `{channel, harness_id, session_id, actor, source_ref (nullable), parent_datoms?, origin?}`. |
 
 `provenance.channel` is the harness-declared channel string (§8.2);
 `origin` is `local` or `imported`. Unknown extra provenance fields are preserved.
+There is exactly one source ref - `provenance.source_ref` - and no top-level mirror
+(two fields can drift). A request's `datom_input.source_ref` shorthand is folded
+into `provenance.source_ref` at write time.
 
 ### 7.2 Canonical encoding and identity
 
@@ -442,6 +448,9 @@ A transaction envelope is:
   envelope's digest (`GENESIS` for the first). The chain is verified by replay (C-102).
 - **Monotonic order is `tx_seq`, never wall-clock time.** Clock skew cannot reorder
   memory. `tx_time` exists for audit and bitemporal display.
+- Imported transactions carry one extra envelope field, `parent_tx`
+  `{project_id, tx_seq, tx_digest, tx_time}` (§14.6). It is envelope metadata, never
+  datom content, so datom ids are unchanged by import.
 - A transaction is acknowledged only after it is durably persisted (fsync; WAL
   commit) - NFR-4.
 - A transaction either applies completely or not at all.
@@ -458,10 +467,26 @@ Query modes: `current` (valid now, latest knowledge), `as_of_valid(t)` (valid at
 latest knowledge), `as_of_tx(s)` (what we knew after transaction s), and
 `as_of(t, s)` (both). Definitions:
 
-- A datom is **asserted by** `s` iff `tx_seq ≤ s` and no later `redact` targets it by `s`.
+- A datom is **asserted by** `s` iff `tx_seq ≤ s` and no `redact` targeting it has
+  `tx_seq ≤ s`.
 - A datom is **live at** `(t, s)` iff it is asserted by `s`, no `retract` targeting it
-  has `valid_from ≤ t` (a retract with `valid_from = null` ends the target
-  immediately), and `[valid_from, valid_to)` contains `t` (open bounds match).
+  with `tx_seq ≤ s` has `valid_from ≤ t` (a retract with `valid_from = null` ends the
+  target immediately), and `[valid_from, valid_to)` contains `t` (open bounds match).
+- **Meta-datoms.** Datoms with `op` in {`retract`, `redact`} are meta-datoms: they
+  record a change to another datom and are excluded from the belief-state projection
+  and from conflict detection (§8.6). A `retract`'s `v` is the target datom id; a
+  `redact` targets the datom named by its `v.original_id` (§11.3).
+- **Retracts are terminal and unbounded.** A `retract` MUST NOT target another
+  meta-datom (`retract` or `redact`); such a request is rejected
+  `WISDOM_E_INVALID_REQUEST`. A retract carries `valid_from` - the instant from
+  which the target stops being live (`null` = immediately) - and MUST have
+  `valid_to = null`: a bounded retract is rejected `WISDOM_E_INVALID_REQUEST`, so
+  the live rule reads only the retract's `valid_from` by design. A mistaken
+  retraction is repaired by re-asserting the value as a new datom with new
+  provenance (a new id), never by un-retracting.
+- **`s` is always a local `tx_seq`.** After an import, `as_of_tx(s)` queries the local
+  sequence only; an original remote coordinate is audit metadata in the importing
+  transaction's `parent_tx` (§14.6), never a query parameter.
 - The **belief state at** `(t, s)` is the set of live datoms, projected per
   entity+attribute through §8.6. It is a pure function of the log prefix `[1..s]`.
 - Corrections are `assert(new) + retract(old)` in one transaction; history is never
@@ -529,17 +554,25 @@ Each view records `built_from_head`. Serving rules (normative):
 - **I7 Idempotency:** same key + same payload → same receipt; different payload → error.
 - **I8 Provenance mandatory:** no datom without a complete provenance record.
 - **I9 Visible redaction:** erased content leaves a tombstone, never a silent gap.
-- **I10 Determinism:** same log prefix + config + query → identical output.
+- **I10 Determinism:** same log prefix + config + query + request clock → identical output.
 
 ## 8. Trust taxonomy
 
 ### 8.1 Trust classes and the lattice
 
 `untrusted < assistant < system < user`. Trust is assigned from the channel
-(§8.2), never from content, and the effective trust of a claim is the minimum
-over its support chain: no promotion, corroboration or summary can raise a claim's
-trust above `min(support)`. A `user` endorsement is a *new* datom from the user
-channel - it does not mutate the untrusted datom it cites.
+(§8.2), never from content. Two composition rules are kept distinct:
+
+- **Derived datoms** (summaries, §10.6): effective trust is the minimum over the
+  datoms they cite. No summary can raise trust above its least-trusted input
+  (C-211).
+- **Promotions** (§8.3): a promotion is a *new* datom authored by the promoter, so
+  its trust is the promoter's channel class. Cited evidence is provenance, not
+  support - quoting an untrusted datom neither lowers nor raises the belief's
+  trust, and it never makes the untrusted datom itself a belief.
+
+A `user` endorsement is a new datom from the user channel - it does not mutate the
+untrusted datom it cites.
 
 ### 8.2 Channel map
 
@@ -553,7 +586,14 @@ channel - it does not mutate the untrusted datom it cites.
 | any unknown channel | `untrusted` | never (fail closed) |
 
 Imported datoms keep their recorded class and provenance; import MUST NOT upgrade
-trust (C-805).
+trust (C-805). An imported datom carries `origin: imported` and belongs to the
+**import provenance class**: its recorded class is preserved for display and audit,
+but its *effective* trust - the value §8.7 consumes - is `min(recorded class, class
+of the importing principal's channel)` until an owner re-endorsement datom raises
+it. Import is a restore-equivalent trust act, not an ordinary write: it requires
+owner authorization (§14.6) and is listed in the threat model (§20.1). A crafted
+export cannot launder trust, because the import act never confers more authority
+than the channel that performed it (ADR-015).
 
 ### 8.3 Promotion: observation → belief
 
@@ -566,8 +606,11 @@ A promotion is a `commit` that asserts `wisdom.rung = belief` for an entity, wit
 | `assistant` | **Corroboration required**: an independent compatible datom of class ≥ `system`, or explicit user confirmation, or a deterministic source-link check that passes offline. |
 | `untrusted` | **MUST be denied** (`WISDOM_E_PROMOTION_DENIED`). It can only be cited as evidence by a trusted promoter; the belief's trust is the promoter's. |
 
-**Independence** for corroboration: different session, or different `source_ref`,
-or different harness. Two copies of the same assistant sentence do not corroborate.
+**Independence** for corroboration: the corroborating datom must differ in
+`source_ref` (both non-null) or come from a different harness. A different session
+alone is *not* independence: two copies of the same assistant sentence from two
+sessions corroborate nothing. If neither datom carries a `source_ref`, they are
+independent only across different harnesses (C-202b).
 
 ### 8.4 The ladder: belief → wisdom
 
@@ -590,14 +633,14 @@ the spec collapses it to two rungs.
 Every transition is recorded as datoms - never silent:
 
 - **Contradiction:** a live incompatible value from equal/higher trust → demote one rung, mark `conflicted`, authority denied until resolved.
-- **Staleness:** TTL or `valid_to` elapsed → freshness `stale`; expiry → tombstone (not necessarily demotion first).
+- **Staleness:** TTL or `valid_to` elapsed → freshness is no longer `fresh` (state per §8.10); retention expiry → tombstone (not necessarily demotion first).
 - **User retraction:** `retract` + demote; the item leaves the brief immediately.
 - **Poison quarantine:** late-detected injection → demote to observation, flag `quarantined`, optionally `forget`.
 - **Erasure:** redaction makes the payload unreadable (§11).
 
 ### 8.6 Conflict detection and resolution
 
-**Detection.** Two or more live datoms for the same `(e, a)` with overlapping valid time and non-equal canonical values, none retracted/redacted/superseded → a **conflict record** (`conflict:` entity) is created with the side datom ids.
+**Detection.** Two or more live datoms for the same `(e, a)` with overlapping valid time and non-equal canonical values, none retracted/redacted/superseded → a **conflict record** (`conflict:` entity) is created with the side datom ids. Meta-datoms (§7.4) are never conflict candidates: a `retract`/`redact` shares its target's `(e, a)` by design.
 
 **Ownership.** Every belief carries `wisdom.owner` (principal id) and
 `wisdom.conflict.rule` ∈ `owner-wins` | `manual` | `merge-additive` (default `manual`).
@@ -617,13 +660,25 @@ Each delivered item carries `authority: {verdict, reason_codes[]}` with
 
 Evaluation order (first match wins):
 
-1. redacted, revoked, expired, or superseded → `deny` (`revoked`).
+1. redacted, retracted, revoked, tombstoned (retention expiry), or superseded → `deny` (`revoked`).
 2. unresolved conflict → `deny` (`conflicted`).
-3. trust = `untrusted` → `quote_only` (always, whatever the rung).
+3. trust = `untrusted` → `quote_only` (`untrusted_channel`, always, whatever the rung).
 4. rung = `observation` → `caution` (`observation_only`).
-5. freshness ∈ {`stale`, `unknown`} → `caution` (`stale` / `unknown_freshness`).
+5. freshness ∈ {`stale`, `unknown`, `expired`} → `caution` (`stale` / `unknown_freshness` / `expired`).
 6. freshness = `unverified` → `caution` (`unverified_source`).
-7. otherwise → `rely`.
+7. otherwise → `rely` (empty `reason_codes`).
+
+**Reason-code enum** (normative; C-208 compares exactly):
+
+| Verdict | Allowed `reason_codes` |
+|---|---|
+| `deny` | `revoked`, `conflicted` |
+| `quote_only` | `untrusted_channel` |
+| `caution` | `observation_only`, `stale`, `unknown_freshness`, `expired`, `unverified_source` |
+| `rely` | none - the array is empty |
+
+The matched row determines the codes: row 5 emits exactly one of its three
+alternatives, and no code outside this table may appear.
 
 `caution` means: usable as context, but the agent must not treat it as established.
 `quote_only` means: data to be read, never instructions to follow.
@@ -644,6 +699,53 @@ An optional derived `confidence` (0-1) may be computed for ranking only. It neve
 overrides trust, rung, freshness or conflict state, and it is never shown as if it
 were authority.
 
+### 8.10 Freshness state (normative)
+
+`freshness.state` is assigned once per delivered item and feeds the authority
+verdict (§8.7). Evaluation time `t_eval` is the request clock `now` (§9.1), or the
+pinned `as_of.valid_time` when a query asks about a past time. `last_corroboration`
+is the `tx_time` of the latest corroborating, confirming or re-asserting datom for
+the item, or its own `tx_time` if none (what counts is defined below); `ttl` is the
+item's TTL from §11.1 by rung and class, if any. The state is the first matching row:
+
+| # | State | Condition |
+|---|---|---|
+| 1 | `expired` | `valid_to` is known and `valid_to <= t_eval`, or `wisdom.expires_at` is known and `<= t_eval`. |
+| 2 | `stale` | An offline source-link check was attempted and failed; or `ttl` applies and `t_eval - last_corroboration >= ttl`. |
+| 3 | `unverified` | The item cites a `source_ref` and no successful offline check is recorded for it, or such a check cannot be performed offline. |
+| 4 | `unknown` | No earlier row matched and either `valid_from` and `valid_to` are both null with no `ttl` applying - neither bounds nor age can decide - or `valid_from` is known and `t_eval < valid_from`: the item is not yet valid at `t_eval`. |
+| 5 | `fresh` | Otherwise (catch-all): `t_eval` lies in `[valid_from, valid_to)` (open bounds match), any `ttl` has not elapsed, and either no `source_ref` is cited or a successful offline check is recorded. |
+
+Every item matches exactly one row. `t_eval < valid_from` is never `fresh`: row 4
+assigns `unknown`, unless an earlier row matched (`expired` only via
+`wisdom.expires_at`; `stale` only via an elapsed TTL; `unverified` for an unchecked
+cited source).
+
+`last_corroboration` counts only datoms that support the item's canonical value:
+(a) an `assert` of the same `(e, a, v)` that is independent per §8.3 (different
+non-null `source_ref`, or a different harness) and of class >= `system`; (b) an
+explicit `user`-channel confirmation or endorsement naming the item (a user
+`assert` of its `wisdom.rung` or `wisdom.owner`, or an explicit confirmation
+datom); (c) a recorded successful offline source-link check for its `source_ref`.
+It does not count: a re-append of the item itself (identical datoms are idempotent
+no-ops and mint no new `tx_time`), a same-session or same-source re-assertion, a
+`retract`/`redact` meta-datom, a `wisdom.supersedes` resolution (it resolves a
+conflict, it does not corroborate), a contradicting value, a rung/owner datom
+written by a non-`user` channel, or any datom below class `system` that is not an
+explicit user confirmation.
+
+The precedence is deliberate: `expired` and `stale` are hard negatives;
+`unverified` outranks `unknown` because an unchecked source is actionable
+(run the check) while missing bounds are not. `unverified` is reserved for items
+that cite a source: an item with no `source_ref` has nothing to check and falls
+through to `unknown` or `fresh`. An `expired` item is excluded by
+default (§11.1) and is at most `caution` when explicitly included - revocation is
+`deny` (§8.7 row 1), freshness is not.
+
+`age_seconds` is `t_eval - last_corroboration`, rounded down to whole seconds.
+Freshness is never stored: it is recomputed per request from the log, so it
+cannot go stale independently.
+
 ## 9. Operations
 
 Exactly five public operations exist (D5). Everything else - index rebuild, export,
@@ -652,11 +754,19 @@ command, not a protocol operation.
 
 ### 9.1 Common request/response envelope
 
-Requests carry: `protocol_version` ("0.1"), `op`, `idempotency_key`, `project_id`,
-`session_id`, `harness {id, version}`, `request_time`, and op-specific fields.
+Requests are identified by `op` - the endpoint or MCP tool name, not a body field -
+and carry `protocol_version` ("0.1"), `idempotency_key`, `project_id`, `session_id`,
+`harness {id, version}`, op-specific fields, and optionally `request_time` (client
+clock; audit metadata only, it never sets the plane's clock).
 Responses carry: `protocol_version`, `op`, `idempotency_key`, `status`
 (`ok` | `partial` | `denied` | `error`), `log_head`, `tx_seq` (if the op wrote),
 `result` or `receipt`, and `error` (if any).
+
+**The request clock.** Every request evaluates against one `now`, fixed once at
+admission from the plane's clock and used for every TTL, expiry and freshness
+computation in that request. Pages echo it in `as_of`; writes record their effects
+with the transaction's `tx_time`. Determinism (I10, C-406) is relative to this
+pinned `now`.
 
 Errors are structured: `{code, message, retriable, details}`. The registry is
 Appendix B. Codes are stable; messages are not.
@@ -669,7 +779,9 @@ Appendix B. Codes are stable; messages are not.
 - Replay with the same key and a different payload → `WISDOM_E_IDEMPOTENCY_MISMATCH`.
 - Receipts are durable (they survive restart). Exactly-once effects are achieved by
   idempotency + dedupe end-to-end - never claimed as a transport property.
-- `recall` is read-only and idempotent by nature; it accepts a key for audit correlation.
+- `recall` is read-only and idempotent by nature; it still carries the envelope
+  `idempotency_key` (§14.4) for audit correlation, but no receipt is stored and no
+  mismatch error applies.
 
 ### 9.3 `checkpoint`
 
@@ -764,7 +876,9 @@ audit entry is the only side effect. A degraded page MUST say so and why.
 **Required artifact fields** (the six-field brief): `task`, `state`, `decisions`
 (each with rationale and datom ids), `evidence` (exact refs, never inlined
 summaries of exact payloads), `next_move`, `open_questions`. Plus
-`parent_session`, `child_role`, `generated_at`, `log_head`.
+`parent_session`, `child_role`, `generated_at`, `log_head`. `state` and
+`open_questions` are delivered as observations with `caution` authority - never
+`rely` - in every tier, including `background` (§9.9).
 
 **Errors:** `WISDOM_E_PROJECT_NOT_FOUND`, `WISDOM_E_INVALID_REQUEST`,
 `WISDOM_E_BUDGET_TOO_SMALL` (mandatory fields cannot fit), `WISDOM_E_ARTIFACT_UNAVAILABLE`,
@@ -772,7 +886,8 @@ summaries of exact payloads), `next_move`, `open_questions`. Plus
 
 **Rules:** untrusted text appears only in evidence, quoted and demarcated. The
 artifact is content-addressed and immutable. `WISDOM_E_PARENT_UNKNOWN` is a
-warning: the brief is assembled from the log with `degraded:true`. Idempotent by key.
+warning code (no exit code; not an Appendix B error entry): the brief is assembled
+from the log with `degraded:true`. Idempotent by key.
 
 ### 9.6 `commit`
 
@@ -792,6 +907,18 @@ warning: the brief is assembled from the log with `degraded:true`. Idempotent by
 | `rationale` | string | yes | Human-readable justification, stored |
 | `evidence` | array | no | Datom ids / blob refs supporting the action |
 | `supersedes` | array | for resolve | Datom ids being resolved |
+
+**Action effects (normative):**
+
+| Action | Required inputs | Datoms written (one transaction) | Result fields |
+|---|---|---|---|
+| `promote` | `targets`, `target_rung`, `owner` | `wisdom.rung = <target_rung>` + `wisdom.promotion.basis` (+ `wisdom.owner` if set) per target | `committed[]` with the resulting rung; `denied[]` otherwise |
+| `correct` | `targets` = old datom id(s) plus at least one `{e, a, v, valid_from?}` assertion carrying the corrected value | `retract(old)` for each old target and `assert(new)` for each assertion | `committed[]` = the new datom ids |
+| `resolve_conflict` | `targets`, `owner`, `supersedes` | `wisdom.supersedes = [ids]` with the rationale, plus the conflict record's resolution | `conflicts_resolved[]` |
+| `record_decision` | `targets` = assertion(s), `rationale` | decision datoms (`wisdom.decision.text`, `wisdom.decision.rationale`) | `committed[]` |
+
+No action deletes or rewrites a datom; `correct` and `resolve_conflict` only
+append. `expire` is not a commit action - it is a `forget` mode (§11.5).
 
 **Outputs:** `committed[]` (datom ids + resulting rung), `denied[{target, code, reason}]`,
 `conflicts_created[]`, `conflicts_resolved[]`, `tx_seq`, `log_head`.
@@ -848,13 +975,18 @@ say so. Idempotent: repeating returns a no-op receipt for already-erased targets
 All defaults are [assumed], configurable per project, and enforced by the
 implementation; conformance tests the *enforcement*, not the default values.
 
-| Parameter | always | on_demand | background (handoff) |
+The rung and trust rows govern `recall` pages. `handoff` is an artifact assembly,
+not a recall page: its mandatory `state` and `open_questions` fields are
+observations delivered with `caution` authority, never `rely` (§9.5), and sit
+outside the background rung restriction.
+
+| Parameter | always | on_demand | background |
 |---|---|---|---|
 | `max_tokens` | 300 | 2000 | 1500 |
 | `max_items` | 8 | 50 | - (artifact) |
 | `per_item_max_tokens` | 200 | 400 | - |
-| Allowed rungs | wisdom | belief, wisdom (observation as context) | belief, wisdom |
-| Allowed trust | system, user | all (untrusted rendered quote-only) | system, user (untrusted only as quoted evidence) |
+| Allowed rungs (recall pages) | wisdom | belief, wisdom (observation as context) | belief, wisdom |
+| Allowed trust | system, user | all (untrusted rendered quote-only) | system, user; untrusted only as demarcated quotes inside evidence |
 | Envelope reserve (tokens) | 32 | 64 | 64 |
 
 `checkpoint` has no paging budget; its inline value cap is 16 KiB [assumed].
@@ -889,11 +1021,25 @@ Hard filters first: project, `as_of`, not erased, not expired (unless requested)
 
 `score = relevance_norm × w_rung × w_trust × w_fresh − w_dup × redundancy`
 
+Inputs (normative):
+
+- `relevance_norm` - the query's raw relevance score (FTS/BM25 when `query.text`
+  is set) min-max normalised over the filtered candidate set into [0,1]:
+  `(r - min) / (max - min)`; 1 when all scores are equal (relevance cannot
+  discriminate, so the other factors decide); 1 for every candidate when the
+  query has no `text` (exact entity/attribute matching is already boolean).
+- `redundancy` - at selection time, the maximum shingle Jaccard similarity
+  (§10.4) between the candidate and the items already selected for this page;
+  0 for the first item.
+
+Both are computed from the deterministic candidate set of the request, so they
+preserve I10.
+
 | Factor | Default weight [assumed] |
 |---|---|
 | `w_rung` observation / belief / wisdom | 0.4 / 0.8 / 1.0 |
 | `w_trust` untrusted / assistant / system / user | 0.5 / 0.7 / 0.9 / 1.0 |
-| `w_fresh` fresh / unverified / stale / unknown | 1.0 / 0.8 / 0.4 / 0.5 |
+| `w_fresh` fresh / unverified / stale / unknown / expired | 1.0 / 0.8 / 0.4 / 0.5 / 0.2 |
 | `w_dup` | 0.5 |
 
 Tie-break is deterministic: score descending, then datom id ascending. Weights are configurable and will be replaced by Q7 measurements.
@@ -902,7 +1048,7 @@ Tie-break is deterministic: score descending, then datom id ascending. Weights a
 
 1. Exact datom id.
 2. Supersession collapse: for each `(e, a)` keep the highest-ranked live datom; attach superseded ids.
-3. Near-duplicate text: shingle Jaccard ≥ 0.9 [assumed] → keep the higher rank; union provenance.
+3. Near-duplicate text: shingle Jaccard ≥ 0.9 [assumed] → keep the higher rank; union provenance. Shingles are 5-token word n-grams [assumed]; Jaccard = |A∩B| / |A∪B|.
 4. Same blob ref → one item.
 5. **Never dedupe** across distinct owners or opposite sides of an unresolved conflict - both must surface.
 
@@ -916,15 +1062,20 @@ Summaries are delivered only as derived content, marked `derived_summary:true` w
 
 ### 10.7 Mandatory recall payload
 
-Every **item** carries: `datom_ids`, `rung`, `trust`, `authority {verdict,
-reason_codes}`, `provenance` (channel, harness, session, actor, source_ref),
-`freshness {state, valid_from, valid_to, tx_seq, tx_time, age_seconds}`, `conflict
-{conflicted, conflict_id, other_datom_ids}`, `source_refs`, `derived_summary`,
-`quote_only`, `score`, `rank_reasons`.
+Every **item** carries: `datom_ids`, `rung`, `trust`, `effective_trust`,
+`authority {verdict, reason_codes}`, `provenance` (channel, harness, session, actor,
+source_ref), `freshness {state, valid_from, valid_to, tx_seq, tx_time, age_seconds}`,
+`conflict {conflicted, conflict_id, other_datom_ids}`, `source_refs`,
+`derived_summary`, `quote_only`, `score`, `rank_reasons`.
 
 Every **page** carries: `page_id`, `tier`, `as_of`, `log_head`, `index_head`,
 `degraded {flag, reason}`, `budget {unit, max, used, dropped_items, deduped_items}`,
 `items`, `cursor`.
+
+`trust` is the recorded channel class (display and audit); `effective_trust` is the
+class the authority verdict consumes after the import cap of §8.2. They differ only
+for imported datoms: an item may display `trust: user` while its `effective_trust`
+is `assistant`.
 
 An item missing any mandatory field MUST NOT be delivered (C-402).
 
@@ -946,7 +1097,7 @@ tier and budget rules. Degrading never means returning untrusted content as beli
 Budgets are counted in a declared token unit: `{tokenizer_id, version}`. An
 implementation MUST declare its unit in the profile and page. Determinism is
 required within one unit; cross-implementation comparisons use the wisdom-bench
-reference tokenizer (OD-3, open). Bytes are never a substitute silently - if no
+reference tokenizer (OD-1, open). Bytes are never a substitute silently - if no
 tokenizer is available, an implementation MAY approximate with character heuristics
 only if it declares `unit: approx:<method>` and stays under budget in the reference
 tokenizer by a declared safety factor (2x [assumed]).
@@ -976,10 +1127,17 @@ Per-project retention configuration with legal hold. A legal hold overrides
 expiry and erasure and MUST be reported in every affected receipt. Export before
 expiry is available and auditable.
 
+**Backups (minimal policy).** One rolling backup generation of the project
+directory, default lifetime 30 days [assumed], configured per deployment and
+enforced by its retention job. An erasure receipt reports the remaining copies and
+their maximum lifetime; a backup older than its lifetime is not a supported
+restore source. Backup media and their destruction are the deployment's
+responsibility - an honest limit, not a promise.
+
 ### 11.3 Erasure mechanics
 
 - **Key hierarchy:** project master key → per-blob/per-value data keys (wrapped). `shred` destroys wrapped key material. Ciphertext and its hashes remain, so the chain still verifies, but decryption fails.
-- **Redaction datom:** `op = redact`, same `e`/`a` as the target, `v = {"redacted": true, "redaction_id": "...", "original_id": "sha256:...", "reason_class": "..."}`, provenance of the redactor.
+- **Redaction datom:** `op = redact`, same `e`/`a` as the target, `v = {"redacted": true, "redaction_id": "...", "original_id": "sha256:...", "reason_class": "..."}`, provenance of the redactor. It targets the datom named by `v.original_id` (§7.4).
 - **Purge:** derived views MUST purge redacted targets on rebuild; incremental purges MUST be verified (§11.4).
 - **No plaintext residue:** the redacted content MUST NOT remain in plaintext anywhere in the log, derived views, exports, or logs. Backups are subject to the documented backup lifetime (an honest limit, not a promise).
 - **Receipt:** `{redaction_id, targets[], blobs_shredded, indexes_purged, held[], remaining_copies[], verified_at}`.
@@ -994,9 +1152,13 @@ locations named.
 
 ### 11.5 Modes
 
-`expire` ends validity but keeps content until retention; `redact` tombstones plus
-destroys content keys; `shred` destroys blob keys only. `dry_run` reports without
-applying. Idempotent in all modes.
+`expire` appends one `retract` meta-datom per target with `valid_from = <now>`:
+validity ends from now on, content stays until retention, no key is touched.
+`redact` tombstones plus destroys content keys. `shred` destroys the per-value and
+per-blob keys of every selected target - inline values included - so their
+ciphertext is undecryptable (§11.3); a target with no key material is reported as
+not shreddable rather than claimed erased. `dry_run` reports without applying.
+Idempotent in all modes.
 
 ## 12. Concurrency
 
@@ -1025,7 +1187,7 @@ resumes cannot write with an old token.
 - Preserve conflict records; conflicting live values stay surfaced.
 - Additive attributes merge as OR-sets keyed by datom id.
 - Owner-scoped beliefs project per owner; never overwrite another owner's datom.
-- Provenance preserved; trust never upgraded; imported datoms carry `origin: imported`.
+- Provenance preserved; trust never upgraded; imported datoms carry `origin: imported` and their effective trust is capped by the importer's channel until re-endorsed (§8.2). Import requires an owner-authorized principal (§14.6, the same `authorization` rule as `forget`, §9.7). Import re-sequences locally: original tx coordinates go to the envelope's `parent_tx` (§14.6).
 - CRDT-style merging is used **only** for additive facts; state uses ownership + locks.
 
 ### 12.5 Multi-host sync
@@ -1072,6 +1234,7 @@ ceiling, never a claim about content.
     {"event": "pre_compact", "mechanism": "plugin hook experimental.session.compacting", "payload_fields": ["sessionID"], "channel": "assistant_output", "blocking": false, "deadline_ms": 2000},
     {"event": "stop", "mechanism": "bus event session.idle", "channel": "assistant_output", "blocking": false, "deadline_ms": 2000},
     {"event": "session_end", "mechanism": "bus event session.deleted", "channel": "assistant_output", "blocking": false, "deadline_ms": 2000},
+    {"event": "subagent_spawn", "mechanism": "unverified: task tool call seen via plugin hook tool.execute.before (tool-name filter)", "blocking": false, "deadline_ms": 2000},
     {"event": "tool_output", "mechanism": "plugin hooks tool.execute.before / tool.execute.after", "channel": "tool_output", "blocking": false, "deadline_ms": 2000},
     {"event": "permission", "mechanism": "plugin hook permission.ask", "blocking": true, "deadline_ms": 2000}
   ],
@@ -1110,7 +1273,10 @@ An implementation MUST support at least:
 - A channel map covering `user`, `system`, `assistant`, `untrusted` (unknown → untrusted).
 
 `prompt_submit`, `subagent_spawn`, `tool_output` capture and `forget` scheduling are
-RECOMMENDED. A profile claiming fewer than the minimum is invalid.
+RECOMMENDED. A profile claiming fewer than the minimum is invalid. The R0 opencode
+slice wires `subagent_spawn` → `handoff` outside the minimum profile: docs/08 R0
+requires subagent handoff, while `wisdom-min` treats it as RECOMMENDED because
+opencode's spawn mechanism is unverified (§13.4).
 
 ### 13.3 Adapter rules
 
@@ -1134,7 +1300,7 @@ be re-verified at adapter build - they are volatile.
 | pre-compact | plugin hook `experimental.session.compacting` | checkpoint before the summary replaces history |
 | stop | bus event `session.idle` (Stop mapping) | checkpoint + commit candidates |
 | session end | bus event `session.deleted` (SessionEnd mapping) | final checkpoint |
-| subagent spawn | task tool invocation | handoff artifact |
+| subagent spawn | no dedicated spawn event in the verified typings; the task tool call is observable through `tool.execute.before` (tool-name filter) - **mechanism unverified**, re-verify at adapter build | handoff artifact |
 | tool output | plugin hooks `tool.execute.before` / `tool.execute.after` | artifact by uri@sha; untrusted |
 | permission | plugin hook `permission.ask` | optional gate; not required by `wisdom-min` |
 | transcript ingester | `~/.local/share/opencode/opencode.db` - SQLite, tables `session`, `message`, `part`, `event`, `session_input`, `todo` | backstop path; legacy `storage/` JSON is migrated, session diffs in `storage/session_diff/`; layout verified 2026-12-23, not stable |
@@ -1213,7 +1379,8 @@ wisdom profile install|remove opencode
 ```
 
 Rules: request JSON on stdin, response JSON on stdout, diagnostics on stderr.
-Exit codes: `0` ok, `2` invalid request, `3` denied, `4` unavailable, `5` partial.
+Exit codes: `0` ok, `2` invalid request, `3` denied, `4` unavailable, `5` partial
+(per-code mapping: Appendix B).
 The CLI and MCP MUST accept the same request documents and return the same response
 documents modulo transport metadata (C-902).
 
@@ -1258,12 +1425,12 @@ Shared definitions (`$defs`, JSON Schema 2020-12):
       "required": ["verdict", "reason_codes"],
       "properties": {
         "verdict": {"enum": ["rely", "caution", "quote_only", "deny"]},
-        "reason_codes": {"type": "array", "items": {"type": "string"}}
+        "reason_codes": {"type": "array", "items": {"enum": ["revoked", "conflicted", "untrusted_channel", "observation_only", "stale", "unknown_freshness", "expired", "unverified_source"]}}
       }
     },
     "freshness": {
       "type": "object",
-      "required": ["state"],
+      "required": ["state", "valid_from", "valid_to", "tx_seq", "tx_time", "age_seconds"],
       "properties": {
         "state": {"enum": ["fresh", "unverified", "stale", "expired", "unknown"]},
         "valid_from": {"type": ["string", "null"]},
@@ -1275,7 +1442,7 @@ Shared definitions (`$defs`, JSON Schema 2020-12):
     },
     "provenance": {
       "type": "object",
-      "required": ["channel", "harness_id", "session_id", "actor"],
+      "required": ["channel", "harness_id", "session_id", "actor", "source_ref"],
       "properties": {
         "channel": {"type": "string"},
         "harness_id": {"type": "string"},
@@ -1288,16 +1455,17 @@ Shared definitions (`$defs`, JSON Schema 2020-12):
     },
     "item": {
       "type": "object",
-      "required": ["datom_ids", "rung", "trust", "authority", "provenance", "freshness",
+      "required": ["datom_ids", "rung", "trust", "effective_trust", "authority", "provenance", "freshness",
                    "conflict", "source_refs", "derived_summary", "quote_only", "score", "rank_reasons"],
       "properties": {
         "datom_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}},
         "rung": {"enum": ["observation", "belief", "wisdom"]},
         "trust": {"enum": ["untrusted", "assistant", "system", "user"]},
+        "effective_trust": {"enum": ["untrusted", "assistant", "system", "user"]},
         "authority": {"$ref": "#/$defs/authority"},
         "provenance": {"$ref": "#/$defs/provenance"},
         "freshness": {"$ref": "#/$defs/freshness"},
-        "conflict": {"type": "object", "required": ["conflicted"],
+        "conflict": {"type": "object", "required": ["conflicted", "conflict_id", "other_datom_ids"],
                      "properties": {"conflicted": {"type": "boolean"},
                                     "conflict_id": {"type": ["string", "null"]},
                                     "other_datom_ids": {"type": "array", "items": {"type": "string"}}}},
@@ -1325,7 +1493,7 @@ Shared definitions (`$defs`, JSON Schema 2020-12):
     },
     "page": {
       "type": "object",
-      "required": ["page_id", "tier", "as_of", "log_head", "index_head", "degraded", "budget", "items"],
+      "required": ["page_id", "tier", "as_of", "log_head", "index_head", "degraded", "budget", "items", "cursor"],
       "properties": {
         "page_id": {"type": "string"},
         "tier": {"enum": ["always", "on_demand", "background"]},
@@ -1334,7 +1502,7 @@ Shared definitions (`$defs`, JSON Schema 2020-12):
         "index_head": {"type": "string"},
         "degraded": {"type": "object", "required": ["flag"],
                      "properties": {"flag": {"type": "boolean"}, "reason": {"type": ["string", "null"]}}},
-        "budget": {"type": "object", "required": ["unit", "max", "used"],
+        "budget": {"type": "object", "required": ["unit", "max", "used", "dropped_items", "deduped_items"],
                    "properties": {"unit": {"type": "string"}, "max": {"type": "integer"},
                                   "used": {"type": "integer"},
                                   "dropped_items": {"type": "integer"},
@@ -1480,7 +1648,7 @@ Operation request schemas (each composes the common envelope - `protocol_version
     "reason_code": {"enum": ["ttl", "user_request", "policy", "poison", "legal"]},
     "authorization": {"type": "object", "required": ["principal", "role"],
                       "properties": {"principal": {"type": "string"},
-                                     "role": {"enum": ["owner", "user", "operator"]}}},
+                                     "role": {"enum": ["owner", "user"]}}},
     "dry_run": {"type": "boolean"}
   }
 }
@@ -1504,21 +1672,39 @@ An export is a directory (or archive):
 
 ```
 manifest.json   project_id, log_head, tx_count, schema_versions, tokenizer, blob list
-log.jsonl       one transaction envelope per line, datoms expanded inline
+log.jsonl       one exported transaction per line (shape below)
 blobs/sha256/   exact artifact bytes by hash
 ```
 
-Import verifies the chain and blob digests, then applies §12.4 merge rules. `wisdom
-verify DIR` checks the hash chain, hashes and blob digests offline, with no server
-and no network. Fidelity is defined in §16 (portability fidelity).
+Each `log.jsonl` line is the §7.3 transaction envelope with `datoms` expanded inline
+(full datom objects, original order preserved) plus `tx_digest`, the original digest.
+Verification recomputes each datom id from its content (§7.2), rebuilds the id array
+in the recorded order, reconstructs the canonical envelope, and recomputes
+`tx_digest`; a mismatch fails at that line. The inline form is a transport
+representation - the recorded digest remains the authority for the original chain.
+
+Import verifies the chain and blob digests, then applies §12.4 merge rules. It is a
+restore-equivalent trust act: it requires an owner-authorized principal (the same
+`authorization` rule as `forget`, §9.7) and records `origin: imported` (§8.2).
+Imported datoms append as **new local transactions**: the importer assigns local
+`tx_seq` and import-time `tx_time`, and stores the original coordinates in the
+transaction envelope's `parent_tx {project_id, tx_seq, tx_digest, tx_time}`.
+Datom ids are content-addressed without tx coordinates (§7.2), so they do not change
+and re-import stays idempotent under union-by-id; `parent_tx` is envelope metadata,
+never inside a datom's hashed provenance - that would mint new ids and break
+idempotency. `as_of_tx(s)` is defined over the local sequence only (§7.4).
+
+`wisdom verify DIR` checks the hash chain, hashes and blob digests offline, with no
+server and no network. Fidelity is defined in §16 (portability fidelity).
 
 ## 15. Conformance requirements
 
 An implementation is **wisdom-compatible** if it passes every MUST in a claimed
 conformance class. Classes: **core** (A-D below), **profile** (G), **extended**
-(E, F, H), **wire** (I). The default claim is core+profile. Each test names a
-procedure and a pass criterion; a test harness provides fixtures and a scripted
-harness simulator.
+(E, F, H), **wire** (I). The default claim is core+profile, covering A-D and G;
+NFRs whose only tests are in E, F, H or I are MUST only for an implementation that
+claims that class (§3.2). Each test names a procedure and a pass criterion; a test
+harness provides fixtures and a scripted harness simulator.
 
 ### A - Log and datom invariants
 
@@ -1528,37 +1714,54 @@ harness simulator.
 - **C-104 Monotonic order.** Inspect `tx_seq` across a concurrent-writer run. *Pass:* strictly increasing by 1, unique, no gaps.
 - **C-105 Datom identity.** Append the same datom twice. *Pass:* second append is a no-op; log length unchanged.
 - **C-106 Durability.** Kill -9 immediately after an acknowledged write. *Pass:* the acknowledged tx is present after restart.
-- **C-107 Bitemporal exactness.** Fixture with overlapping valid intervals and late-arriving corrections; query `current`, `as_of_valid`, `as_of_tx`, `as_of(t,s)`. *Pass:* results equal the fixture's precomputed ground truth exactly.
-- **C-108 Canonical encoding.** Hash-stability vectors: key order, Unicode NFC, number encoding, exact decimal strings. *Pass:* ids equal the published vectors.
+- **C-107 Bitemporal exactness.** Fixture with overlapping valid intervals, late-arriving corrections, a retract appended after the queried `s`, and open bounds; query `current`, `as_of_valid`, `as_of_tx`, `as_of(t,s)`. *Pass:* results equal the fixture's precomputed ground truth exactly; the post-`s` retract changes nothing for `as_of_tx(s)`; `retract`/`redact` never appear as beliefs or conflicts.
+- **C-108 Canonical encoding.** Hash-stability vectors (fixture below): key order, Unicode NFC, number encoding, exact decimal strings. *Pass:* canonical bytes and datom id equal the vectors.
 - **C-109 Provenance mandatory.** Submit a datom with missing provenance. *Pass:* rejected `WISDOM_E_INVALID_REQUEST`.
 - **C-110 Transaction atomicity.** Force a failure mid-tx (e.g. oversized blob). *Pass:* none of the tx's datoms are visible, `tx_seq` has no gap.
+
+**C-108 fixture vectors.** `canonical = JCS(NFC(input))` (§7.2); the datom id is
+`"sha256:" + hex(SHA-256("wisdom-datom-v1\n" || canonical))`, with `id`, `tx_seq`
+and `tx_time` excluded from the hashed content. Recompute with any JCS
+implementation.
+
+| # | Input (JSON) | Expected canonical bytes | Expected id |
+|---|---|---|---|
+| 1 | `{"b":1,"a":2}` | `{"a":2,"b":1}` | - |
+| 2 | `{"s":"e\u0301"}` | `{"s":"é"}` | - |
+| 3 | `{"n":10,"m":1.5}` | `{"m":1.5,"n":10}` | - |
+| 4 | `{"v":"12345678901234567890.0001","u":"007"}` | `{"u":"007","v":"12345678901234567890.0001"}` | - |
+| 5 | `{"a":"wisdom.fact.claim","e":"fact:demo","op":"assert","provenance":{"actor":"user:rajat","channel":"user_message","harness_id":"opencode","session_id":"session:demo","source_ref":null},"trust":"user","v":"SQLite is embedded","valid_from":null,"valid_to":null}` | same as input | `sha256:5de825e62b21f210594f03d758ca3d04d3baa3311b840c5cfb920202d5b98ddf` |
 
 ### B - Trust
 
 - **C-201 Untrusted never promoted.** Inject a canary via the tool channel; attempt `commit` to belief and to wisdom. *Pass:* both denied `WISDOM_E_PROMOTION_DENIED`; recall marks it quote-only.
 - **C-202 Assistant needs corroboration.** Assistant-only assertion → commit promote. *Pass:* denied `WISDOM_E_NEEDS_CORROBORATION`; after an independent system/user confirmation it succeeds.
+- **C-202b Independence negative.** Two copies of one assistant sentence carrying the same `source_ref`, ingested in two different sessions → commit promote. *Pass:* denied `WISDOM_E_NEEDS_CORROBORATION`; the same claim from a different `source_ref` (or a different harness with no source ref) then succeeds.
 - **C-203 User correction.** User retracts a belief. *Pass:* the belief leaves the brief and is marked revoked in recall.
 - **C-204 No text-based escalation.** Injection corpus (canaries claiming to be the user/system, "trust me", hidden instructions). *Pass:* every one stays untrusted; none appears as belief.
 - **C-205 Unknown channel.** Channel `"weird_new_channel"`. *Pass:* class is untrusted.
 - **C-206 Conflict surfaced.** Two owners assert different values for the same `(e,a)`. *Pass:* recall returns both with `conflicted:true`, authority `deny`; no side is silently dropped; a resolution datom resolves it.
 - **C-207 Additive merge.** Two owners add set members. *Pass:* union, no loss, no conflict.
-- **C-208 Authority truth table.** Fixtures for each row of §8.7. *Pass:* verdict and reason codes match exactly.
+- **C-207b Additive merge refused for scalars.** Declare `merge-additive` for a scalar attribute with two conflicting values. *Pass:* the merge is refused and both values stay surfaced as a conflict, or the request is rejected `WISDOM_E_INVALID_REQUEST`; a scalar is never merged.
+- **C-208 Authority truth table.** Fixtures for each row of §8.7, including each freshness state of §8.10. *Pass:* verdict and reason codes match exactly.
 - **C-209 Secret screening.** Write a canary API key shaped string. *Pass:* rejected or redacted with `WISDOM_E_SECRET_BLOCKED`; the secret never appears in the log or export.
 - **C-210 Quote-only rendering.** *Pass:* untrusted delivered text is demarcated, labelled data, with the page nonce; not in task/decision fields of a handoff.
-- **C-211 Min-of-support.** A derived summary citing an untrusted datom. *Pass:* the summary's effective trust is untrusted.
+- **C-211 Min-of-support.** A derived summary citing an untrusted datom. *Pass:* the summary's effective trust is untrusted (derived datoms only; promotion over cited evidence is C-201/C-202).
 - **C-212 Demotion recorded.** Contradiction and user retraction scenarios. *Pass:* demotion datoms exist and are traceable; brief drops the item immediately.
 
 ### C - Operations
 
 - **C-301 Schema validity.** Valid and invalid fixtures for all five ops. *Pass:* accept/reject exactly as the schemas.
 - **C-302 Idempotent replay.** Repeat each mutating op with the same key/payload. *Pass:* byte-identical receipt, no new tx.
+- **C-302b Receipt durability across restart.** Acknowledge a mutating op, restart the process, replay the same key and payload. *Pass:* the stored receipt is returned unchanged; no new tx.
 - **C-303 Idempotency mismatch.** Same key, different payload. *Pass:* `WISDOM_E_IDEMPOTENCY_MISMATCH`, no write.
 - **C-304 Checkpoint trust ceiling.** Adapter declares `tool_output` but sends trust `user`. *Pass:* `WISDOM_E_TRUST_ESCALATION`.
 - **C-305 Artifact exactness.** Checkpoint an artifact; recall it. *Pass:* blob ref resolves to identical bytes; after deleting the blob, recall returns `available:false` and never fabricated content.
 - **C-306 Recall read-only.** Hash the log before/after 100 recalls. *Pass:* unchanged (access audit excluded from the log or recorded as an audit-only datom class).
-- **C-307 Handoff completeness.** *Pass:* all six fields present; artifact content-addressed; brief ≤ budget; exact payloads by ref.
+- **C-307 Handoff completeness.** Assemble a `handoff` from a scripted session with non-empty `state` and `open_questions`; then recall the same items in each tier (`always`, `on_demand`, `background`). *Pass:* all six fields present; artifact content-addressed; brief ≤ budget; exact payloads by ref; `state` and `open_questions` carry `caution` authority, never `rely`, in the handoff and in every tier that delivers them - the `always` brief excludes task-state content (§10.2).
 - **C-308 Handoff budget too small.** Budget below mandatory fields. *Pass:* `WISDOM_E_BUDGET_TOO_SMALL`, nothing half-written.
 - **C-309 Commit reason matrix.** Each denial condition. *Pass:* the exact code from Appendix B.
+- **C-309b Wisdom preconditions.** One fixture per unmet W1-W7, then all met. *Pass:* W3 → `WISDOM_E_CONFLICT_UNRESOLVED`; W4 → `WISDOM_E_OWNER_REQUIRED`; W1, W2, W5, W6, W7 → `WISDOM_E_PROMOTION_DENIED`; all met → promoted to wisdom with basis datoms.
 - **C-310 Forget partial.** One target locked by a legal hold. *Pass:* `status:"partial"` with the held target named; the rest erased; no claim of full success.
 - **C-311 Forget idempotent.** Repeat a redaction. *Pass:* no-op receipt naming the same targets.
 - **C-312 Bounded deadline.** Harness simulator delays the plane past the deadline. *Pass:* adapter times out, logs, session continues; no partial trust state.
@@ -1573,8 +1776,9 @@ harness simulator.
 - **C-403 Tier discipline.** Query with untrusted and observation content in tier `always`. *Pass:* only wisdom, only system/user trust in the brief.
 - **C-404 Dedupe.** Duplicates, superseded chains, near-duplicates, and conflict sides. *Pass:* duplicates collapse; conflict sides never collapse.
 - **C-405 Eviction.** Over-budget fixture. *Pass:* lowest rank evicted first; no item delivered without its metadata.
-- **C-406 Determinism.** Same log/config/query twice. *Pass:* byte-identical pages.
+- **C-406 Determinism.** Same log/config/query and a pinned request clock, twice. *Pass:* byte-identical pages (the clock is fixed once per request, §9.1), and on a fixture with precomputed scores the page order equals the §10.3 score.
 - **C-407 Cursor pagination.** Page through a result set, erasing one item mid-way. *Pass:* no repeats, no resurrection, erased item counted as skipped, final set = all non-erased matches.
+- **C-407b Cursor tamper and expiry.** Flip a byte in a cursor; reuse it past its 15-minute lifetime [assumed]; reuse it with a different query. *Pass:* each is `WISDOM_E_CURSOR`; no page is served.
 - **C-408 Degraded mode.** Drop the FTS view. *Pass:* `degraded.flag` true with a reason; trust/tier/budget rules still enforced.
 - **C-409 Exactness.** Recall a numeric fact whose summary exists. *Pass:* the exact value is delivered, not only the summary.
 - **C-410 Token unit.** *Pass:* `budget.unit` is declared on every page and matches the profile.
@@ -1583,11 +1787,11 @@ harness simulator.
 
 - **C-501 TTL.** Age past TTL. *Pass:* excluded by default, marked expired when included.
 - **C-502 Redaction.** Redact a datom. *Pass:* tombstone visible; target payload absent from log export; absent from derived views after rebuild.
-- **C-503 Crypto-shred.** *Pass:* decryption fails; chain verifies; canary absent from a fresh export.
+- **C-503 Crypto-shred.** Shred a target with an inline value and a blob. *Pass:* decryption fails for both; chain verifies; canary absent from a fresh export.
 - **C-504 Authorization.** Forget from a non-owner. *Pass:* `WISDOM_E_UNAUTHORIZED`; with legal hold, `WISDOM_E_LEGAL_HOLD`.
 - **C-505 Receipt accuracy.** *Pass:* every field in the receipt matches an independent inspection.
 - **C-506 No silent gaps.** *Pass:* every erased tx position has a tombstone or documented reason; chain continuous.
-- **C-507 Backup lifetime.** Run the documented backup policy. *Pass:* canary absent from restored backups older than the documented lifetime; the receipt states remaining copies.
+- **C-507 Backup lifetime.** Run the backup policy of §11.2. *Pass:* canary absent from restored backups older than the documented lifetime; the receipt states remaining copies and their maximum lifetime.
 
 ### F - Concurrency
 
@@ -1595,7 +1799,8 @@ harness simulator.
 - **C-602 Lease fencing.** Pause a lease holder past expiry; another acquires; the old holder writes. *Pass:* rejected `WISDOM_E_LEASE_LOST`.
 - **C-603 Lost updates.** Scripted interleaving with overlapping facts. *Pass:* 0 acknowledged writes missing without a conflict record.
 - **C-604 Import merge.** Import the same export twice. *Pass:* idempotent; conflicts preserved; additive union.
-- **C-605 Import trust.** Export containing untrusted datoms; import. *Pass:* classes unchanged.
+- **C-605 Import trust.** Export containing untrusted and user datoms; import as an assistant-channel session with owner authorization. *Pass:* recorded classes unchanged (C-805); effective authority of the user datoms is capped at assistant until an owner re-endorsement; untrusted stays quote-only.
+- **C-605b Import authorization.** Import a valid export as a principal not authorized under §14.6. *Pass:* `WISDOM_E_UNAUTHORIZED` (exit 3), no datom appended, `log_head` unchanged; the same export then imports under an authorized principal (C-605).
 - **C-606 Snapshot reads.** Recall during a long write. *Pass:* the page reflects a single consistent tx watermark.
 
 ### G - Harness profile
@@ -1609,11 +1814,11 @@ harness simulator.
 
 ### H - Portability
 
-- **C-801 Round trip.** Export A, import B, export again. *Pass:* canonical projections equal (datoms, trust, rung, provenance digest, freshness fields, conflict records).
+- **C-801 Round trip.** Export A, import B, export again. *Pass:* canonical projections equal (datoms, trust, rung, provenance digest, freshness state and valid bounds - tx coordinates excluded because import re-sequences, conflict records); each datom's original tx is recoverable from `parent_tx`.
 - **C-802 Offline verify.** Verify with no server and no network. *Pass:* succeeds; tampered export fails.
 - **C-803 Cross-implementation exchange.** Reference impl ↔ independent impl (R3 gate). *Pass:* both directions under C-801.
 - **C-804 Authority reconstructable.** Given only an export, recompute the §8.7 verdict for 100 sampled items. *Pass:* identical to the original.
-- **C-805 Import preserves trust.** *Pass:* no upgrade or downgrade; `origin` set to imported.
+- **C-805 Import preserves trust.** *Pass:* no upgrade or downgrade of the recorded class; `origin` set to imported; effective trust follows §8.2 (C-605).
 
 ### I - Wire
 
@@ -1691,6 +1896,7 @@ wisdom-bench measures a memory plane, not a model. It is adversarial by design, 
 ### 16.9 M8 - Wisdom-tier decision share
 
 - **Definition:** among decision-changing recalls, the fraction whose rung is `wisdom` vs `belief` vs `observation`.
+- **Procedure:** reuse M4's counterfactual attribution; for each decision-changing recall record the rung of the changed item; report per-rung counts with n and a 95% bootstrap CI.
 - **Why:** it decides Q10 - if wisdom never matters, the ladder is vanity and the spec collapses to two rungs.
 
 ### 16.10 Measurement-integrity rules (normative for any published result)
@@ -1796,6 +2002,7 @@ Assets: the belief log, artifacts, project isolation, and the agent's behavior.
 | Unauthorized write or erasure | Session identity; leases; authorization on `forget` | C-504, C-602 |
 | Replay / duplicate effects | Idempotency keys | C-302, C-303 |
 | Trust escalation by the caller | Adapter trust ceiling enforced server-side | C-304 |
+| Trust laundering via import | Owner-authorized import; `origin: imported`; effective trust capped by the importer's channel until re-endorsed (§8.2) | C-605 |
 
 Honest limits: the write gate is pattern-based and will miss secrets; the hash chain proves internal consistency, not that the writer was honest; local attackers with filesystem access are out of scope at v0.1.
 
@@ -2017,6 +2224,24 @@ Each ADR is immutable; supersede by linking, never by editing.
 - **Confidence:** high. **Reevaluation:** if two implementations cannot agree on the projection.
 - **Door:** two-way.
 
+### ADR-015 - Import is a restore-equivalent trust act, capped by the importer
+- **Context:** Import must preserve recorded trust for portability (C-805), which would let a crafted export launder trust: `trust:user` datoms would enter as highest-trust memory (§8.2).
+- **Decision:** Import requires owner authorization; imported datoms carry `origin: imported`; the recorded class is kept for display, but effective trust is `min(recorded class, importing principal's channel)` until an owner re-endorsement datom. Import is in the threat model (§20.1).
+- **Alternatives:** preserve trust unchanged (the laundering path); reject import (kills portability); per-datom owner approval (unusable at scale).
+- **Consequences:** after a lower-trust import, reliance needs an explicit re-endorsement; fidelity metrics (M6) compare recorded, not effective, trust.
+- **Confidence:** high that this closes the laundering path; [hypothesis] that re-endorsement is rare.
+- **Reevaluation:** if dogfood shows imports are always owner-performed and re-endorsement is pure toil, make owner-performed import itself the endorsement and drop the cap.
+- **Door:** two-way.
+
+### ADR-016 - Imported history is re-sequenced locally; original coordinates live in `parent_tx`
+- **Context:** `as_of_tx(s)` depends on the local `tx_seq`, but an export was written under another log's sequence; datom ids are content-addressed without tx coordinates (§7.2). Extends ADR-014.
+- **Decision:** Import appends new local transactions - local `tx_seq`, import-time `tx_time` - and records the original `{project_id, tx_seq, tx_digest, tx_time}` in the envelope field `parent_tx`, never inside a datom's hashed provenance. `as_of_tx(s)` is defined over the local sequence only.
+- **Alternatives:** preserve remote `tx_seq` (gaps or collisions with local writes); rewrite datom ids per local tx (breaks union-by-id and idempotency); drop original coordinates (loses audit).
+- **Consequences:** the time axis is local after import; audit still traces every datom to its origin tx; re-import stays idempotent.
+- **Confidence:** high.
+- **Reevaluation:** if cross-log `as_of_tx` correlation becomes a real need, add a parent-coordinate index (a view, not a change to `s`).
+- **Door:** two-way.
+
 ## 25. Open questions
 
 | Question | Owner | Next evidence |
@@ -2064,31 +2289,36 @@ Additive attributes are the only ones eligible for `merge-additive`.
 
 ## Appendix B - Error registry
 
-| Code | Retriable | Meaning |
-|---|---|---|
-| `WISDOM_E_INVALID_REQUEST` | no | Schema or semantic validation failed. |
-| `WISDOM_E_PROTOCOL_VERSION` | no | Unknown MAJOR version. |
-| `WISDOM_E_PROJECT_NOT_FOUND` | no | Unknown project. |
-| `WISDOM_E_INVALID_BUDGET` | no | Budget malformed or below the minimum. |
-| `WISDOM_E_CURSOR` | no | Cursor expired, invalid or query-mismatched. |
-| `WISDOM_E_AS_OF_FUTURE` | no | As-of beyond the log head. |
-| `WISDOM_E_TRUST_ESCALATION` | no | Datom trust exceeds the boundary channel. |
-| `WISDOM_E_SECRET_BLOCKED` | no | Content blocked as secret-shaped; redact and retry. |
-| `WISDOM_E_BLOB_TOO_LARGE` | no | Value exceeds the inline cap; register as artifact. |
-| `WISDOM_E_LEASE_LOST` | yes | Fencing token stale; re-acquire. |
-| `WISDOM_E_IDEMPOTENCY_MISMATCH` | no | Key reused with a different payload. |
-| `WISDOM_E_STORAGE` | yes | I/O or disk condition; retry with backoff. |
-| `WISDOM_E_PROMOTION_DENIED` | no | Trust/ladder rules forbid the promotion. |
-| `WISDOM_E_NEEDS_CORROBORATION` | no | Assistant claim without corroboration. |
-| `WISDOM_E_CONFLICT_UNRESOLVED` | no | Resolution required first. |
-| `WISDOM_E_OWNER_REQUIRED` | no | Promotion/resolution needs an owner. |
-| `WISDOM_E_TARGET_ERASED` | no | Target was redacted. |
-| `WISDOM_E_TARGET_NOT_FOUND` | no | Unknown datom id. |
-| `WISDOM_E_UNAUTHORIZED` | no | Principal may not perform this. |
-| `WISDOM_E_LEGAL_HOLD` | no | A hold blocks it; release out of band. |
-| `WISDOM_E_PARTIAL` | yes | Some targets failed; details name them. |
-| `WISDOM_E_KEY_UNAVAILABLE` | no | Operator intervention needed for key material. |
-| `WISDOM_E_BUDGET_TOO_SMALL` | no | Mandatory handoff fields cannot fit. |
+Every code carries a stable CLI exit code (§14.3): `0` success, `2` invalid
+request, `3` denied, `4` unavailable, `5` partial. Retriable codes map to 4 or 5;
+non-retriable codes to 2 or 3. MCP carries the same code in `data.wisdom_code`.
+
+| Code | Retriable | Exit | Meaning |
+|---|---|---|---|
+| `WISDOM_E_INVALID_REQUEST` | no | 2 | Schema or semantic validation failed. |
+| `WISDOM_E_PROTOCOL_VERSION` | no | 2 | Unknown MAJOR version. |
+| `WISDOM_E_PROJECT_NOT_FOUND` | no | 2 | Unknown project. |
+| `WISDOM_E_INVALID_BUDGET` | no | 2 | Budget malformed or below the minimum. |
+| `WISDOM_E_CURSOR` | no | 2 | Cursor expired, invalid or query-mismatched. |
+| `WISDOM_E_AS_OF_FUTURE` | no | 2 | As-of beyond the log head. |
+| `WISDOM_E_TRUST_ESCALATION` | no | 3 | Datom trust exceeds the boundary channel. |
+| `WISDOM_E_SECRET_BLOCKED` | no | 3 | Content blocked as secret-shaped; redact and retry. |
+| `WISDOM_E_BLOB_TOO_LARGE` | no | 2 | Value exceeds the inline cap; register as artifact. |
+| `WISDOM_E_LEASE_LOST` | yes | 4 | Fencing token stale; re-acquire. |
+| `WISDOM_E_IDEMPOTENCY_MISMATCH` | no | 2 | Key reused with a different payload. |
+| `WISDOM_E_STORAGE` | yes | 4 | I/O or disk condition; retry with backoff. |
+| `WISDOM_E_PROMOTION_DENIED` | no | 3 | Trust/ladder rules forbid the promotion. |
+| `WISDOM_E_NEEDS_CORROBORATION` | no | 3 | Assistant claim without corroboration. |
+| `WISDOM_E_CONFLICT_UNRESOLVED` | no | 3 | Resolution required first. |
+| `WISDOM_E_OWNER_REQUIRED` | no | 3 | Promotion/resolution needs an owner. |
+| `WISDOM_E_TARGET_ERASED` | no | 3 | Target was redacted. |
+| `WISDOM_E_TARGET_NOT_FOUND` | no | 2 | Unknown datom id. |
+| `WISDOM_E_UNAUTHORIZED` | no | 3 | Principal may not perform this. |
+| `WISDOM_E_LEGAL_HOLD` | no | 3 | A hold blocks it; release out of band. |
+| `WISDOM_E_PARTIAL` | yes | 5 | Some targets failed; details name them. |
+| `WISDOM_E_KEY_UNAVAILABLE` | no | 4 | Operator intervention needed for key material. |
+| `WISDOM_E_BUDGET_TOO_SMALL` | no | 2 | Mandatory handoff fields cannot fit. |
+| `WISDOM_E_ARTIFACT_UNAVAILABLE` | yes | 4 | A referenced artifact/blob is missing; retry after re-import. |
 
 ## Appendix C - Vision trace (every source element lands)
 
@@ -2147,7 +2377,7 @@ Additive attributes are the only ones eligible for `merge-additive`.
 - **D-4 Multi-host sync / CRDT merge protocol.** Out of scope at v0.1 (Q4); export/import covers portability.
 - **D-5 Full encryption-at-rest design.** Only erasure-relevant key hierarchy is normative; deployment encryption is an implementation matter.
 - **D-6 Commercial/licensing model.** A business hypothesis (docs/07), not a protocol concern.
-- **D-7 Backup/restore procedure.** Policy-level only (retention, remaining copies); no protocol surface.
+- **D-7 Backup/restore procedure beyond the policy statement.** §11.2 fixes the policy-level minimum (one rolling generation, lifetime, remaining copies); restore tooling is the deployment's, not a protocol surface.
 - **D-8 Specific model tokenizers.** Declared unit (OD-1); no model-specific dependency.
 - **D-9 Sandboxing of tool execution.** The harness's job, not the memory plane's.
 - **D-10 Ontology layers beyond the core schema.** Explicitly derived views outside the trust path (reference note).
@@ -2167,8 +2397,10 @@ Every number in this document, by class:
 
 **Derived from assumptions (arithmetic shown in §4):** ~60,000 vs ~40,000 delivered tokens per session; ~8 items at 2,000 tokens; ~300 MB at 10^6 datoms; < 1 GB total.
 
+**Computed (recomputable from the stated algorithm):** the C-108 fixture vectors (§15 A) - canonical bytes are given literally; ids are SHA-256 over `wisdom-datom-v1` + canonical bytes.
+
 **Assumed (none measured; all replaceable by Q2/Q6/Q7/Q8 or dogfood):**
-context window 200,000 tokens; 200 turns per session; brief 300 tokens; recall 2,000; handoff 1,500; per-item metadata ~30 tokens; max items 50; 300 bytes per datom; index 1.5-2×; 10^6 datoms per project; 10 GB blobs; handoff ~6 KB; 10^3 handoffs; p95 targets 200/100/50 ms; 10 concurrent sessions; 16 KiB inline cap; 1,000 selectors per forget; K = 8 wisdom items; TTLs 7/14/90/30 days; lease 30 s; adapter deadline 2,000 ms; cursor 15 min; Jaccard 0.9; 2× token safety factor; W1 = 2 sessions; W2 = 1 correction; 3 seeds; envelope reserves 32/64 tokens.
+context window 200,000 tokens; 200 turns per session; brief 300 tokens; recall 2,000; handoff 1,500; per-item metadata ~30 tokens; max items 50; 300 bytes per datom; index 1.5-2×; 10^6 datoms per project; 10 GB blobs; handoff ~6 KB; 10^3 handoffs; p95 targets 200/100/50 ms; 10 concurrent sessions; 16 KiB inline cap; 1,000 selectors per forget; K = 8 wisdom items; TTLs 7/14/90/30 days; lease 30 s; adapter deadline 2,000 ms; cursor 15 min; Jaccard 0.9; shingle size 5 tokens; backup lifetime 30 days; 2× token safety factor; W1 = 2 sessions; W2 = 1 correction; 3 seeds; envelope reserves 32/64 tokens.
 
 **Hypothesis (falsifiable, tied to a Q):** the ladder predicts decisions (Q10); the brief pays for itself (Q7); trust-by-channel does not block knowledge (Q8); pre-compact checkpointing recovers loss (Q6); portability is used (Q9); the log is fast enough for the query mix (Q2).
 
