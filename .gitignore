@@ -1,0 +1,9 @@
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.hypothesis/
+dist/
+build/
+.wisdom/
+*.pyc
+.ruff_cache/
