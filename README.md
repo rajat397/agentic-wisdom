@@ -70,6 +70,7 @@ Full index of the design record:
 | [docs/13-R0-slice-plan.md](docs/13-R0-slice-plan.md) | The slice plan |
 | [docs/14-distribution-and-adoption.md](docs/14-distribution-and-adoption.md) | Channels and the 90-day sequence |
 | [docs/21-adapter-surfaces.md](docs/21-adapter-surfaces.md) | Verified hook surfaces for Claude Code, Codex and opencode |
+| [docs/22-eval-auditor-requirements.md](docs/22-eval-auditor-requirements.md) | Requirements for the independent eval auditor agent |
 | [docs/PROGRAM-STATE.md](docs/PROGRAM-STATE.md) | Durable state checkpoint |
 
 ## Try the slice
