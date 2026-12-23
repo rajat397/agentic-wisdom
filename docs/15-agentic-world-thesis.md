@@ -24,20 +24,27 @@ UMP is a single-author attempt. That empty seat is the long-term position.
 
 - **L-CAP (law).** Raw model capability commoditizes; differentiation moves
   outward to context, tools, trust, memory and identity. Whatever is scarce
-  becomes the product.
+  becomes the product. (Measured 2026: context management differentiates, but harness-brand advantage is often statistically indistinguishable from a rerun - [16 §1](16-trajectory-evidence.md).)
 - **L-CTX (law).** Context is finite and expensive, so agent memory is a
   paging problem: a small hot working set over an unbounded store. The
   cache/assembler, not the database tree, is the central data structure.
 - **L-MULT (law).** Agents multiply - subagents, fleets, parallel sessions.
   Shared truth then needs ownership, conflict records and merge rules, or
-  memory becomes rumour (last-write-wins).
+  memory becomes rumour (last-write-wins). (Measured 2026: the documented
+  failures are silent context/provenance loss at handoffs and two-writer
+  races - [16 §3](16-trajectory-evidence.md).)
 - **L-ACC (law).** Agents act for principals, so every durable belief must
   answer: who wrote it, when, from what evidence, still true, and how is it
   revoked. Accountability is not a feature; it is what makes autonomy usable.
+  (Timing: EU high-risk duties slipped to 2027-12-02 and only 17% of
+  organizations had deployed agents in 2026 - the procurement wave is a
+  belief, not an observation - [16 §4](16-trajectory-evidence.md).)
 - **L-PORT (law).** Harnesses churn. State trapped in one harness's format
   dies with it, so the durable layer must be principal-owned and portable.
 - **L-ATK (law).** Inputs are untrusted. Memory is the only subsystem whose
-  poisoning outlives the session that ingested it.
+  poisoning outlives the session that ingested it. (Measured 2026: production
+  poisoning incidents exist; **revocation is not observable anywhere** -
+  vendor fixes remove memory from the prompt instead - [16 §6](16-trajectory-evidence.md).)
 - **L-AUD (requirement, belief).** Organizations that deploy agents will be
   asked to prove what an agent knew and did. Auditability becomes
   procurement, not polish.
