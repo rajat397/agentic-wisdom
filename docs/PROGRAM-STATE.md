@@ -11,8 +11,10 @@ Protocol design (intent-driven-build Phase 1-4). No code exists.
 
 R0 reference slice **started** (2026-12-23). Plan: [13-R0-slice-plan.md](13-R0-slice-plan.md).
 Code in `wisdom/` (Python, stdlib, SQLite+FTS5), TDD one failing test at a time:
-- `wisdom/canonical.py` - 2 tests green (key sort, NFC). Next: number forms,
-  datom id vector, then the tx log.
+- `wisdom/canonical.py` - canonical JSON: key sort, NFC, JCS number forms, UTF-16 key order (4 tests).
+- `wisdom/datom.py` - content-addressed datom id; matches the spec vector `sha256:5de825e6...` (2 tests).
+- `wisdom/txlog.py` - append-only SQLite log with hash chain, contiguous `tx_seq`, tamper detection over stored bytes, duplicate no-op (3 tests).
+- 9 tests green total. Next per [13-R0-slice-plan.md](13-R0-slice-plan.md): provenance required, transaction atomicity, trust ceiling, unknown channel, FTS rebuild digest, recall budget.
 
 Spec v0.1 is at 2,469 lines / 83 conformance tests after adversarial rounds.
 Import trust decided as D11/D12 in [06-decisions.md](06-decisions.md).

@@ -1,0 +1,58 @@
+"""Transaction log tests: ordering, hash chain, tamper detection, idempotency."""
+
+from wisdom.txlog import TxLog
+
+FIXED_NOW = "2026-12-23T00:00:00.000000Z"
+
+
+def _datom(value, session="session:test"):
+    return {
+        "e": "fact:demo",
+        "a": "wisdom.fact.claim",
+        "v": value,
+        "valid_from": None,
+        "valid_to": None,
+        "op": "assert",
+        "trust": "user",
+        "provenance": {
+            "channel": "user_message",
+            "harness_id": "opencode",
+            "session_id": session,
+            "actor": "user:rajat",
+            "source_ref": None,
+        },
+    }
+
+
+def test_append_assigns_contiguous_tx_seq(project):
+    log = TxLog.open(project)
+    r1 = log.append(op="checkpoint", writer_session_id="s1", datoms=[_datom("one")], now=FIXED_NOW)
+    r2 = log.append(op="checkpoint", writer_session_id="s1", datoms=[_datom("two")], now=FIXED_NOW)
+    assert (r1["tx_seq"], r2["tx_seq"]) == (1, 2)
+    assert log.head() == r2["tx_digest"]
+    assert log.verify_chain() is None
+
+
+def test_chain_detects_tamper(project):
+    import sqlite3
+
+    log = TxLog.open(project)
+    log.append(op="checkpoint", writer_session_id="s1", datoms=[_datom("one")], now=FIXED_NOW)
+    log.append(op="checkpoint", writer_session_id="s1", datoms=[_datom("two")], now=FIXED_NOW)
+    db_path = log.db_path
+    log.close()
+    raw = sqlite3.connect(db_path)
+    raw.execute("DROP TRIGGER tx_no_update")
+    raw.execute("UPDATE tx SET envelope = envelope || ' ' WHERE tx_seq = 2")
+    raw.commit()
+    raw.close()
+    assert TxLog.open(project).verify_chain() == 2
+
+
+def test_duplicate_datom_is_noop(project):
+    log = TxLog.open(project)
+    r1 = log.append(op="checkpoint", writer_session_id="s1", datoms=[_datom("same")], now=FIXED_NOW)
+    head = log.head()
+    r2 = log.append(op="checkpoint", writer_session_id="s1", datoms=[_datom("same")], now=FIXED_NOW)
+    assert r2["tx_seq"] == r1["tx_seq"] and r2["noop"] is True
+    assert log.head() == head

@@ -1,0 +1,195 @@
+"""Append-only transaction log over SQLite.
+
+The log is the truth: every row is immutable, transactions are hash-chained,
+and derived views can be dropped and rebuilt from here. Sequence order is
+``tx_seq`` - never wall-clock time.
+"""
+
+import hashlib
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .canonical import canonical_bytes
+from .datom import datom_id
+
+TX_DOMAIN = b"wisdom-tx-v1\n"
+GENESIS = "GENESIS"
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS tx (
+    tx_seq            INTEGER PRIMARY KEY,
+    tx_time           TEXT NOT NULL,
+    prev_tx           TEXT NOT NULL,
+    tx_digest         TEXT NOT NULL UNIQUE,
+    envelope          TEXT NOT NULL,
+    op                TEXT NOT NULL,
+    writer_session_id TEXT NOT NULL,
+    lease_token       TEXT,
+    idempotency_key   TEXT
+);
+CREATE TABLE IF NOT EXISTS datom (
+    id         TEXT PRIMARY KEY,
+    tx_seq     INTEGER NOT NULL REFERENCES tx(tx_seq),
+    content    TEXT NOT NULL,
+    e          TEXT NOT NULL,
+    a          TEXT NOT NULL,
+    v_json     TEXT NOT NULL,
+    valid_from TEXT,
+    valid_to   TEXT,
+    op         TEXT NOT NULL CHECK (op IN ('assert','retract','redact')),
+    trust      TEXT NOT NULL CHECK (trust IN ('untrusted','assistant','system','user')),
+    provenance TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tx_datom (
+    tx_seq   INTEGER NOT NULL REFERENCES tx(tx_seq),
+    datom_id TEXT    NOT NULL REFERENCES datom(id),
+    ordinal  INTEGER NOT NULL,
+    PRIMARY KEY (tx_seq, datom_id)
+);
+CREATE TRIGGER IF NOT EXISTS tx_no_update BEFORE UPDATE ON tx
+BEGIN SELECT RAISE(ABORT,'append-only'); END;
+CREATE TRIGGER IF NOT EXISTS tx_no_delete BEFORE DELETE ON tx
+BEGIN SELECT RAISE(ABORT,'append-only'); END;
+CREATE TRIGGER IF NOT EXISTS datom_no_update BEFORE UPDATE ON datom
+BEGIN SELECT RAISE(ABORT,'append-only'); END;
+CREATE TRIGGER IF NOT EXISTS datom_no_delete BEFORE DELETE ON datom
+BEGIN SELECT RAISE(ABORT,'append-only'); END;
+CREATE TRIGGER IF NOT EXISTS txd_no_update BEFORE UPDATE ON tx_datom
+BEGIN SELECT RAISE(ABORT,'append-only'); END;
+CREATE TRIGGER IF NOT EXISTS txd_no_delete BEFORE DELETE ON tx_datom
+BEGIN SELECT RAISE(ABORT,'append-only'); END;
+CREATE TRIGGER IF NOT EXISTS tx_seq_contiguous BEFORE INSERT ON tx
+WHEN NEW.tx_seq <> (SELECT COALESCE(MAX(tx_seq),0)+1 FROM tx)
+BEGIN SELECT RAISE(ABORT,'tx_seq gap'); END;
+CREATE TRIGGER IF NOT EXISTS tx_prev_links BEFORE INSERT ON tx
+WHEN NEW.prev_tx <> COALESCE((SELECT tx_digest FROM tx WHERE tx_seq = NEW.tx_seq-1),'GENESIS')
+BEGIN SELECT RAISE(ABORT,'prev_tx mismatch'); END;
+"""
+
+
+def utc_now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _digest_bytes(payload):
+    return "sha256:" + hashlib.sha256(TX_DOMAIN + payload).hexdigest()
+
+
+def tx_digest(envelope):
+    return _digest_bytes(canonical_bytes(envelope))
+
+
+class TxLog:
+    def __init__(self, project_dir):
+        self.project_dir = Path(project_dir)
+        self.db_path = self.project_dir / ".wisdom" / "wisdom.db"
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(self.db_path)
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute("PRAGMA synchronous=FULL")
+        self.conn.execute("PRAGMA busy_timeout=5000")
+
+    @classmethod
+    def open(cls, project_dir):
+        log = cls(project_dir)
+        log.db_path.parent.mkdir(parents=True, exist_ok=True)
+        log.conn.executescript(_SCHEMA)
+        log.conn.commit()
+        return log
+
+    def close(self):
+        self.conn.close()
+
+    def head(self):
+        row = self.conn.execute(
+            "SELECT tx_digest FROM tx ORDER BY tx_seq DESC LIMIT 1"
+        ).fetchone()
+        return row[0] if row else GENESIS
+
+    def append(self, *, op, writer_session_id, datoms, now=None, lease_token=None,
+               idempotency_key=None):
+        """Append one transaction atomically and durably; return its receipt."""
+        tx_time = now or utc_now()
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            # A datom id already in the log makes the append a no-op: identity is
+            # content-addressed, so there is nothing new to record.
+            ids = [datom_id(d) for d in datoms]
+            existing = {}
+            for did in ids:
+                row = self.conn.execute(
+                    "SELECT tx_seq FROM datom WHERE id = ?", (did,)
+                ).fetchone()
+                if row:
+                    existing[did] = row[0]
+            if ids and len(existing) == len(ids):
+                first = existing[ids[0]]
+                (digest,) = self.conn.execute(
+                    "SELECT tx_digest FROM tx WHERE tx_seq = ?", (first,)
+                ).fetchone()
+                self.conn.rollback()
+                return {"tx_seq": first, "tx_digest": digest, "datom_ids": [],
+                        "noop": True}
+            if existing:
+                pairs = [(d, did) for d, did in zip(datoms, ids) if did not in existing]
+                datoms = [d for d, _ in pairs]
+                ids = [did for _, did in pairs]
+            (last,) = self.conn.execute(
+                "SELECT COALESCE(MAX(tx_seq),0) FROM tx"
+            ).fetchone()
+            tx_seq = last + 1
+            envelope = {
+                "schema_version": "1",
+                "tx_seq": tx_seq,
+                "tx_time": tx_time,
+                "prev_tx": self.head(),
+                "op": op,
+                "writer": {"session_id": writer_session_id, "lease_token": lease_token},
+                "idempotency_key": idempotency_key,
+                "datoms": ids,
+            }
+            digest = tx_digest(envelope)
+            self.conn.execute(
+                "INSERT INTO tx (tx_seq, tx_time, prev_tx, tx_digest, envelope, op,"
+                " writer_session_id, lease_token, idempotency_key)"
+                " VALUES (?,?,?,?,?,?,?,?,?)",
+                (tx_seq, tx_time, envelope["prev_tx"], digest,
+                 canonical_bytes(envelope).decode("utf-8"), op,
+                 writer_session_id, lease_token, idempotency_key),
+            )
+            for ordinal, (d, did) in enumerate(zip(datoms, ids)):
+                content = {k: v for k, v in d.items() if k not in ("id", "tx_seq", "tx_time")}
+                self.conn.execute(
+                    "INSERT INTO datom (id, tx_seq, content, e, a, v_json, valid_from,"
+                    " valid_to, op, trust, provenance) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    (did, tx_seq, canonical_bytes(content).decode("utf-8"),
+                     d["e"], d["a"], canonical_bytes(d.get("v")).decode("utf-8"),
+                     d.get("valid_from"), d.get("valid_to"), d["op"], d["trust"],
+                     canonical_bytes(d["provenance"]).decode("utf-8")),
+                )
+                self.conn.execute(
+                    "INSERT INTO tx_datom (tx_seq, datom_id, ordinal) VALUES (?,?,?)",
+                    (tx_seq, did, ordinal),
+                )
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        return {"tx_seq": tx_seq, "tx_digest": digest, "datom_ids": ids}
+
+    def verify_chain(self):
+        """Return the first bad tx_seq, or None when the chain verifies."""
+        prev = GENESIS
+        expected_seq = 1
+        for tx_seq, prev_tx, digest, envelope in self.conn.execute(
+            "SELECT tx_seq, prev_tx, tx_digest, envelope FROM tx ORDER BY tx_seq"
+        ):
+            if tx_seq != expected_seq or prev_tx != prev:
+                return tx_seq
+            # Hash the stored bytes exactly: a non-canonical edit must not be
+            # normalized away by re-encoding.
+            if _digest_bytes(envelope.encode("utf-8")) != digest:
+                return tx_seq
+            prev, expected_seq = digest, expected_seq + 1
+        return None
