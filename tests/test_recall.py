@@ -124,3 +124,32 @@ def test_conflict_surfaced(project):
     assert len(page["items"]) == 2
     assert all(i["conflict"]["conflicted"] for i in page["items"])
     assert all(i["authority"]["verdict"] == "deny" for i in page["items"])
+
+
+def test_as_of_tx_sees_retracted_item(project):
+    from wisdom.ops import forget
+    log = TxLog.open(project)
+    receipt = checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "seed-asof", "project_id": "project:test",
+        "session_id": "session:test", "harness": {"id": "opencode", "version": "1.18.35"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:asof", "a": "wisdom.fact.claim", "v": "memory of the old port"}],
+    }, now=NOW)
+    target = receipt["accepted"][0]
+    forget(log, {
+        "protocol_version": "0.1", "idempotency_key": "retire-1", "project_id": "project:test",
+        "session_id": "session:test", "harness": {"id": "opencode", "version": "1.18.35"},
+        "mode": "expire", "selectors": {"datom_ids": [target]},
+        "reason_code": "user_request",
+        "authorization": {"principal": "user:rajat", "role": "owner"},
+    }, now=NOW)
+    now_page = _recall(log, "memory")
+    assert now_page["items"] == []
+    past_page = recall(log, {
+        "protocol_version": "0.1", "idempotency_key": "asof-1", "project_id": "project:test",
+        "session_id": "session:test", "harness": {"id": "opencode", "version": "1.18.35"},
+        "query": {"text": "memory"}, "tier": "on_demand",
+        "budget": {"max_tokens": 500, "max_items": 10},
+        "as_of": {"tx_seq": 1},
+    }, now=NOW)
+    assert [i["text"] for i in past_page["items"]] == ["memory of the old port"]

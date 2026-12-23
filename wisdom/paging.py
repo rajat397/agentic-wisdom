@@ -26,6 +26,10 @@ METADATA_TOKENS = 32  # per-item envelope estimate (assumed), chars/4 unit
 _WORD = re.compile(r"\w+", re.UNICODE)
 
 
+def word_tokens(text):
+    return _WORD.findall(text or "")
+
+
 def fts_query(text):
     """Turn free text into a safe FTS5 expression (None when nothing matches).
 
@@ -33,7 +37,7 @@ def fts_query(text):
     syntax to FTS5. Tokenize to words, quote each, and OR them so recall ranks
     rather than crashes.
     """
-    tokens = _WORD.findall(text or "")
+    tokens = word_tokens(text)
     if not tokens:
         return None
     return " OR ".join(f'"{t}"' for t in tokens)

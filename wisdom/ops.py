@@ -22,6 +22,7 @@ from .paging import (
     authority_for,
     freshness_of,
     fts_query,
+    word_tokens,
     item_tokens,
     value_text,
 )
@@ -105,34 +106,51 @@ def recall(log, req, now=None):
     max_items = int(budget.get("max_items", 50))
     now = now or utc_now()
 
-    retracted = {
-        json.loads(row[0])
-        for row in log.conn.execute("SELECT v_json FROM datom WHERE op='retract'")
-    }
-    for (vtext,) in log.conn.execute("SELECT v_json FROM datom WHERE op='redact'"):
+    as_of_seq = (req.get("as_of") or {}).get("tx_seq")
+    # The projection is a pure function of the log prefix [1..s]: retracts and
+    # redactions appended after s must not leak into an as-of answer.
+    retracted = set()
+    for vtext, tseq in log.conn.execute("SELECT v_json, tx_seq FROM datom WHERE op='retract'"):
+        if as_of_seq is None or tseq <= as_of_seq:
+            retracted.add(json.loads(vtext))
+    for vtext, tseq in log.conn.execute("SELECT v_json, tx_seq FROM datom WHERE op='redact'"):
         original = json.loads(vtext).get("original_id")
-        if original:
+        if original and (as_of_seq is None or tseq <= as_of_seq):
             retracted.add(original)
     rungs = {}
-    for (ctext,) in log.conn.execute("SELECT content FROM datom WHERE a='wisdom.rung'"):
+    for ctext, rung_seq in log.conn.execute("SELECT content, tx_seq FROM datom WHERE a='wisdom.rung'"):
+        if as_of_seq is not None and rung_seq > as_of_seq:
+            continue
         c = json.loads(ctext)
         if RUNG_ORDER.get(c.get("v"), -1) > RUNG_ORDER.get(rungs.get(c["e"], "observation"), -1):
             rungs[c["e"]] = c["v"]
     match = fts_query(text)
-    rows = [] if match is None else log.conn.execute(
-        "SELECT d.id, d.content, d.trust, d.provenance, d.tx_seq, bm25(fts)"
-        " FROM fts JOIN fts_doc fd ON fts.rowid = fd.rowid"
-        " JOIN datom d ON d.id = fd.datom_id"
-        " WHERE fts MATCH ? ORDER BY bm25(fts)",
-        (match,),
-    ).fetchall()
+    if as_of_seq is not None:
+        # An as-of answer is a pure function of the log prefix, but the FTS
+        # view reflects current erasure - so query the log directly (scan;
+        # fine at slice scale).
+        tokens = word_tokens(text)
+        clause = " OR ".join(["content LIKE ?"] * len(tokens))
+        rows = [] if not tokens else log.conn.execute(
+            f"SELECT id, content, trust, provenance, tx_seq, 0 FROM datom"
+            f" WHERE tx_seq <= ? AND ({clause})",
+            (as_of_seq, *[f"%{tok}%" for tok in tokens]),
+        ).fetchall()
+    else:
+        rows = [] if match is None else log.conn.execute(
+            "SELECT d.id, d.content, d.trust, d.provenance, d.tx_seq, bm25(fts)"
+            " FROM fts JOIN fts_doc fd ON fts.rowid = fd.rowid"
+            " JOIN datom d ON d.id = fd.datom_id"
+            " WHERE fts MATCH ? ORDER BY bm25(fts)",
+            (match,),
+        ).fetchall()
 
     # Pass 1: live, deduplicated candidates (conflict sides differ in v, so
     # they never collapse), with conflicts computed over the whole set.
     candidates, seen = [], set()
     deduped = 0
     for did, content_text, trust, prov_text, tx_seq, bm25 in rows:
-        if did in retracted:
+        if did in retracted or (as_of_seq is not None and tx_seq > as_of_seq):
             continue
         content = json.loads(content_text)
         raw = value_text(content)
@@ -218,8 +236,8 @@ def recall(log, req, now=None):
     return {
         "page_id": page_id,
         "tier": tier,
-        "as_of": {"request_now": now, "tx_seq": log.conn.execute(
-            "SELECT COALESCE(MAX(tx_seq),0) FROM tx").fetchone()[0]},
+        "as_of": {"request_now": now, "tx_seq": as_of_seq if as_of_seq is not None
+                  else log.conn.execute("SELECT COALESCE(MAX(tx_seq),0) FROM tx").fetchone()[0]},
         "log_head": log_head,
         "index_head": index_head,
         "degraded": {"flag": index_head != log_head,
