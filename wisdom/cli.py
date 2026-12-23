@@ -30,6 +30,9 @@ def _parser():
     me = sub.add_parser("measure", help="aggregate dogfood evidence from the log")
     me.add_argument("--project", required=True)
     me.add_argument("--since", default=None)
+    hk = sub.add_parser("hook", help="harness lifecycle hook entry (stdin JSON)")
+    hk.add_argument("harness")
+    hk.add_argument("event")
     ing = sub.add_parser("ingest", help="read a harness transcript into the log")
     ing.add_argument("--project", required=True)
     ing.add_argument("--db", default="~/.local/share/opencode/opencode.db")
@@ -64,6 +67,10 @@ def main(argv=None):
             log.close()
             _out({"status": "ok", "project": str(args.project)})
             return 0
+        if args.command == "hook":
+            from .hook import main as hook_main
+
+            return hook_main(args.harness, args.event)
         log = TxLog.open(args.project)
         if args.command == "measure":
             from .measure import measure as measure_fn

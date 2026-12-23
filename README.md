@@ -69,6 +69,7 @@ Full index of the design record:
 | [docs/12-spec-adversarial-review.md](docs/12-spec-adversarial-review.md) | Adversarial review of the spec |
 | [docs/13-R0-slice-plan.md](docs/13-R0-slice-plan.md) | The slice plan |
 | [docs/14-distribution-and-adoption.md](docs/14-distribution-and-adoption.md) | Channels and the 90-day sequence |
+| [docs/21-adapter-surfaces.md](docs/21-adapter-surfaces.md) | Verified hook surfaces for Claude Code, Codex and opencode |
 | [docs/PROGRAM-STATE.md](docs/PROGRAM-STATE.md) | Durable state checkpoint |
 
 ## Try the slice
