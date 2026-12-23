@@ -6,13 +6,14 @@ from wisdom.txlog import TxLog
 NOW = "2026-12-23T00:00:00.000000Z"
 
 
-def _seed(log, texts, channel="user_message", session="session:test"):
+def _seed(log, texts, channel="user_message", session="session:test", source_ref=None, key="seed"):
     for i, text in enumerate(texts):
         checkpoint(
             log,
             {
                 "protocol_version": "0.1",
-                "idempotency_key": f"seed-{i}-{text[:8]}",
+                "idempotency_key": f"{key}-{i}-{text[:8]}",
+                "source_ref": source_ref,
                 "project_id": "project:test",
                 "session_id": session,
                 "harness": {"id": "opencode", "version": "1.18.35"},
@@ -81,3 +82,45 @@ def test_recall_handles_fts_syntax_in_query(project):
         page = _recall(log, text)
         assert "items" in page
 
+
+
+def _commit_wisdom(log, target):
+    from wisdom.ops import commit
+    commit(log, {
+        "protocol_version": "0.1", "idempotency_key": f"w-{target[:12]}",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1.18.35"},
+        "action": "promote", "targets": [target], "target_rung": "wisdom",
+        "owner": "user:rajat", "rationale": "durable",
+    }, now=NOW)
+
+
+def test_tier_always_is_wisdom_only(project):
+    log = TxLog.open(project)
+    _seed(log, ["memory observation only"])
+    receipt = checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "seed-wise",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1.18.35"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:wise", "a": "wisdom.fact.claim", "v": "memory wisdom"}],
+    }, now=NOW)
+    _commit_wisdom(log, receipt["accepted"][0])
+    page = recall(log, {
+        "protocol_version": "0.1", "idempotency_key": "always", "project_id": "project:test",
+        "session_id": "session:test", "harness": {"id": "opencode", "version": "1.18.35"},
+        "query": {"text": "memory"}, "tier": "always",
+        "budget": {"max_tokens": 300, "max_items": 8},
+    }, now=NOW)
+    assert [i["rung"] for i in page["items"]] == ["wisdom"]
+    assert "memory observation only" not in [i["text"] for i in page["items"]]
+
+
+def test_conflict_surfaced(project):
+    log = TxLog.open(project)
+    _seed(log, ["the port is 8080"])
+    _seed(log, ["the port is 9090"], source_ref="owner:other", key="other")
+    page = _recall(log, "port")
+    assert len(page["items"]) == 2
+    assert all(i["conflict"]["conflicted"] for i in page["items"])
+    assert all(i["authority"]["verdict"] == "deny" for i in page["items"])

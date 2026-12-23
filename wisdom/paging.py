@@ -19,6 +19,8 @@ _VERDICT = {
     "user": ("rely", []),
 }
 
+RUNG_ORDER = {"observation": 0, "belief": 1, "wisdom": 2}
+
 METADATA_TOKENS = 32  # per-item envelope estimate (assumed), chars/4 unit
 
 _WORD = re.compile(r"\w+", re.UNICODE)

@@ -18,6 +18,7 @@ from .errors import (
 )
 from .paging import (
     QUOTE_PREFIX,
+    RUNG_ORDER,
     authority_for,
     freshness_of,
     fts_query,
@@ -108,6 +109,15 @@ def recall(log, req, now=None):
         json.loads(row[0])
         for row in log.conn.execute("SELECT v_json FROM datom WHERE op='retract'")
     }
+    for (vtext,) in log.conn.execute("SELECT v_json FROM datom WHERE op='redact'"):
+        original = json.loads(vtext).get("original_id")
+        if original:
+            retracted.add(original)
+    rungs = {}
+    for (ctext,) in log.conn.execute("SELECT content FROM datom WHERE a='wisdom.rung'"):
+        c = json.loads(ctext)
+        if RUNG_ORDER.get(c.get("v"), -1) > RUNG_ORDER.get(rungs.get(c["e"], "observation"), -1):
+            rungs[c["e"]] = c["v"]
     match = fts_query(text)
     rows = [] if match is None else log.conn.execute(
         "SELECT d.id, d.content, d.trust, d.provenance, d.tx_seq, bm25(fts)"
@@ -117,8 +127,10 @@ def recall(log, req, now=None):
         (match,),
     ).fetchall()
 
-    items, seen = [], set()
-    used = dropped = deduped = 0
+    # Pass 1: live, deduplicated candidates (conflict sides differ in v, so
+    # they never collapse), with conflicts computed over the whole set.
+    candidates, seen = [], set()
+    deduped = 0
     for did, content_text, trust, prov_text, tx_seq, bm25 in rows:
         if did in retracted:
             continue
@@ -127,30 +139,65 @@ def recall(log, req, now=None):
         if raw in seen:
             deduped += 1
             continue
-        quote = trust == "untrusted"
-        delivered = (QUOTE_PREFIX + raw) if quote else raw
-        tokens = item_tokens(delivered)
+        seen.add(raw)
+        candidates.append({
+            "did": did, "content": content, "trust": trust,
+            "provenance": json.loads(prov_text), "tx_seq": tx_seq,
+            "score": round(-bm25, 6),
+            "delivered": (QUOTE_PREFIX + raw) if trust == "untrusted" else raw,
+        })
+    groups = {}
+    for c in candidates:
+        groups.setdefault((c["content"]["e"], c["content"]["a"]), []).append(c)
+    conflicts = {}
+    for group in groups.values():
+        if len({canonical_bytes(c["content"].get("v")) for c in group}) > 1:
+            ids = sorted(c["did"] for c in group)
+            cid = "conflict:" + hashlib.sha256("".join(ids).encode()).hexdigest()[:16]
+            for c in group:
+                conflicts[c["did"]] = {
+                    "conflicted": True, "conflict_id": cid,
+                    "other_datom_ids": [i for i in ids if i != c["did"]],
+                }
+
+    # Pass 2: tier rules, then the token budget.
+    items = []
+    used = dropped = 0
+    for c in candidates:
+        rung = rungs.get(c["content"]["e"], "observation")
+        if tier == "always" and not (rung == "wisdom" and c["trust"] in ("system", "user")):
+            dropped += 1
+            continue
+        if tier == "background" and rung not in ("belief", "wisdom"):
+            dropped += 1
+            continue
+        tokens = item_tokens(c["delivered"])
         if used + tokens > max_tokens or len(items) >= max_items:
             dropped += 1
             continue
-        seen.add(raw)
         used += tokens
-        fresh = freshness_of(content.get("valid_from"), content.get("valid_to"), now)
-        provenance = json.loads(prov_text)
+        fresh = freshness_of(c["content"].get("valid_from"), c["content"].get("valid_to"), now)
+        conflict = conflicts.get(
+            c["did"], {"conflicted": False, "conflict_id": None, "other_datom_ids": []}
+        )
+        authority = ({"verdict": "deny", "reason_codes": ["conflicted"]}
+                     if conflict["conflicted"]
+                     else authority_for(c["trust"], fresh["state"]))
         items.append({
-            "datom_ids": [did],
-            "rung": "observation",
-            "trust": trust,
-            "effective_trust": trust,
-            "authority": authority_for(trust, fresh["state"]),
-            "provenance": provenance,
-            "freshness": {**fresh, "tx_seq": tx_seq},
-            "conflict": {"conflicted": False, "conflict_id": None, "other_datom_ids": []},
-            "source_refs": [provenance["source_ref"]] if provenance.get("source_ref") else [],
-            "quote_only": quote,
-            "score": round(-bm25, 6),
+            "datom_ids": [c["did"]],
+            "rung": rung,
+            "trust": c["trust"],
+            "effective_trust": c["trust"],
+            "authority": authority,
+            "provenance": c["provenance"],
+            "freshness": {**fresh, "tx_seq": c["tx_seq"]},
+            "conflict": conflict,
+            "source_refs": ([c["provenance"]["source_ref"]]
+                            if c["provenance"].get("source_ref") else []),
+            "quote_only": c["trust"] == "untrusted",
+            "score": c["score"],
             "rank_reasons": ["bm25"],
-            "text": delivered,
+            "text": c["delivered"],
         })
 
     index_head = log.conn.execute(

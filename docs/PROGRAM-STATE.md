@@ -14,12 +14,12 @@ Code in `wisdom/` (Python, stdlib, SQLite+FTS5), TDD one failing test at a time:
 - `wisdom/canonical.py` - canonical JSON: key sort, NFC, JCS number forms, UTF-16 key order (4 tests).
 - `wisdom/datom.py` - content-addressed datom id; matches the spec vector `sha256:5de825e6...` (2 tests).
 - `wisdom/txlog.py` - append-only SQLite log with hash chain, contiguous `tx_seq`, tamper detection over stored bytes, duplicate no-op, derived FTS5 view with digest-verified rebuild (4 tests).
-- `wisdom/errors.py`, `wisdom/channel.py`, `wisdom/ops.py` - typed error codes, trust by channel (unknown fails closed); all five ops: `checkpoint`, `recall` (budgeted paging, mandatory payload), `commit` (the ladder: untrusted never promoted, assistant needs independent corroboration, wisdom needs an owner), `handoff` (six-field artifact, content-addressed, budget-gated), `forget` (redaction purges the FTS view, idempotent receipts) (10 tests).
+- `wisdom/errors.py`, `wisdom/channel.py`, `wisdom/ops.py` - typed error codes, trust by channel (unknown fails closed); all five ops: `checkpoint`, `recall` (budgeted paging, mandatory payload, tier/rung filtering, conflict detection), `commit` (the ladder: untrusted never promoted, assistant needs independent corroboration, wisdom needs an owner), `handoff` (six-field artifact, content-addressed, budget-gated), `forget` (redaction purges the FTS view, idempotent receipts) (10 tests).
 - `wisdom/paging.py` - rank/render/fit into a token budget (`approx:chars/4`), freshness R0 subset, authority verdicts.
 - `wisdom/cli.py` + `__main__.py` - JSON stdin/stdout contract, exit codes 0/2/3; `init`, `checkpoint`, `recall`, `ingest` (3 tests).
 - `wisdom/ingest.py` - read-only opencode transcript ingester, idempotent per session (1 test).
 - `tests/test_properties.py` - hypothesis property guards (canonical fixed point, key-order invariance, datom id ignores log coordinates).
-- **31 tests green.** `wisdom` installed (`pip --user -e`), opencode plugin installed at `~/.config/opencode/plugins/wisdom-opencode.ts` (auto-loaded, no config edit), adapter documented in `adapters/opencode/`.
+- **33 tests green.** `wisdom` installed (`pip --user -e`), opencode plugin installed at `~/.config/opencode/plugins/wisdom-opencode.ts` (auto-loaded, no config edit), adapter documented in `adapters/opencode/`.
 - **Live dogfood running**: the adapter primed a 4-item brief in a real session and checkpoints task state. First dogfood bug found and fixed TDD: raw prompt text is FTS5 syntax (commas, parentheses) and crashed every recall; `fts_query()` now tokenizes and quotes.
 
 **Next:** tier/rung filtering in recall (always = wisdom only), conflict detection, the wisdom-bench measurement runner over the dogfood logs, then the one-week gate.
