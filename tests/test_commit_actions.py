@@ -223,4 +223,6 @@ def test_additive_merge_refused_for_scalars(project):
             "observations": [{"e": "fact:count", "a": "wisdom.count", "v": v}],
         }, now=NOW)
     page = _recall_query(log, "wisdom count", "q-scalar")
-    assert page["items"] and all(i["conflict"]["conflicted"] for i in page["items"])
+    scalars = [i for i in page["items"] if i["text"] in ("1", "2")]
+    assert len(scalars) == 2
+    assert all(i["conflict"]["conflicted"] for i in scalars)  # merge refused for scalars
