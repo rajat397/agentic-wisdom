@@ -3,11 +3,14 @@
 An export is a directory: manifest.json, log.jsonl (one envelope per line with
 datoms expanded inline plus the recorded tx_digest), and blobs/sha256/.
 
-Verification recomputes every datom id and tx digest from the inline content
-and checks the prev_tx chain. Import re-sequences locally: datoms keep their
-content-addressed ids, original coordinates go to the envelope's parent_tx,
-and newly imported datoms are recorded locally so recall can cap their
-effective trust at `assistant` until an owner endorsement (D12).
+Verification recomputes every datom id and tx digest from the inline content,
+checks the prev_tx chain, tx_seq contiguity, manifest counts/head, datom
+schema and blob hashes. Import validates every datom up front (schema plus
+secret screening) before appending anything, then re-sequences locally:
+datoms keep their content-addressed ids, original coordinates go to the
+envelope's parent_tx, newly imported datoms are marked in the same
+transaction, and blobs are copied in. Effective trust stays capped at
+`assistant` until an owner endorsement (D12).
 """
 
 import hashlib
@@ -16,16 +19,44 @@ import shutil
 from pathlib import Path
 
 from .canonical import canonical_bytes
+from .channel import TRUST_ORDER, trust_rank
 from .datom import datom_id
 from .errors import INVALID_REQUEST, UNAUTHORIZED, WisdomError
+from .scope import find_secret
 from .txlog import GENESIS, tx_digest, utc_now
 
+_OPS = ("assert", "retract", "redact")
+_REQUIRED = ("e", "a", "v", "op", "trust", "provenance")
 
-def _blob_files(log):
-    blob_dir = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256"
+
+def _validate_datom(d):
+    """Return an error string, or None when the datom is schema-valid."""
+    if not isinstance(d, dict):
+        return "datom is not an object"
+    for field in _REQUIRED:
+        if field not in d:
+            return f"datom missing {field}"
+    if d["op"] not in _OPS:
+        return f"invalid op {d['op']!r}"
+    if d["trust"] not in TRUST_ORDER:
+        return f"invalid trust {d['trust']!r}"
+    if not isinstance(d["provenance"], dict) or "channel" not in d["provenance"]:
+        return "provenance must be an object with a channel"
+    text = d["v"] if isinstance(d["v"], str) else canonical_bytes(d["v"]).decode("utf-8")
+    if find_secret(text):
+        return "secret-shaped content"
+    return None
+
+
+def _blob_names(out):
+    blob_dir = Path(out) / "blobs" / "sha256"
     if not blob_dir.exists():
         return []
     return sorted(p.name for p in blob_dir.iterdir() if p.is_file())
+
+
+def _project_id(log):
+    return log.get_meta("project_id", "project:local") if hasattr(log, "get_meta") else "project:local"
 
 
 def export_log(log, out_dir):
@@ -52,11 +83,11 @@ def export_log(log, out_dir):
     if blob_src.exists():
         dest = out / "blobs" / "sha256"
         dest.mkdir(parents=True, exist_ok=True)
-        for name in _blob_files(log):
+        for name in sorted(p.name for p in blob_src.iterdir() if p.is_file()):
             shutil.copy2(blob_src / name, dest / name)
             blobs.append(name)
     (out / "manifest.json").write_text(json.dumps({
-        "project_id": "project:local",
+        "project_id": _project_id(log),
         "log_head": log.head(),
         "tx_count": len(lines),
         "schema_versions": ["1"],
@@ -67,79 +98,132 @@ def export_log(log, out_dir):
 
 
 def verify_export(out_dir):
-    """Offline chain + digest verification. Returns {ok, bad_tx, txs}."""
+    """Offline verification: chain, digests, manifest, schema, blobs."""
     out = Path(out_dir)
     path = out / "log.jsonl"
+    manifest_path = out / "manifest.json"
     if not path.exists():
         return {"ok": False, "bad_tx": None, "reason": "log.jsonl missing", "txs": 0}
+    if not manifest_path.exists():
+        return {"ok": False, "bad_tx": None, "reason": "manifest.json missing", "txs": 0}
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception as err:
+        return {"ok": False, "bad_tx": None, "reason": f"manifest unreadable: {err}", "txs": 0}
+    lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    if manifest.get("tx_count") != len(lines):
+        return {"ok": False, "bad_tx": None, "reason": "manifest tx_count mismatch", "txs": len(lines)}
     prev = GENESIS
-    count = 0
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        if not raw.strip():
-            continue
-        count += 1
+    for index, raw in enumerate(lines, start=1):
         try:
             line = json.loads(raw)
-            ids = [datom_id(d) for d in line["datoms"]]
-            envelope = {k: v for k, v in line.items() if k != "tx_digest"}
-            envelope["datoms"] = ids
-            if envelope.get("prev_tx") != prev or tx_digest(envelope) != line.get("tx_digest"):
-                return {"ok": False, "bad_tx": count, "reason": "digest mismatch", "txs": count}
-        except Exception as err:  # malformed line is a failed verification at that line
-            return {"ok": False, "bad_tx": count, "reason": f"malformed: {err}", "txs": count}
+        except Exception as err:
+            return {"ok": False, "bad_tx": index, "reason": f"malformed: {err}", "txs": index}
+        if line.get("tx_seq") != index:
+            return {"ok": False, "bad_tx": index, "reason": "tx_seq not contiguous", "txs": index}
+        if line.get("schema_version") != "1":
+            return {"ok": False, "bad_tx": index, "reason": "unknown schema_version", "txs": index}
+        if line.get("prev_tx") != prev:
+            return {"ok": False, "bad_tx": index, "reason": "prev_tx mismatch", "txs": index}
+        ids = []
+        for d in line.get("datoms", []):
+            problem = _validate_datom(d)
+            if problem:
+                return {"ok": False, "bad_tx": index, "reason": problem, "txs": index}
+            recomputed = datom_id(d)
+            if d.get("id") != recomputed:
+                return {"ok": False, "bad_tx": index, "reason": "inline datom id mismatch", "txs": index}
+            ids.append(recomputed)
+        envelope = {k: v for k, v in line.items() if k != "tx_digest"}
+        envelope["datoms"] = ids
+        if tx_digest(envelope) != line.get("tx_digest"):
+            return {"ok": False, "bad_tx": index, "reason": "digest mismatch", "txs": index}
         prev = line["tx_digest"]
-    return {"ok": True, "bad_tx": None, "txs": count, "head": prev}
+    if manifest.get("log_head") != prev:
+        return {"ok": False, "bad_tx": None, "reason": "manifest log_head mismatch", "txs": len(lines)}
+    on_disk = _blob_names(out)
+    if sorted(manifest.get("blobs", [])) != on_disk:
+        return {"ok": False, "bad_tx": None, "reason": "blob list mismatch", "txs": len(lines)}
+    for name in on_disk:
+        actual = hashlib.sha256((out / "blobs" / "sha256" / name).read_bytes()).hexdigest()
+        if actual != name:
+            return {"ok": False, "bad_tx": None, "reason": f"blob {name} hash mismatch", "txs": len(lines)}
+    return {"ok": True, "bad_tx": None, "txs": len(lines), "head": prev}
 
 
 def import_export(log, out_dir, *, role, principal, session, now=None):
-    """Owner-only import (D11). Union by datom id; idempotent re-import."""
+    """Owner-only import (D11). Validate everything, then append atomically per tx."""
     if role != "owner":
         raise WisdomError(UNAUTHORIZED, "import requires the owner role")
     verdict = verify_export(out_dir)
     if not verdict["ok"]:
-        raise WisdomError(INVALID_REQUEST, f"export failed verification at tx {verdict['bad_tx']}")
+        raise WisdomError(INVALID_REQUEST, f"export failed verification ({verdict['reason']})")
     out = Path(out_dir)
     manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
-    imported = skipped = 0
     now = now or utc_now()
+
+    # Up-front validation of every datom before anything is appended, so a
+    # malformed export leaves the destination untouched.
+    parsed = []
     for raw in (out / "log.jsonl").read_text(encoding="utf-8").splitlines():
         if not raw.strip():
             continue
         line = json.loads(raw)
         datoms = [{k: v for k, v in d.items() if k != "id"} for d in line["datoms"]]
-        if not datoms:
-            continue
-        result = log.append(
-            op=line.get("op", "import"),
-            writer_session_id=session,
-            datoms=datoms,
-            now=now,
-            parent_tx={
-                "project_id": manifest.get("project_id", "project:local"),
-                "tx_seq": line.get("tx_seq"),
-                "tx_digest": line.get("tx_digest"),
-                "tx_time": line.get("tx_time"),
-            },
-        )
-        new_ids = result.get("datom_ids") or []
-        imported += len(new_ids)
-        skipped += len(datoms) - len(new_ids)
-        for did in new_ids:
-            log.conn.execute(
-                "INSERT OR IGNORE INTO imported_datoms (datom_id, imported_at) VALUES (?,?)",
-                (did, now),
+        for d in datoms:
+            problem = _validate_datom(d)
+            if problem:
+                raise WisdomError(INVALID_REQUEST, f"invalid datom in export: {problem}")
+        parsed.append((line, datoms))
+
+    imported = skipped = 0
+    try:
+        for line, datoms in parsed:
+            if not datoms:
+                continue
+            result = log.append(
+                op=line.get("op", "import"),
+                writer_session_id=session,
+                datoms=datoms,
+                now=now,
+                parent_tx={
+                    "project_id": manifest.get("project_id", "project:local"),
+                    "tx_seq": line.get("tx_seq"),
+                    "tx_digest": line.get("tx_digest"),
+                    "tx_time": line.get("tx_time"),
+                },
+                mark_imported=True,
             )
-            log.conn.commit()
-    endorsed = log.conn.execute(
-        "SELECT count(DISTINCT e) FROM datom WHERE a='wisdom.trust.endorse'"
-    ).fetchone()[0]
-    total_imported = log.conn.execute("SELECT count(*) FROM imported_datoms").fetchone()[0]
-    awaiting = max(0, total_imported - endorsed)
+            new_ids = result.get("datom_ids") or []
+            imported += len(new_ids)
+            skipped += len(datoms) - len(new_ids)
+    except WisdomError:
+        raise
+    except Exception as err:
+        raise WisdomError(INVALID_REQUEST, f"import failed: {err}") from err
+
+    # Copy verified blobs into the destination.
+    blob_src = out / "blobs" / "sha256"
+    if blob_src.exists():
+        dest = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256"
+        dest.mkdir(parents=True, exist_ok=True)
+        for name in _blob_names(out):
+            shutil.copy2(blob_src / name, dest / name)
+
+    from .ops import effective_trusts, imported_ids
+
+    eff = effective_trusts(log)
+    awaiting_ids = []
+    for did in imported_ids(log):
+        (recorded,) = log.conn.execute("SELECT trust FROM datom WHERE id = ?", (did,)).fetchone()
+        if trust_rank(eff.get(did, recorded)) < trust_rank(recorded):
+            awaiting_ids.append(did)
     return {
         "status": "ok",
         "imported": imported,
         "skipped": skipped,
-        "awaiting_endorsement": awaiting,
-        "endorse_hint": "wisdom endorse --project <dir> --datom <id...>" if awaiting else None,
+        "awaiting_endorsement": len(awaiting_ids),
+        "awaiting_ids": awaiting_ids,
+        "endorse_hint": "wisdom endorse --project <dir> --datom <id...>" if awaiting_ids else None,
         "log_head": log.head(),
     }

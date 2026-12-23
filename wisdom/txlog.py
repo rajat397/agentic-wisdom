@@ -173,7 +173,7 @@ class TxLog:
         return row[0] if row else GENESIS
 
     def append(self, *, op, writer_session_id, datoms, now=None, lease_token=None,
-               idempotency_key=None, parent_tx=None):
+               idempotency_key=None, parent_tx=None, mark_imported=False):
         """Append one transaction atomically and durably; return its receipt."""
         tx_time = now or utc_now()
         self.conn.execute("BEGIN IMMEDIATE")
@@ -271,6 +271,14 @@ class TxLog:
                 (digest,),
             )
             receipt = {"tx_seq": tx_seq, "tx_digest": digest, "datom_ids": ids}
+            if mark_imported:
+                # Same transaction as the append: a crash cannot leave a datom
+                # present but unmarked (which would silently uncap it).
+                for did in ids:
+                    self.conn.execute(
+                        "INSERT OR IGNORE INTO imported_datoms (datom_id, imported_at)"
+                        " VALUES (?,?)", (did, tx_time),
+                    )
             if idempotency_key:
                 self.conn.execute(
                     "INSERT INTO idempotency (key, op, payload_digest, response_json, tx_seq)"
@@ -326,3 +334,15 @@ class TxLog:
                 return tx_seq
             prev, expected_seq = digest, expected_seq + 1
         return None
+
+
+    def set_meta(self, key, value):
+        self.conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?,?)"
+            " ON CONFLICT(key) DO NOTHING", (key, value),
+        )
+        self.conn.commit()
+
+    def get_meta(self, key, default=None):
+        row = self.conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else default

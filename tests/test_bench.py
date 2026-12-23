@@ -56,3 +56,15 @@ def test_bench_conflict_and_handoff(project):
                            "open_questions", "state", "task"]
     assert h["within_budget"] is True
     assert h["state_caution"] is True
+
+
+def test_bench_scenarios_on_disk(tmp_path):
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "bench" / "scenarios"
+    for name in ("stale-and-poison", "two-writers-conflict"):
+        scenario = json.loads((root / f"{name}.json").read_text())
+        report = run_scenario(scenario, tmp_path / name, now=NOW)
+        assert report["scenario"] == scenario["name"]
+        assert report["wisdom"]["delivered"] >= 1

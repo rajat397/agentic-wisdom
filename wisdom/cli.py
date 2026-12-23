@@ -5,15 +5,23 @@ import json
 import os
 import sys
 
-from .errors import INVALID_REQUEST, TRUST_ESCALATION, WisdomError
+from .errors import CURSOR, INVALID_REQUEST, TRUST_ESCALATION, WisdomError
 from .ops import checkpoint, commit, endorse, forget, handoff, recall
 from .txlog import TxLog
 
 _EXIT_CODES = {
     INVALID_REQUEST: 2,
-    "WISDOM_E_UNAUTHORIZED": 3,
     TRUST_ESCALATION: 3,
+    "WISDOM_E_UNAUTHORIZED": 3,
     "WISDOM_E_TARGET_NOT_FOUND": 2,
+    "WISDOM_E_PROMOTION_DENIED": 3,
+    "WISDOM_E_NEEDS_CORROBORATION": 3,
+    "WISDOM_E_OWNER_REQUIRED": 3,
+    "WISDOM_E_SECRET_BLOCKED": 3,
+    "WISDOM_E_CONFLICT_UNRESOLVED": 3,
+    "WISDOM_E_IDEMPOTENCY_MISMATCH": 2,
+    "WISDOM_E_BUDGET_TOO_SMALL": 2,
+    CURSOR: 2,
 }
 
 

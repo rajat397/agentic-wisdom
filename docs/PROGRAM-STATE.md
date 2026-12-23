@@ -20,7 +20,7 @@ Code in `wisdom/` (Python, stdlib, SQLite+FTS5), TDD one failing test at a time:
 - `wisdom/cli.py` + `__main__.py` - JSON stdin/stdout contract, exit codes 0/2/3; `init`, `checkpoint`, `recall`, `ingest` (3 tests).
 - `wisdom/ingest.py` - read-only opencode transcript ingester, idempotent per session (1 test).
 - `tests/test_properties.py` - hypothesis property guards (canonical fixed point, key-order invariance, datom id ignores log coordinates).
-- **56 tests green.** `wisdom` installed (`pip --user -e`), opencode plugin installed at `~/.config/opencode/plugins/wisdom-opencode.ts` (auto-loaded, no config edit), adapter documented in `adapters/opencode/`.
+- **69 tests green.** `wisdom` installed (`pip --user -e`), opencode plugin installed at `~/.config/opencode/plugins/wisdom-opencode.ts` (auto-loaded, no config edit), adapter documented in `adapters/opencode/`.
 - **Live dogfood running**: the adapter primed a 4-item brief in a real session and checkpoints task state. First dogfood bug found and fixed TDD: raw prompt text is FTS5 syntax (commas, parentheses) and crashed every recall; `fts_query()` now tokenizes and quotes.
 
 **Done since:** tier/rung filtering, conflict detection, delivery audit, `wisdom measure` (log stats, trust/channel mix, rungs, tokens by tier).
