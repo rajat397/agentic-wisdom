@@ -6,7 +6,7 @@ import os
 import sys
 
 from .errors import INVALID_REQUEST, TRUST_ESCALATION, WisdomError
-from .ops import checkpoint, commit, forget, handoff, recall
+from .ops import checkpoint, commit, endorse, forget, handoff, recall
 from .txlog import TxLog
 
 _EXIT_CODES = {
@@ -36,6 +36,25 @@ def _parser():
     hk = sub.add_parser("hook", help="harness lifecycle hook entry (stdin JSON)")
     hk.add_argument("harness")
     hk.add_argument("event")
+    ex = sub.add_parser("export", help="export the log to a directory")
+    ex.add_argument("--project", required=True)
+    ex.add_argument("--out", required=True)
+    im = sub.add_parser("import", help="import an export (owner only)")
+    im.add_argument("--project", required=True)
+    im.add_argument("--from", dest="src", required=True)
+    im.add_argument("--role", default="user")
+    im.add_argument("--principal", default="user:unknown")
+    im.add_argument("--session", default="session:cli")
+    vf = sub.add_parser("verify", help="verify an export directory offline")
+    vf.add_argument("path")
+    en = sub.add_parser("endorse", help="owner endorsement of imported datoms")
+    en.add_argument("--project", required=True)
+    en.add_argument("--session", default="session:cli")
+    en.add_argument("--principal", default="user:unknown")
+    en.add_argument("--role", default="user")
+    en.add_argument("--datom", action="append", required=True)
+    en.add_argument("--class", dest="cls", default=None)
+    en.add_argument("--json", action="store_true")
     ing = sub.add_parser("ingest", help="read a harness transcript into the log")
     ing.add_argument("--project", required=True)
     ing.add_argument("--db", default="~/.local/share/opencode/opencode.db")
@@ -76,11 +95,38 @@ def main(argv=None):
             scenario = json.loads(open(args.scenario, encoding="utf-8").read())
             _out({"status": "ok", **run_scenario(scenario, args.project)})
             return 0
+        if args.command == "verify":
+            from .portability import verify_export
+
+            report = verify_export(args.path)
+            _out({"status": "ok" if report["ok"] else "error", **report})
+            return 0 if report["ok"] else 2
         if args.command == "hook":
             from .hook import main as hook_main
 
             return hook_main(args.harness, args.event)
         log = TxLog.open(args.project)
+        if args.command == "export":
+            from .portability import export_log
+
+            _out(export_log(log, args.out))
+            return 0
+        if args.command == "import":
+            from .portability import import_export
+
+            _out(import_export(log, args.src, role=args.role,
+                                 principal=args.principal, session=args.session))
+            return 0
+        if args.command == "endorse":
+            req = {"targets": args.datom, "role": args.role,
+                   "principal": args.principal, "session_id": args.session,
+                   "harness": {"id": "cli", "version": "0.1"},
+                   "idempotency_key": f"endorse:{args.datom[0][:16]}:{args.cls}",
+                   "project_id": "project:local"}
+            if args.cls:
+                req["class"] = args.cls
+            _out(endorse(log, req))
+            return 0
         if args.command == "measure":
             from .measure import measure as measure_fn
 

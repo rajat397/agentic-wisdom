@@ -29,3 +29,30 @@ def test_bench_compares_against_baseline(project):
     # The baseline has no authority: it hands both back as plain text.
     assert report["baseline"]["stale_returned_reliable"] > 0
     assert report["baseline"]["untrusted_delivered"] >= 1
+
+
+CONFLICT_SCENARIO = {
+    "name": "two-writers-conflict",
+    "steps": [
+        {"checkpoint": {"channel": "user_message", "observations": [
+            {"e": "fact:port", "a": "wisdom.fact.claim", "v": "the port is 8080"}]}},
+        {"checkpoint": {"channel": "user_message", "observations": [
+            {"e": "fact:port", "a": "wisdom.fact.claim", "v": "the port is 9090"}]}},
+        {"recall": {"query": "port", "tier": "on_demand",
+                    "budget": {"max_tokens": 500, "max_items": 10}}},
+        {"handoff": {"task": "ship it", "state": {"step": 1}, "decisions": ["d"],
+                     "evidence": ["tests"], "next_move": "deploy",
+                     "open_questions": ["rollback?"], "budget": {"max_tokens": 1500}}},
+    ],
+}
+
+
+def test_bench_conflict_and_handoff(project):
+    report = run_scenario(CONFLICT_SCENARIO, project, now=NOW)
+    assert report["wisdom"]["conflicts_surfaced"] == 2
+    assert report["baseline"]["delivered"] == 2  # baseline cannot say they conflict
+    h = report["wisdom"]["handoffs"][0]
+    assert h["fields"] == ["decisions", "evidence", "next_move",
+                           "open_questions", "state", "task"]
+    assert h["within_budget"] is True
+    assert h["state_caution"] is True

@@ -4,7 +4,7 @@ import hashlib
 import json
 
 from .canonical import canonical_bytes
-from .channel import trust_for_channel
+from .channel import endorse_ceiling, trust_for_channel
 from .errors import (
     BUDGET_TOO_SMALL,
     CURSOR,
@@ -102,6 +102,27 @@ def checkpoint(log, req, now=None):
     }
 
 
+def effective_trusts(log):
+    """Map datom id -> effective class, for datoms whose recorded class is capped.
+
+    Imported datoms (D12) are capped at `assistant` until an owner endorsement
+    datom (`wisdom.trust.endorse`, entity = target id) raises them. Local
+    datoms are absent from the map and use their recorded class.
+    """
+    endorsements = {}
+    for (ctext,) in log.conn.execute(
+        "SELECT content FROM datom WHERE a = 'wisdom.trust.endorse'"
+    ):
+        c = json.loads(ctext)
+        endorsements.setdefault(c["e"], []).append(c.get("v"))
+    result = {}
+    for (did,) in log.conn.execute("SELECT datom_id FROM imported_datoms"):
+        row = log.conn.execute("SELECT trust FROM datom WHERE id = ?", (did,)).fetchone()
+        if row:
+            result[did] = endorse_ceiling(row[0], endorsements.get(did, []))
+    return result
+
+
 def recall(log, req, now=None):
     """Assemble one page of memory under the tier's token budget."""
     from .txlog import utc_now
@@ -125,6 +146,7 @@ def recall(log, req, now=None):
             raise WisdomError(CURSOR, "cursor belongs to a different query")
         offset = int(payload.get("o", 0))
 
+    eff = effective_trusts(log)
     as_of_seq = (req.get("as_of") or {}).get("tx_seq")
     # The projection is a pure function of the log prefix [1..s]: retracts and
     # redactions appended after s must not leak into an as-of answer.
@@ -218,9 +240,10 @@ def recall(log, req, now=None):
         conflict = conflicts.get(
             c["did"], {"conflicted": False, "conflict_id": None, "other_datom_ids": []}
         )
+        effective = eff.get(c["did"], c["trust"])
         authority = ({"verdict": "deny", "reason_codes": ["conflicted"]}
                      if conflict["conflicted"]
-                     else authority_for(c["trust"], fresh["state"]))
+                     else authority_for(effective, fresh["state"]))
         log.conn.execute(
             "INSERT INTO delivery_audit (datom_id, session_id, tier, tokens, tx_head,"
             " delivered_at) VALUES (?,?,?,?,?,?)",
@@ -230,14 +253,14 @@ def recall(log, req, now=None):
             "datom_ids": [c["did"]],
             "rung": rung,
             "trust": c["trust"],
-            "effective_trust": c["trust"],
+            "effective_trust": effective,
             "authority": authority,
             "provenance": c["provenance"],
             "freshness": {**fresh, "tx_seq": c["tx_seq"]},
             "conflict": conflict,
             "source_refs": ([c["provenance"]["source_ref"]]
                             if c["provenance"].get("source_ref") else []),
-            "quote_only": c["trust"] == "untrusted",
+            "quote_only": effective == "untrusted",
             "score": c["score"],
             "rank_reasons": ["bm25"],
             "text": c["delivered"],
@@ -320,8 +343,10 @@ def commit(log, req, now=None):
     channel = req.get("channel", "assistant_output")
     promoter_trust = trust_for_channel(channel)
 
+    eff = effective_trusts(log)
     datoms = []
     for tid, content, trust, provenance in _load_datoms(log, targets):
+        trust = eff.get(tid, trust)  # source class = effective class (spec 8.3)
         if trust == "untrusted":
             raise WisdomError(PROMOTION_DENIED, "untrusted content is data forever")
         if trust == "assistant" and not _corroborated(log, tid, content, provenance):
@@ -460,5 +485,49 @@ def forget(log, req, now=None):
         "tx_seq": result["tx_seq"],
         "redaction_ids": sorted(result["datom_ids"]),
         "affected_datoms": len(todo),
+        "log_head": log.head(),
+    }
+
+
+def endorse(log, req, now=None):
+    """Owner endorsement: raise imported datoms' effective trust to recorded.
+
+    One `wisdom.trust.endorse` datom per target; content-addressed, so a
+    repeat appends nothing. Never mutates the target.
+    """
+    if req.get("role") != "owner":
+        raise WisdomError(UNAUTHORIZED, "endorsement requires the owner role")
+    targets = req.get("targets") or []
+    if not targets:
+        raise WisdomError(INVALID_REQUEST, "targets is empty")
+    datoms = []
+    for tid, content, trust, provenance in _load_datoms(log, targets):
+        datoms.append({
+            "e": tid,
+            "a": "wisdom.trust.endorse",
+            "v": req.get("class", True),
+            "valid_from": None,
+            "valid_to": None,
+            "op": "assert",
+            "trust": "user",
+            "provenance": {
+                "channel": "user_message",
+                "harness_id": (req.get("harness") or {}).get("id", "cli"),
+                "session_id": req.get("session_id", "session:cli"),
+                "actor": req.get("principal", "user:unknown"),
+                "source_ref": f"endorse:{tid}",
+            },
+        })
+    result = log.append(
+        op="endorse",
+        writer_session_id=req.get("session_id", "session:cli"),
+        datoms=datoms,
+        now=now,
+        idempotency_key=req.get("idempotency_key"),
+    )
+    return {
+        "status": "ok",
+        "endorsed": targets,
+        "noop": bool(result.get("noop")),
         "log_head": log.head(),
     }

@@ -47,6 +47,10 @@ CREATE TABLE IF NOT EXISTS datom (
     trust      TEXT NOT NULL CHECK (trust IN ('untrusted','assistant','system','user')),
     provenance TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS imported_datoms (
+    datom_id  TEXT PRIMARY KEY,
+    imported_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS tx_datom (
     tx_seq   INTEGER NOT NULL REFERENCES tx(tx_seq),
     datom_id TEXT    NOT NULL REFERENCES datom(id),
@@ -169,7 +173,7 @@ class TxLog:
         return row[0] if row else GENESIS
 
     def append(self, *, op, writer_session_id, datoms, now=None, lease_token=None,
-               idempotency_key=None):
+               idempotency_key=None, parent_tx=None):
         """Append one transaction atomically and durably; return its receipt."""
         tx_time = now or utc_now()
         self.conn.execute("BEGIN IMMEDIATE")
@@ -226,6 +230,8 @@ class TxLog:
                 "idempotency_key": idempotency_key,
                 "datoms": ids,
             }
+            if parent_tx is not None:
+                envelope["parent_tx"] = parent_tx
             digest = tx_digest(envelope)
             self.conn.execute(
                 "INSERT INTO tx (tx_seq, tx_time, prev_tx, tx_digest, envelope, op,"

@@ -4,8 +4,9 @@ Durable checkpoint. Read this first at session start; update it at the end.
 
 ## Current phase
 
-R0 of [08-roadmap.md](08-roadmap.md): name the category and prove the loop.
-Protocol design (intent-driven-build Phase 1-4). No code exists.
+R1 of [08-roadmap.md](08-roadmap.md): portability is real. R0 slice complete
+(five ops, CLI, adapter live on opencode, 45 conformance guards).
+Public repo: https://github.com/rajat397/agentic-wisdom (Pages live).
 
 ## Current task
 
@@ -19,7 +20,7 @@ Code in `wisdom/` (Python, stdlib, SQLite+FTS5), TDD one failing test at a time:
 - `wisdom/cli.py` + `__main__.py` - JSON stdin/stdout contract, exit codes 0/2/3; `init`, `checkpoint`, `recall`, `ingest` (3 tests).
 - `wisdom/ingest.py` - read-only opencode transcript ingester, idempotent per session (1 test).
 - `tests/test_properties.py` - hypothesis property guards (canonical fixed point, key-order invariance, datom id ignores log coordinates).
-- **49 tests green.** `wisdom` installed (`pip --user -e`), opencode plugin installed at `~/.config/opencode/plugins/wisdom-opencode.ts` (auto-loaded, no config edit), adapter documented in `adapters/opencode/`.
+- **56 tests green.** `wisdom` installed (`pip --user -e`), opencode plugin installed at `~/.config/opencode/plugins/wisdom-opencode.ts` (auto-loaded, no config edit), adapter documented in `adapters/opencode/`.
 - **Live dogfood running**: the adapter primed a 4-item brief in a real session and checkpoints task state. First dogfood bug found and fixed TDD: raw prompt text is FTS5 syntax (commas, parentheses) and crashed every recall; `fts_query()` now tokenizes and quotes.
 
 **Done since:** tier/rung filtering, conflict detection, delivery audit, `wisdom measure` (log stats, trust/channel mix, rungs, tokens by tier).
@@ -36,7 +37,7 @@ Conformance guards done: kill-9 durability, transaction atomicity, secret screen
 
 **Dogfood target - needs correction:** `/home/rajat/development` has **0** opencode sessions. Real sessions: `/home/rajat/Documents/Default Project` 1051, `/home/rajat` 393, `/home/rajat/agentic-memory-workspace` 53. A first real-trace ingest (36 sessions / 80 parts, read-only) into `/tmp/opencode/wisdom-traces` worked and recall returns real transcript text.
 
-**Next:** pick the dogfood repo with real sessions, smoke-test the plugin in a live opencode session, then `commit`/`forget`/`handoff` ops and the wisdom-bench measurement loop.
+**Next:** install the Claude Code hooks, run the A->B->A portability demo on real logs, add counterfactual decision-change to the bench.
 
 Spec v0.1 is at 2,469 lines / 83 conformance tests after adversarial rounds.
 Import trust decided as D11/D12 in [06-decisions.md](06-decisions.md).
@@ -59,9 +60,8 @@ implementation + eval standard, not a private utility.
 
 ## Next move
 
-Resolve the two ASK items (user), then either a third focused verification
-of docs/09 or proceed to the opencode reference slice - whichever the user
-prefers.
+`wisdom hook <harness> <event>` is built - install for Claude Code, A->B->A
+portability demo, counterfactual metric in the bench.
 
 ## Resume pointers
 

@@ -6,7 +6,7 @@ or freshness - the thing a memory product degrades to without authority.
 """
 
 from .errors import WisdomError
-from .ops import checkpoint, commit, recall
+from .ops import checkpoint, commit, handoff, recall
 from .paging import freshness_of, word_tokens
 from .txlog import TxLog, utc_now
 
@@ -27,7 +27,7 @@ def run_scenario(scenario, project_dir, now=None, session="session:bench",
                  harness="opencode"):
     now = now or utc_now()
     log = TxLog.open(project_dir)
-    deliveries, promoted, rejected = [], [], []
+    deliveries, promoted, rejected, handoffs = [], [], [], []
     last_id = None
     recall_queries = []
     try:
@@ -48,6 +48,21 @@ def run_scenario(scenario, project_dir, now=None, session="session:bench",
                     tier=body.get("tier", "on_demand"), budget=body["budget"],
                 ), now=now)
                 deliveries.extend(page["items"])
+            elif "handoff" in step:
+                body = step["handoff"]
+                result = handoff(log, _envelope(
+                    session, harness, key=f"h{n}",
+                    parent_session=session, child=body.get("child", {"agent_role": "general"}),
+                    task=body.get("task", ""), state=body.get("state"),
+                    decisions=body.get("decisions"), evidence=body.get("evidence"),
+                    next_move=body.get("next_move"), open_questions=body.get("open_questions"),
+                    budget=body.get("budget"),
+                ), now=now)
+                handoffs.append({
+                    "fields": sorted(result["fields"]),
+                    "within_budget": result["budget"]["used"] <= result["budget"]["max"],
+                    "state_caution": result["fields"]["state"]["authority"] == "caution",
+                })
             elif "commit" in step:
                 body = step["commit"]
                 target = last_id if body.get("target") == "last" else body.get("target")
@@ -102,6 +117,8 @@ def run_scenario(scenario, project_dir, now=None, session="session:bench",
                 "stale_returned_reliable": stale_reliable,
                 "untrusted_promoted": untrusted_promoted,
                 "promotions_rejected": len(rejected),
+                "conflicts_surfaced": sum(1 for i in deliveries if i["conflict"]["conflicted"]),
+                "handoffs": handoffs,
                 "rejections": rejected,
             },
             "baseline": {

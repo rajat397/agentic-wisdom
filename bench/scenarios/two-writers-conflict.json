@@ -1,0 +1,60 @@
+{
+  "name": "two-writers-conflict",
+  "steps": [
+    {
+      "checkpoint": {
+        "channel": "user_message",
+        "observations": [
+          {
+            "e": "fact:port",
+            "a": "wisdom.fact.claim",
+            "v": "the port is 8080"
+          }
+        ]
+      }
+    },
+    {
+      "checkpoint": {
+        "channel": "user_message",
+        "observations": [
+          {
+            "e": "fact:port",
+            "a": "wisdom.fact.claim",
+            "v": "the port is 9090"
+          }
+        ]
+      }
+    },
+    {
+      "recall": {
+        "query": "port",
+        "tier": "on_demand",
+        "budget": {
+          "max_tokens": 500,
+          "max_items": 10
+        }
+      }
+    },
+    {
+      "handoff": {
+        "task": "ship it",
+        "state": {
+          "step": 1
+        },
+        "decisions": [
+          "d"
+        ],
+        "evidence": [
+          "tests"
+        ],
+        "next_move": "deploy",
+        "open_questions": [
+          "rollback?"
+        ],
+        "budget": {
+          "max_tokens": 1500
+        }
+      }
+    }
+  ]
+}
