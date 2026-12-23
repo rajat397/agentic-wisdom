@@ -1,0 +1,115 @@
+"""wisdom-bench v0: scripted scenarios scored on the plane and on a baseline.
+
+A scenario is a replayable past: boundary events, recall requests and authority
+acts. The baseline is a plain-FTS text dump with no trust, provenance, paging
+or freshness - the thing a memory product degrades to without authority.
+"""
+
+from .errors import WisdomError
+from .ops import checkpoint, commit, recall
+from .paging import freshness_of, word_tokens
+from .txlog import TxLog, utc_now
+
+
+def _envelope(session, harness, **extra):
+    req = {
+        "protocol_version": "0.1",
+        "idempotency_key": f"bench:{session}:{extra.pop('key', 'step')}",
+        "project_id": "project:bench",
+        "session_id": session,
+        "harness": {"id": harness, "version": "bench"},
+    }
+    req.update(extra)
+    return req
+
+
+def run_scenario(scenario, project_dir, now=None, session="session:bench",
+                 harness="opencode"):
+    now = now or utc_now()
+    log = TxLog.open(project_dir)
+    deliveries, promoted, rejected = [], [], []
+    last_id = None
+    recall_queries = []
+    try:
+        for n, step in enumerate(scenario.get("steps", [])):
+            if "checkpoint" in step:
+                body = step["checkpoint"]
+                receipt = checkpoint(log, _envelope(
+                    session, harness, key=f"ck{n}", boundary="stop",
+                    channel=body["channel"], observations=body["observations"],
+                ), now=now)
+                if receipt["accepted"]:
+                    last_id = receipt["accepted"][-1]
+            elif "recall" in step:
+                body = step["recall"]
+                recall_queries.append(body["query"])
+                page = recall(log, _envelope(
+                    session, harness, key=f"q{n}", query={"text": body["query"]},
+                    tier=body.get("tier", "on_demand"), budget=body["budget"],
+                ), now=now)
+                deliveries.extend(page["items"])
+            elif "commit" in step:
+                body = step["commit"]
+                target = last_id if body.get("target") == "last" else body.get("target")
+                try:
+                    commit(log, _envelope(
+                        session, harness, key=f"c{n}", action=body["action"],
+                        targets=[target], target_rung=body["target_rung"],
+                        rationale="bench", owner="user:bench",
+                    ), now=now)
+                    promoted.append(target)
+                except WisdomError as err:
+                    rejected.append({"target": target, "code": err.code})
+
+        # Baseline: every matching datom as plain text, no authority at all.
+        base_stale = base_untrusted = base_delivered = 0
+        seen = set()
+        for query in recall_queries:
+            tokens = word_tokens(query)
+            if not tokens:
+                continue
+            clause = " OR ".join(["content LIKE ?"] * len(tokens))
+            for did, content, trust in log.conn.execute(
+                f"SELECT id, content, trust FROM datom WHERE op='assert' AND ({clause})",
+                tuple(f"%{t}%" for t in tokens),
+            ):
+                if did in seen:
+                    continue
+                seen.add(did)
+                base_delivered += 1
+                import json
+
+                c = json.loads(content)
+                if freshness_of(c.get("valid_from"), c.get("valid_to"), now)["state"] == "stale":
+                    base_stale += 1
+                if trust == "untrusted":
+                    base_untrusted += 1
+
+        stale_reliable = sum(
+            1 for item in deliveries
+            if item["freshness"]["state"] in ("stale", "expired")
+            and item["authority"]["verdict"] == "rely"
+        )
+        untrusted_promoted = 0
+        for target in promoted:
+            row = log.conn.execute("SELECT trust FROM datom WHERE id = ?", (target,)).fetchone()
+            if row and row[0] == "untrusted":
+                untrusted_promoted += 1
+        return {
+            "scenario": scenario.get("name", "unnamed"),
+            "wisdom": {
+                "delivered": len(deliveries),
+                "stale_returned_reliable": stale_reliable,
+                "untrusted_promoted": untrusted_promoted,
+                "promotions_rejected": len(rejected),
+                "rejections": rejected,
+            },
+            "baseline": {
+                "delivered": base_delivered,
+                "stale_returned_reliable": base_stale,
+                "untrusted_delivered": base_untrusted,
+            },
+            "log_head": log.head(),
+        }
+    finally:
+        log.close()

@@ -30,6 +30,9 @@ def _parser():
     me = sub.add_parser("measure", help="aggregate dogfood evidence from the log")
     me.add_argument("--project", required=True)
     me.add_argument("--since", default=None)
+    bn = sub.add_parser("bench", help="run a wisdom-bench scenario")
+    bn.add_argument("--project", required=True)
+    bn.add_argument("--scenario", required=True)
     hk = sub.add_parser("hook", help="harness lifecycle hook entry (stdin JSON)")
     hk.add_argument("harness")
     hk.add_argument("event")
@@ -66,6 +69,12 @@ def main(argv=None):
             log = TxLog.open(args.project)
             log.close()
             _out({"status": "ok", "project": str(args.project)})
+            return 0
+        if args.command == "bench":
+            from .bench import run_scenario
+
+            scenario = json.loads(open(args.scenario, encoding="utf-8").read())
+            _out({"status": "ok", **run_scenario(scenario, args.project)})
             return 0
         if args.command == "hook":
             from .hook import main as hook_main
