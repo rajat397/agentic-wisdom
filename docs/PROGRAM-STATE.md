@@ -32,7 +32,7 @@ Cursor paging done (HMAC-signed cursors in `meta.cursor_secret`, resume without 
 
 Conformance guards done: kill-9 durability, transaction atomicity, secret screening at the write boundary (provider-shaped keys blocked), recall read-only.
 
-**Next:** the one-week dogfood gate (needs real elapsed sessions), then R1 portability.
+**The one-week gate is not a 7-day wait:** it needs sessions, not sunrises. The retrospective half runs now on backfilled logs; the prospective week runs as a background process while we continue R1 (Claude Code adapter, portability demo) and pull the eval runner forward. Distribution plan: [14-distribution-and-adoption.md](14-distribution-and-adoption.md).
 
 **Dogfood target - needs correction:** `/home/rajat/development` has **0** opencode sessions. Real sessions: `/home/rajat/Documents/Default Project` 1051, `/home/rajat` 393, `/home/rajat/agentic-memory-workspace` 53. A first real-trace ingest (36 sessions / 80 parts, read-only) into `/tmp/opencode/wisdom-traces` worked and recall returns real transcript text.
 

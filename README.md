@@ -28,6 +28,9 @@ Wisdom is whatever survives those boundaries with authority.
 | [docs/09-protocol-spec.md](docs/09-protocol-spec.md) | Protocol spec v0.1: datoms, trust, five ops, paging, erasure, concurrency, harness profile, wire surface, conformance tests, wisdom-bench metrics |
 | [docs/10-landscape-research.md](docs/10-landscape-research.md) | Verified external landscape: harness hook surfaces and transcripts, prior art, protocols, benchmarks |
 | [docs/11-gap-map.md](docs/11-gap-map.md) | Nine gaps nobody owns, why they persist, and the conversations worth joining |
+| [docs/12-spec-adversarial-review.md](docs/12-spec-adversarial-review.md) | Adversarial review record of spec v0.1 |
+| [docs/13-R0-slice-plan.md](docs/13-R0-slice-plan.md) | The R0 reference slice plan: modules, DDL, op signatures, TDD order, adapter wiring, dogfood gate |
+| [docs/14-distribution-and-adoption.md](docs/14-distribution-and-adoption.md) | Market truth, three ranked wedges, channels, 90-day sequence, immediate vs compounding value |
 | [docs/PROGRAM-STATE.md](docs/PROGRAM-STATE.md) | Durable session checkpoint: current phase, next move, resume pointers |
 | [docs/reference/kodand-agent-feedback.md](docs/reference/kodand-agent-feedback.md) | The original agent-feedback design note (source spec, copied from kodand) |
 
