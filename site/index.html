@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wisdom - the authority plane for agent beliefs</title>
+<meta name="description" content="Portable, auditable memory for AI agents that learns from outcomes. An open protocol, reference implementation and eval standard.">
+<style>
+  :root{
+    --bg:#0b0d10; --panel:#12161b; --line:#222a33; --text:#e6edf3;
+    --muted:#8b98a5; --accent:#7ee787; --accent2:#79c0ff; --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Helvetica,Arial,sans-serif}
+  a{color:var(--accent2);text-decoration:none}
+  .wrap{max-width:1040px;margin:0 auto;padding:0 24px}
+  header{padding:88px 0 56px;border-bottom:1px solid var(--line)}
+  .tag{font-family:var(--mono);font-size:13px;color:var(--accent);letter-spacing:.08em;text-transform:uppercase}
+  h1{font-size:clamp(40px,7vw,72px);line-height:1.05;margin:16px 0 20px;letter-spacing:-.02em}
+  h1 span{color:var(--muted)}
+  .lead{font-size:clamp(18px,2.4vw,22px);color:var(--muted);max-width:760px;margin:0 0 32px}
+  .btns{display:flex;gap:12px;flex-wrap:wrap}
+  .btn{display:inline-block;padding:10px 18px;border:1px solid var(--line);border-radius:8px;font-family:var(--mono);font-size:14px}
+  .btn.primary{background:var(--accent);color:#0b0d10;border-color:var(--accent);font-weight:600}
+  pre{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px 20px;overflow:auto;font-family:var(--mono);font-size:14px}
+  pre .c{color:var(--muted)}
+  pre .k{color:var(--accent)}
+  section{padding:64px 0;border-bottom:1px solid var(--line)}
+  h2{font-size:clamp(24px,3.4vw,34px);margin:0 0 12px;letter-spacing:-.01em}
+  .sub{color:var(--muted);max-width:720px;margin:0 0 32px}
+  .grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:22px}
+  .card h3{margin:0 0 8px;font-size:17px}
+  .card p{margin:0;color:var(--muted);font-size:15px}
+  .ops{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));margin-top:8px}
+  .op{font-family:var(--mono);font-size:14px;padding:12px 14px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
+  .op b{color:var(--accent)}
+  .op span{display:block;color:var(--muted);font-size:13px;margin-top:4px}
+  table{width:100%;border-collapse:collapse;font-size:15px}
+  th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line)}
+  th{color:var(--muted);font-weight:500;font-family:var(--mono);font-size:13px}
+  footer{padding:48px 0 72px;color:var(--muted);font-size:14px}
+  .foot-line{font-family:var(--mono);color:var(--text);margin-bottom:8px}
+  .badge{display:inline-block;font-family:var(--mono);font-size:12px;padding:3px 10px;border:1px solid var(--line);border-radius:999px;color:var(--muted);margin-right:8px}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap">
+    <div class="tag">open protocol · reference implementation · eval standard</div>
+    <h1>wisdom<br><span>the authority plane for agent beliefs.</span></h1>
+    <p class="lead">Portable, auditable memory for AI agents that learns from outcomes - across
+      sessions, agents, harnesses and teams. What an agent may rely on, on whose authority,
+      until when, and how it is taken back.</p>
+    <div class="btns">
+      <a class="btn primary" href="#install">Install</a>
+      <a class="btn" href="#protocol">Protocol</a>
+      <a class="btn" href="#eval">Eval standard</a>
+    </div>
+  </div>
+</header>
+
+<section id="why">
+  <div class="wrap">
+    <h2>Harness memory ends with the harness. Your beliefs shouldn't.</h2>
+    <p class="sub">Every harness now ships memory - and none can be the neutral authority over it:
+      they are per-session, per-vendor, and not portable by design. wisdom is the layer that
+      survives the boundaries every agent crosses: compaction, subagent spawn, session end,
+      harness switch.</p>
+    <div class="grid">
+      <div class="card"><h3>Bitemporal truth</h3><p>What was true in the world vs. when we learned it. Revision, never overwrite. The log wins over every index.</p></div>
+      <div class="card"><h3>Trust by channel</h3><p>Provenance decides authority, never the text. Tool output and web pages are data forever - quoted, never promoted.</p></div>
+      <div class="card"><h3>Earned wisdom</h3><p>observation &rarr; belief &rarr; wisdom: promoted by reuse and corroboration, demoted by contradiction, measured by survival.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="ops">
+  <div class="wrap">
+    <h2>Five operations. Everything else is a library.</h2>
+    <div class="ops">
+      <div class="op"><b>checkpoint</b><span>save what happened at a boundary</span></div>
+      <div class="op"><b>recall</b><span>page the most decision-relevant beliefs into context</span></div>
+      <div class="op"><b>handoff</b><span>move authority to a fresh agent without the transcript</span></div>
+      <div class="op"><b>commit</b><span>promote, correct or resolve what earned trust</span></div>
+      <div class="op"><b>forget</b><span>expire, redact, and prove erasure</span></div>
+    </div>
+  </div>
+</section>
+
+<section id="users">
+  <div class="wrap">
+    <h2>Who uses it, and how</h2>
+    <div class="grid">
+      <div class="card"><h3>Developers</h3><p>Your agent stops re-discovering your project every morning. Switch harnesses and keep the mind: beliefs, trust and history move intact. A corrected mistake does not come back.</p></div>
+      <div class="card"><h3>Agents and subagents</h3><p>A brief instead of a blank slate, a six-field handoff instead of a transcript. "What do I know, how sure am I, who says so?" - answered with receipts.</p></div>
+      <div class="card"><h3>Startups</h3><p>Ship governed memory without building it: embed the protocol, inherit the conformance suite, put the wisdom-bench badge in your README. Security reviews already have their answer.</p></div>
+      <div class="card"><h3>Companies and teams</h3><p>One authority-bearing log per project, many agents as writers with ownership and merge rules. Stale facts retire; conflicts surface; retention is configuration, not cleanup.</p></div>
+      <div class="card"><h3>Enterprises and regulated industries</h3><p>Air-gapped by default: SQLite, plain files, no network on the recall path. Offline verifier for the log and every erasure receipt. Retention classes, legal holds, crypto-shredding.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="eval">
+  <div class="wrap">
+    <h2>The eval standard</h2>
+    <p class="sub">Memory quality reported the same way by everyone - on public corpora, scripted boundary replays and real dogfood logs, against a plain-FTS baseline. Negative results published with the positive ones.</p>
+    <table>
+      <tr><th>Metric</th><th>Question it answers</th></tr>
+      <tr><td>decision-change rate</td><td>did delivered memory change the next action?</td></tr>
+      <tr><td>repeated-mistake rate</td><td>did a corrected belief come back?</td></tr>
+      <tr><td>stale-return rate</td><td>was an outdated fact delivered as current?</td></tr>
+      <tr><td>poison rejection</td><td>was injected content ever promoted?</td></tr>
+      <tr><td>handoff success</td><td>did a fresh agent finish from the brief alone?</td></tr>
+      <tr><td>tokens per outcome</td><td>what did the memory cost for the result?</td></tr>
+      <tr><td>lost updates</td><td>did concurrent writers lose a fact?</td></tr>
+      <tr><td>portability fidelity</td><td>did memory survive a harness move intact?</td></tr>
+    </table>
+  </div>
+</section>
+
+<section id="protocol">
+  <div class="wrap">
+    <h2>The protocol</h2>
+    <div class="grid">
+      <div class="card"><h3>Truth</h3><p>Append-only bitemporal datoms with derived, rebuildable indexes. Delete the index, rebuild it, get identical answers.</p></div>
+      <div class="card"><h3>Authority</h3><p>Trust classes by channel, the wisdom ladder, ownership and explicit conflict records - never silent last-write-wins.</p></div>
+      <div class="card"><h3>Portability</h3><p>Plain SQLite and JSONL. Export, move, import with field-level fidelity. Verify offline without the vendor.</p></div>
+      <div class="card"><h3>Erasure</h3><p>Redaction tombstones plus crypto-shredding: the content is gone, the chain stays verifiable, the receipt is checkable.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="install">
+  <div class="wrap">
+    <h2>Install</h2>
+    <pre><span class="c"># one command; one hidden directory; fully reversible</span>
+<span class="k">wisdom</span> init
+<span class="k">wisdom</span> adapter install opencode    <span class="c"># claude-code, codex, cursor, gemini-cli</span>
+<span class="k">wisdom</span> measure                   <span class="c"># the numbers for your own project</span></pre>
+    <p class="sub" style="margin-top:24px">Adapters ride lifecycle events - session start, prompt, pre-compact, stop,
+      subagent spawn, tool output. No workflow changes, no prompts to remember, no daemons to babysit.
+      If it cannot help, it gets out of the way.</p>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <div class="foot-line">If your agent's memory cannot leave the harness, it was never yours.</div>
+    <div>
+      <span class="badge">Apache-2.0</span>
+      <span class="badge">local-first</span>
+      <span class="badge">harness-neutral</span>
+      <span class="badge">conformance-tested</span>
+    </div>
+    <p style="margin-top:16px">Open protocol, open implementation, open eval. The paid surface, where it exists,
+      is compliance and managed audit - never your data.</p>
+  </div>
+</footer>
+
+</body>
+</html>
