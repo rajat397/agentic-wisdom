@@ -1,0 +1,150 @@
+/**
+ * wisdom - opencode adapter for the agentic-wisdom memory plane.
+ *
+ * Thin boundary mapper: opencode lifecycle -> `wisdom` CLI JSON contract.
+ * No memory logic lives here (docs/02-harness-boundaries.md, spec 13.3).
+ *
+ * Fail-open by design: any error is logged and the session continues.
+ * Activated only for projects that opted in by running `wisdom init`
+ * (a `.wisdom/` directory in the project). Remove by deleting this file.
+ *
+ * Boundaries wired (verified opencode 1.18.35 hook names):
+ *   session.created                     -> prime the warm brief
+ *   experimental.chat.system.transform  -> inject the brief
+ *   experimental.session.compacting     -> checkpoint before the summary
+ *   session.idle                        -> checkpoint at stop
+ */
+
+import type { Plugin } from "@opencode-ai/plugin"
+import { execFileSync } from "node:child_process"
+import * as fs from "node:fs"
+import * as os from "node:os"
+import * as path from "node:path"
+
+const CLI = process.env.WISDOM_CLI || "wisdom"
+const TIMEOUT_MS = Number(process.env.WISDOM_TIMEOUT_MS || 2000)
+const LOG = path.join(os.homedir(), ".local", "share", "wisdom", "opencode-adapter.log")
+const BRIEF_MARK = "[wisdom brief]"
+
+function log(line: string) {
+  try {
+    fs.mkdirSync(path.dirname(LOG), { recursive: true })
+    fs.appendFileSync(LOG, `${new Date().toISOString()} ${line}\n`)
+  } catch {}
+}
+
+function call(directory: string, op: string, sessionID: string, request: unknown): any {
+  try {
+    const out = execFileSync(
+      CLI,
+      [op, "--project", directory, "--session", sessionID, "--json"],
+      {
+        input: JSON.stringify(request),
+        timeout: TIMEOUT_MS,
+        maxBuffer: 8 * 1024 * 1024,
+        encoding: "utf-8",
+        stdio: ["pipe", "pipe", "pipe"],
+      },
+    )
+    return JSON.parse(out)
+  } catch (e: any) {
+    log(`${op} failed: ${e?.message ?? e}`)
+    return null
+  }
+}
+
+const briefs = new Map<string, string>()
+
+function harness() {
+  return { id: "opencode", version: process.env.OPENCODE_VERSION || "1.18.35" }
+}
+
+function baseRequest(directory: string, sessionID: string, key: string) {
+  return {
+    protocol_version: "0.1",
+    idempotency_key: key,
+    project_id: `project:${path.basename(directory)}`,
+    session_id: sessionID,
+    harness: harness(),
+  }
+}
+
+function primeBrief(directory: string, sessionID: string, query: string) {
+  try {
+    if (!query.trim()) return
+    const page = call(directory, "recall", sessionID, {
+      ...baseRequest(directory, sessionID, `brief:${sessionID}`),
+      query: { text: query },
+      tier: "always",
+      budget: { max_tokens: 300, max_items: 8 },
+    })
+    const items = page?.items ?? []
+    if (!items.length) return
+    const text = items.map((i: any) => i.text).join("\n")
+    briefs.set(sessionID, `${BRIEF_MARK}\n${text}`)
+    log(`brief primed for ${sessionID}: ${items.length} item(s)`)
+  } catch (e: any) {
+    log(`primeBrief error: ${e?.message ?? e}`)
+  }
+}
+
+function checkpoint(directory: string, sessionID: string, boundary: string) {
+  try {
+    call(directory, "checkpoint", sessionID, {
+      ...baseRequest(directory, sessionID, `ckpt:${sessionID}:${boundary}:${Date.now()}`),
+      boundary,
+      channel: "assistant_output",
+      observations: [
+        {
+          e: `task:${sessionID}`,
+          a: "wisdom.task.state",
+          v: { boundary, at: new Date().toISOString() },
+        },
+      ],
+    })
+  } catch (e: any) {
+    log(`checkpoint error: ${e?.message ?? e}`)
+  }
+}
+
+export const WisdomOpencode: Plugin = async ({ directory }) => {
+  const optedIn = () => fs.existsSync(path.join(directory, ".wisdom"))
+  return {
+    event: async ({ event }: any) => {
+      try {
+        if (!optedIn()) return
+        const type = event?.type
+        if (type === "session.created") {
+          const info = event?.properties?.info
+          if (info?.id) primeBrief(directory, info.id, info.title ?? "")
+        } else if (type === "session.idle") {
+          const id = event?.properties?.sessionID ?? event?.properties?.info?.id
+          if (id) checkpoint(directory, id, "stop")
+        }
+      } catch (e: any) {
+        log(`event error: ${e?.message ?? e}`)
+      }
+    },
+    "experimental.chat.system.transform": async (input: any, output: any) => {
+      try {
+        if (!optedIn()) return
+        const sessionID = input?.sessionID
+        const brief = sessionID ? briefs.get(sessionID) : undefined
+        if (brief) output.system.push(brief)
+      } catch (e: any) {
+        log(`system.transform error: ${e?.message ?? e}`)
+      }
+    },
+    "experimental.session.compacting": async (input: any, output: any) => {
+      try {
+        if (!optedIn()) return
+        checkpoint(directory, input.sessionID, "pre_compact")
+        output.context.push(
+          "wisdom: task state was checkpointed to the project log before this compaction.",
+        )
+      } catch (e: any) {
+        log(`compacting error: ${e?.message ?? e}`)
+      }
+    },
+  }
+}

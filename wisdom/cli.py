@@ -1,0 +1,81 @@
+"""Command-line contract: one JSON request on stdin, one JSON document out."""
+
+import argparse
+import json
+import os
+import sys
+
+from .errors import INVALID_REQUEST, TRUST_ESCALATION, WisdomError
+from .ops import checkpoint, recall
+from .txlog import TxLog
+
+_EXIT_CODES = {
+    INVALID_REQUEST: 2,
+    "WISDOM_E_UNAUTHORIZED": 3,
+    TRUST_ESCALATION: 3,
+    "WISDOM_E_TARGET_NOT_FOUND": 2,
+}
+
+
+def _parser():
+    parser = argparse.ArgumentParser(prog="wisdom")
+    sub = parser.add_subparsers(dest="command", required=True)
+    init = sub.add_parser("init", help="create the project log")
+    init.add_argument("--project", required=True)
+    for name in ("checkpoint", "recall"):
+        op = sub.add_parser(name)
+        op.add_argument("--project", required=True)
+        op.add_argument("--session")
+        op.add_argument("--json", action="store_true")
+    ing = sub.add_parser("ingest", help="read a harness transcript into the log")
+    ing.add_argument("--project", required=True)
+    ing.add_argument("--db", default="~/.local/share/opencode/opencode.db")
+    ing.add_argument("--limit", type=int, default=None)
+    ing.add_argument("--source-project", default=None, help="project whose sessions to read (default: --project)")
+    return parser
+
+
+def _request(args):
+    raw = sys.stdin.read()
+    try:
+        req = json.loads(raw) if raw.strip() else {}
+    except json.JSONDecodeError as err:
+        raise WisdomError(INVALID_REQUEST, f"request is not JSON: {err}") from err
+    if not isinstance(req, dict):
+        raise WisdomError(INVALID_REQUEST, "request must be a JSON object")
+    if getattr(args, "session", None):
+        req["session_id"] = args.session
+    req.setdefault("project_id", "project:local")
+    return req
+
+
+def _out(document):
+    print(json.dumps(document, ensure_ascii=False))
+
+
+def main(argv=None):
+    args = _parser().parse_args(argv)
+    try:
+        if args.command == "init":
+            log = TxLog.open(args.project)
+            log.close()
+            _out({"status": "ok", "project": str(args.project)})
+            return 0
+        log = TxLog.open(args.project)
+        if args.command == "ingest":
+            from .ingest import ingest
+
+            _out({"status": "ok", **ingest(
+                log,
+                os.path.expanduser(args.db),
+                project_dir=args.source_project or args.project,
+                limit=args.limit,
+            )})
+            return 0
+        request = _request(args)
+        result = checkpoint(log, request) if args.command == "checkpoint" else recall(log, request)
+        _out(result)
+        return 0
+    except WisdomError as err:
+        _out({"status": "error", "error": {"code": err.code, "message": err.message}})
+        return _EXIT_CODES.get(err.code, 2)

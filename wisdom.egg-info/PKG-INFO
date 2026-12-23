@@ -1,0 +1,5 @@
+Metadata-Version: 2.4
+Name: wisdom
+Version: 0.1.0
+Summary: agentic-wisdom R0 reference slice: authority plane for agent beliefs
+Requires-Python: >=3.10
