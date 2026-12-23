@@ -1,28 +1,17 @@
 """Command-line contract: one JSON request on stdin, one JSON document out."""
 
 import argparse
+import hashlib
 import json
 import os
 import sys
 
-from .errors import CURSOR, INVALID_REQUEST, TRUST_ESCALATION, WisdomError
+from .canonical import canonical_bytes
+from .errors import EXIT_CODES, INVALID_REQUEST, WisdomError
 from .ops import checkpoint, commit, endorse, forget, handoff, recall
 from .txlog import TxLog
 
-_EXIT_CODES = {
-    INVALID_REQUEST: 2,
-    TRUST_ESCALATION: 3,
-    "WISDOM_E_UNAUTHORIZED": 3,
-    "WISDOM_E_TARGET_NOT_FOUND": 2,
-    "WISDOM_E_PROMOTION_DENIED": 3,
-    "WISDOM_E_NEEDS_CORROBORATION": 3,
-    "WISDOM_E_OWNER_REQUIRED": 3,
-    "WISDOM_E_SECRET_BLOCKED": 3,
-    "WISDOM_E_CONFLICT_UNRESOLVED": 3,
-    "WISDOM_E_IDEMPOTENCY_MISMATCH": 2,
-    "WISDOM_E_BUDGET_TOO_SMALL": 2,
-    CURSOR: 2,
-}
+_EXIT_CODES = EXIT_CODES
 
 
 def _parser():
@@ -129,7 +118,8 @@ def main(argv=None):
             req = {"targets": args.datom, "role": args.role,
                    "principal": args.principal, "session_id": args.session,
                    "harness": {"id": "cli", "version": "0.1"},
-                   "idempotency_key": f"endorse:{args.datom[0][:16]}:{args.cls}",
+                   "idempotency_key": "endorse:" + hashlib.sha256(
+                       canonical_bytes({"t": args.datom, "c": args.cls})).hexdigest()[:24],
                    "project_id": "project:local"}
             if args.cls:
                 req["class"] = args.cls

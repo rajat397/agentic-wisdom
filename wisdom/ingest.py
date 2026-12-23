@@ -11,6 +11,7 @@ import sqlite3
 from datetime import datetime, timezone
 
 from .channel import trust_for_channel
+from .scope import find_secret
 from .txlog import TxLog  # noqa: F401  (type reference for readers)
 
 _ROLE_CHANNEL = {"user": "user_message", "assistant": "assistant_output"}
@@ -27,7 +28,7 @@ def ingest(log, db_path, *, project_dir, limit=None):
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     conn.execute("PRAGMA busy_timeout=5000")
     conn.row_factory = sqlite3.Row
-    sessions = parts = 0
+    sessions = parts = skipped_secrets = 0
     try:
         rows = conn.execute(
             "SELECT id FROM session WHERE directory = ? ORDER BY time_updated",
@@ -50,6 +51,9 @@ def ingest(log, db_path, *, project_dir, limit=None):
                     continue
                 text = part_data.get("text") or ""
                 if not text.strip():
+                    continue
+                if find_secret(text):
+                    skipped_secrets += 1
                     continue
                 role = json.loads(p["message_data"]).get("role")
                 channel = _ROLE_CHANNEL.get(role)
@@ -84,4 +88,4 @@ def ingest(log, db_path, *, project_dir, limit=None):
                 break
     finally:
         conn.close()
-    return {"sessions": sessions, "parts": parts}
+    return {"sessions": sessions, "parts": parts, "skipped_secrets": skipped_secrets}

@@ -84,9 +84,9 @@ def _build_datoms(req):
 def checkpoint(log, req, now=None):
     """Validate, derive trust, append one transaction, return the receipt."""
     _validate_envelope(req)
+    datoms = _build_datoms(req)  # validation first: a failed write must not poison meta
     if req.get("project_id"):
         log.set_meta("project_id", req["project_id"])
-    datoms = _build_datoms(req)
     result = log.append(
         op="checkpoint",
         writer_session_id=req["session_id"],
@@ -152,10 +152,12 @@ def effective_trusts(log, as_of_seq=None):
             continue
         endorsements.setdefault(c["e"], []).append(value)
     result = {}
-    for did in imported:
-        row = log.conn.execute("SELECT trust FROM datom WHERE id = ?", (did,)).fetchone()
-        if row:
-            result[did] = endorse_ceiling(row[0], endorsements.get(did, []))
+    if imported:
+        marks = ",".join("?" * len(imported))
+        for did, recorded in log.conn.execute(
+            f"SELECT id, trust FROM datom WHERE id IN ({marks})", tuple(imported)
+        ):
+            result[did] = endorse_ceiling(recorded, endorsements.get(did, []))
     return result
 
 def recall(log, req, now=None):
@@ -578,7 +580,7 @@ def endorse(log, req, now=None):
             "trust": "user",
             "provenance": {
                 "channel": "user_message",
-                "harness_id": (req.get("harness") or {}).get("id", "cli"),
+                "harness_id": "wisdom-cli",
                 "session_id": "session:endorse",
                 "actor": req.get("principal", "user:unknown"),
                 "source_ref": f"endorse:{tid}",

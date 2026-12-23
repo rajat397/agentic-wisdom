@@ -45,3 +45,30 @@ def test_ingest_fixture_session(project):
     head = log.head()
     ingest(log, db, project_dir=str(project))
     assert log.head() == head  # idempotent: content-addressed datoms
+
+
+def test_ingest_skips_secret_shaped_parts(project):
+    import json as _json
+    import sqlite3 as _sq
+
+    from wisdom.portability import export_log, verify_export
+    from wisdom.txlog import TxLog
+
+    case_dir = project.parent / "secretcase"
+    case_dir.mkdir(parents=True, exist_ok=True)
+    db = _fixture(case_dir, project)
+    conn = _sq.connect(db)
+    conn.execute(
+        "INSERT INTO part VALUES ('prt_secret','msg_1','ses_1',1300,1300,?)",
+        (_json.dumps({"type": "text", "text": "my key sk-ant-api03-" + "A1b2C3d4E5f6G7h8I9j0"}),),
+    )
+    conn.commit()
+    conn.close()
+    log = TxLog.open(project)
+    report = ingest(log, db, project_dir=str(project))
+    assert report["skipped_secrets"] == 1
+    contents = str(log.conn.execute("SELECT content FROM datom").fetchall())
+    assert "sk-ant" not in contents
+    out = project / "exp"
+    export_log(log, out)
+    assert verify_export(out)["ok"] is True

@@ -384,3 +384,45 @@ def test_blob_verify_and_import_copies(project):
     assert copied.exists() and copied.read_bytes() == b"exact payload"
     (out / "blobs" / "sha256" / digest).write_bytes(b"tampered")
     assert verify_export(out)["ok"] is False
+
+
+def test_checkpoint_failed_validation_does_not_poison_project_id(project):
+    log = TxLog.open(project)
+    with pytest.raises(WisdomError):
+        checkpoint(log, {
+            "protocol_version": "0.1", "idempotency_key": "bad-1",
+            "project_id": "project:evil", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1"},
+            "boundary": "stop", "channel": "user_message",
+            "observations": [{"e": "fact:x", "a": "wisdom.fact.claim",
+                              "v": "key sk-ant-api03-" + "A1b2C3d4E5f6G7h8I9j0"}],
+        }, now=NOW)
+    assert log.get_meta("project_id") is None
+
+
+def test_repeat_endorse_independent_of_harness(project):
+    _, out = _export(project)
+    dst = TxLog.open(project / "b")
+    import_export(dst, out, role="owner", principal="user:rajat", session="s2")
+    item = _recall_item(dst)
+    endorse(dst, {**_endorse_req([item["datom_ids"][0]]),
+                  "harness": {"id": "cli", "version": "1"}})
+    head = dst.head()
+    endorse(dst, {**_endorse_req([item["datom_ids"][0]], session="other"),
+                  "harness": {"id": "something-else", "version": "9"},
+                  "idempotency_key": "endorse-k2"})
+    assert dst.head() == head
+
+
+def test_effective_trusts_query_count_bounded(project):
+    from wisdom.ops import effective_trusts
+
+    _, out = _export(project)
+    dst = TxLog.open(project / "b")
+    import_export(dst, out, role="owner", principal="user:rajat", session="s2")
+    statements = []
+    dst.conn.set_trace_callback(statements.append)
+    effective_trusts(dst)
+    dst.conn.set_trace_callback(None)
+    per_id = [s for s in statements if "WHERE id =" in s]
+    assert per_id == []

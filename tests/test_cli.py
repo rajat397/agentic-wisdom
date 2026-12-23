@@ -66,3 +66,82 @@ def test_cli_trust_escalation_exits_3(project):
     r = run_cli(["checkpoint", "--project", str(project), "--json"], json.dumps(req))
     assert r.returncode == 3
     assert json.loads(r.stdout)["error"]["code"] == "WISDOM_E_TRUST_ESCALATION"
+
+
+def _portable_project(tmp_path):
+    """Seed A, export, import into B; return (B dir, imported datom id)."""
+    from wisdom.ops import checkpoint
+    from wisdom.portability import export_log, import_export
+    from wisdom.txlog import TxLog
+
+    src = TxLog.open(tmp_path / "a")
+    receipt = checkpoint(src, {
+        "protocol_version": "0.1", "idempotency_key": "wp0-seed",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:demo", "a": "wisdom.fact.claim", "v": "SQLite is embedded"}],
+    })
+    fact_id = receipt["accepted"][0]
+    out = tmp_path / "exp"
+    export_log(src, out)
+    dst = TxLog.open(tmp_path / "b")
+    import_export(dst, out, role="owner", principal="user:rajat", session="s2")
+    return tmp_path / "b", fact_id
+
+
+def test_cli_endorse_multi_target_then_subset(tmp_path):
+    bdir, fact_id = _portable_project(tmp_path)
+    r1 = run_cli(["endorse", "--project", str(bdir), "--role", "owner",
+                  "--principal", "user:rajat", "--datom", fact_id])
+    assert r1.returncode == 0, r1.stderr
+    # Superset repeat must not collide on the old first-target-only key.
+    r2 = run_cli(["endorse", "--project", str(bdir), "--role", "owner",
+                  "--principal", "user:rajat", "--datom", fact_id, "--datom", fact_id])
+    assert r2.returncode == 0, r2.stderr
+
+
+def test_cli_endorse_defaults(tmp_path):
+    bdir, fact_id = _portable_project(tmp_path)
+    no_role = run_cli(["endorse", "--project", str(bdir),
+                       "--principal", "user:rajat", "--datom", fact_id])
+    assert no_role.returncode == 3
+    with_role = run_cli(["endorse", "--project", str(bdir), "--role", "owner",
+                         "--principal", "user:rajat", "--datom", fact_id])
+    assert with_role.returncode == 0, with_role.stderr
+
+
+def test_import_hint_includes_role_owner(tmp_path):
+    from wisdom.ops import recall
+    from wisdom.portability import export_log, import_export
+    from wisdom.txlog import TxLog
+
+    src = TxLog.open(tmp_path / "a")
+    checkpoint_req = {
+        "protocol_version": "0.1", "idempotency_key": "hint-seed",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:demo", "a": "wisdom.fact.claim", "v": "SQLite is embedded"}],
+    }
+    from wisdom.ops import checkpoint
+
+    checkpoint(src, checkpoint_req)
+    out = tmp_path / "exp"
+    export_log(src, out)
+    dst = TxLog.open(tmp_path / "b")
+    report = import_export(dst, out, role="owner", principal="user:rajat", session="s2")
+    assert "--role owner" in report["endorse_hint"]
+
+
+def test_exit_code_table_matches_appendix_b():
+    import re
+    from pathlib import Path
+
+    from wisdom.cli import _EXIT_CODES
+
+    spec = Path(__file__).resolve().parents[1] / "docs" / "09-protocol-spec.md"
+    rows = re.findall(r"\| `(WISDOM_E_[A-Z_]+)` \| (?:yes|no) \| (\d) \|", spec.read_text())
+    assert len(rows) == 24, rows
+    for code, exit_code in rows:
+        assert _EXIT_CODES.get(code) == int(exit_code), code

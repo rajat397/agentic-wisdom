@@ -224,6 +224,7 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
         "skipped": skipped,
         "awaiting_endorsement": len(awaiting_ids),
         "awaiting_ids": awaiting_ids,
-        "endorse_hint": "wisdom endorse --project <dir> --datom <id...>" if awaiting_ids else None,
+        "endorse_hint": ("wisdom endorse --project <dir> --role owner "
+                         "--principal <you> --datom <id...>") if awaiting_ids else None,
         "log_head": log.head(),
     }
