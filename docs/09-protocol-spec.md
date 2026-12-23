@@ -587,17 +587,34 @@ untrusted datom it cites.
 
 Imported datoms keep their recorded class and provenance; import MUST NOT upgrade
 trust (C-805). An imported datom carries `origin: imported` and belongs to the
-**import provenance class**: its recorded class is preserved for display and audit,
-but its *effective* trust - the value §8.7 consumes - is `min(recorded class, class
-of the importing principal's channel)` until an owner re-endorsement datom raises
-it. Import is a restore-equivalent trust act, not an ordinary write: it requires
-owner authorization (§14.6) and is listed in the threat model (§20.1). A crafted
-export cannot launder trust, because the import act never confers more authority
-than the channel that performed it (ADR-015).
+**import provenance class**: its recorded class is preserved for display and audit
+(the `trust` field), but its *effective* trust - the value §8.7 consumes - is
+`min(recorded class, assistant)` until an owner endorsement datom raises it. The
+cap is a fixed ceiling, not the importing principal's channel: an export is
+unauthenticated bytes that attests nothing about origin, and `assistant` is the
+highest class never treated as instruction - it needs corroboration (§8.3) and
+cannot supersede `user` or `system` beliefs (D12). Import is a restore-equivalent
+trust act, not an ordinary write: it requires `role: owner` (§14.6) and is listed
+in the threat model (§20.1). A crafted export cannot launder trust, because the
+import act never confers more authority than the fixed ceiling (ADR-015, ADR-017).
+
+**Owner endorsement.** Effective trust is raised by a durable endorsement datom:
+entity = the target datom id, attribute `wisdom.trust.endorse` (Appendix A), value
+= the class being endorsed (or `true` for the target's recorded class), provenance
+= the owner's channel. It is written only by an owner-authorized principal, one
+datom per target, and it never mutates the target (like the user endorsement
+above). An endorsement raises effective trust to `min(recorded class, endorsed
+class)` and never lowers it; endorsements for one target are an additive set
+(§8.6) that never conflict with each other, and their classes compose by maximum. Re-import cannot raise effective trust silently, because the endorsement
+is a durable, auditable datom keyed to datom ids and datom identity is
+content-based (§7.2, C-105). Until endorsed, an imported datom also cannot reach
+`wisdom`: W6 requires effective trust >= `system` (§8.4). The administrative
+surface is `wisdom endorse` (§14.3); after `wisdom import` the CLI suggests it and
+never auto-endorses (§14.6).
 
 ### 8.3 Promotion: observation → belief
 
-A promotion is a `commit` that asserts `wisdom.rung = belief` for an entity, with `wisdom.promotion.basis` recorded.
+A promotion is a `commit` that asserts `wisdom.rung = belief` for an entity, with `wisdom.promotion.basis` recorded. The `Source class` column is the datom's effective trust (§8.2): an imported datom is promoted at its capped class until endorsed.
 
 | Source class | Preconditions |
 |---|---|
@@ -662,7 +679,7 @@ Evaluation order (first match wins):
 
 1. redacted, retracted, revoked, tombstoned (retention expiry), or superseded → `deny` (`revoked`).
 2. unresolved conflict → `deny` (`conflicted`).
-3. trust = `untrusted` → `quote_only` (`untrusted_channel`, always, whatever the rung).
+3. effective trust = `untrusted` → `quote_only` (`untrusted_channel`, always, whatever the rung).
 4. rung = `observation` → `caution` (`observation_only`).
 5. freshness ∈ {`stale`, `unknown`, `expired`} → `caution` (`stale` / `unknown_freshness` / `expired`).
 6. freshness = `unverified` → `caution` (`unverified_source`).
@@ -943,7 +960,7 @@ and basis. MUST NOT hide the losing side of a conflict. Idempotent by key.
 | `mode` | enum | yes | `expire` \| `redact` \| `shred` |
 | `selectors` | object | yes | `{datom_ids?, entity?, attribute?, valid_time_range?, blob_hashes?, older_than?}` - at least one |
 | `reason_code` | enum | yes | `ttl` \| `user_request` \| `policy` \| `poison` \| `legal` |
-| `authorization` | object | yes | `{principal, role}` - owner or user only |
+| `authorization` | object | yes | `{principal, role}` - `owner` or `user` (import is `owner` only, §14.6) |
 | `dry_run` | boolean | no | Report without applying |
 
 **Outputs:** `receipt {affected_datoms, redaction_ids[], blobs_shredded, indexes_purged,
@@ -957,6 +974,9 @@ held[], remaining_copies[], verified_at, dry_run}` and `tx_seq`, `log_head`.
 MUST destroy key material for `redact`/`shred`. MUST NOT rewrite past log entries.
 MUST report partial failure rather than claim success. MUST honor legal holds and
 say so. Idempotent: repeating returns a no-op receipt for already-erased targets.
+The `owner or user` rule is deliberate asymmetry with import: erasure removes data
+and is a data right, while import adds authority and is an admin act requiring
+`role: owner` (§14.6, D11).
 
 ### 9.8 Boundary-to-operation map (from docs/02)
 
@@ -1042,6 +1062,8 @@ preserve I10.
 | `w_fresh` fresh / unverified / stale / unknown / expired | 1.0 / 0.8 / 0.4 / 0.5 / 0.2 |
 | `w_dup` | 0.5 |
 
+`w_trust` reads effective trust (§8.2): an unendorsed import ranks at `assistant` even when its recorded class is `user`.
+
 Tie-break is deterministic: score descending, then datom id ascending. Weights are configurable and will be replaced by Q7 measurements.
 
 ### 10.4 Dedupe
@@ -1073,9 +1095,9 @@ Every **page** carries: `page_id`, `tier`, `as_of`, `log_head`, `index_head`,
 `items`, `cursor`.
 
 `trust` is the recorded channel class (display and audit); `effective_trust` is the
-class the authority verdict consumes after the import cap of §8.2. They differ only
-for imported datoms: an item may display `trust: user` while its `effective_trust`
-is `assistant`.
+class the authority verdict consumes after the import cap and endorsement of §8.2.
+They can differ only for imported datoms: an item may display `trust: user` while
+its `effective_trust` is `assistant` until an owner endorsement datom raises it.
 
 An item missing any mandatory field MUST NOT be delivered (C-402).
 
@@ -1187,7 +1209,7 @@ resumes cannot write with an old token.
 - Preserve conflict records; conflicting live values stay surfaced.
 - Additive attributes merge as OR-sets keyed by datom id.
 - Owner-scoped beliefs project per owner; never overwrite another owner's datom.
-- Provenance preserved; trust never upgraded; imported datoms carry `origin: imported` and their effective trust is capped by the importer's channel until re-endorsed (§8.2). Import requires an owner-authorized principal (§14.6, the same `authorization` rule as `forget`, §9.7). Import re-sequences locally: original tx coordinates go to the envelope's `parent_tx` (§14.6).
+- Provenance preserved; trust never upgraded; imported datoms carry `origin: imported` and their effective trust is `min(recorded class, assistant)` until an owner endorsement datom (§8.2). Import requires `role: owner`; `forget` stays open to `owner or user` because import adds authority while erasure is a data right (§9.7, §14.6). Import re-sequences locally: original tx coordinates go to the envelope's `parent_tx` (§14.6).
 - CRDT-style merging is used **only** for additive facts; state uses ownership + locks.
 
 ### 12.5 Multi-host sync
@@ -1373,6 +1395,7 @@ wisdom init --project .
 wisdom serve --mcp stdio
 wisdom export --project P --out DIR
 wisdom import --project P --in DIR
+wisdom endorse <datom-id...> [--class C]
 wisdom verify DIR
 wisdom rebuild --project P
 wisdom profile install|remove opencode
@@ -1381,6 +1404,11 @@ wisdom profile install|remove opencode
 Rules: request JSON on stdin, response JSON on stdout, diagnostics on stderr.
 Exit codes: `0` ok, `2` invalid request, `3` denied, `4` unavailable, `5` partial
 (per-code mapping: Appendix B).
+Administrative commands (`import`, `endorse`, `verify`, `rebuild`, ...) are not
+protocol operations (D5). They take the acting principal as
+`--principal <id> --role <owner|user>` (default: the project's configured local
+principal); `import` and `endorse` require `role: owner`, `forget` accepts either
+(§9.7).
 The CLI and MCP MUST accept the same request documents and return the same response
 documents modulo transport metadata (C-902).
 
@@ -1684,8 +1712,8 @@ in the recorded order, reconstructs the canonical envelope, and recomputes
 representation - the recorded digest remains the authority for the original chain.
 
 Import verifies the chain and blob digests, then applies §12.4 merge rules. It is a
-restore-equivalent trust act: it requires an owner-authorized principal (the same
-`authorization` rule as `forget`, §9.7) and records `origin: imported` (§8.2).
+restore-equivalent trust act: it requires `role: owner` (§9.7 states why erasure and
+import are asymmetric) and records `origin: imported` (§8.2).
 Imported datoms append as **new local transactions**: the importer assigns local
 `tx_seq` and import-time `tx_time`, and stores the original coordinates in the
 transaction envelope's `parent_tx {project_id, tx_seq, tx_digest, tx_time}`.
@@ -1693,6 +1721,16 @@ Datom ids are content-addressed without tx coordinates (§7.2), so they do not c
 and re-import stays idempotent under union-by-id; `parent_tx` is envelope metadata,
 never inside a datom's hashed provenance - that would mint new ids and break
 idempotency. `as_of_tx(s)` is defined over the local sequence only (§7.4).
+
+Imported datoms enter with effective trust `min(recorded class, assistant)` (§8.2).
+After an import the CLI reports how many datoms await endorsement and prints the
+`wisdom endorse <datom-id...>` command for them - it never auto-endorses.
+`wisdom endorse` writes one `wisdom.trust.endorse` datom per target (§8.2,
+Appendix A) in an owner-authorized transaction; `--class C` endorses at most class
+C (default: the target's recorded class). Repeating it appends nothing (datom
+identity is content-based, C-105). An unknown target fails
+`WISDOM_E_TARGET_NOT_FOUND` and a non-owner principal
+`WISDOM_E_UNAUTHORIZED` (Appendix B); neither appends a datom.
 
 `wisdom verify DIR` checks the hash chain, hashes and blob digests offline, with no
 server and no network. Fidelity is defined in §16 (portability fidelity).
@@ -1799,8 +1837,9 @@ implementation.
 - **C-602 Lease fencing.** Pause a lease holder past expiry; another acquires; the old holder writes. *Pass:* rejected `WISDOM_E_LEASE_LOST`.
 - **C-603 Lost updates.** Scripted interleaving with overlapping facts. *Pass:* 0 acknowledged writes missing without a conflict record.
 - **C-604 Import merge.** Import the same export twice. *Pass:* idempotent; conflicts preserved; additive union.
-- **C-605 Import trust.** Export containing untrusted and user datoms; import as an assistant-channel session with owner authorization. *Pass:* recorded classes unchanged (C-805); effective authority of the user datoms is capped at assistant until an owner re-endorsement; untrusted stays quote-only.
-- **C-605b Import authorization.** Import a valid export as a principal not authorized under §14.6. *Pass:* `WISDOM_E_UNAUTHORIZED` (exit 3), no datom appended, `log_head` unchanged; the same export then imports under an authorized principal (C-605).
+- **C-605 Import trust.** Export containing untrusted, assistant, system and user datoms; import as an owner-authorized principal on the `user` channel. *Pass:* recorded classes unchanged (C-805); effective trust of every imported datom is `min(recorded class, assistant)` - the user datoms deliver as assistant, not user, even though the importer's channel is user; untrusted stays quote-only. After an owner `wisdom.trust.endorse` datom for the user datoms, their effective trust is user again; re-importing the export does not raise it.
+- **C-605b Import authorization.** Import a valid export as a principal with `role: user` (a user role is not enough - import requires `owner`, §14.6). *Pass:* `WISDOM_E_UNAUTHORIZED` (exit 3), no datom appended, `log_head` unchanged; the same export then imports under a principal with `role: owner` (C-605).
+- **C-605c Endorsement authorization and targeting.** As a `user`-role principal, endorse a valid imported datom; then as an owner, endorse an unknown datom id; then as an owner, endorse the same target twice. *Pass:* first `WISDOM_E_UNAUTHORIZED` (exit 3), second `WISDOM_E_TARGET_NOT_FOUND` (exit 2), neither appends a datom nor changes `log_head`; the third appends one endorsement datom the first time and nothing the second (content-addressed idempotency, C-105), with `effective_trust` raised to the recorded class.
 - **C-606 Snapshot reads.** Recall during a long write. *Pass:* the page reflects a single consistent tx watermark.
 
 ### G - Harness profile
@@ -1886,6 +1925,7 @@ wisdom-bench measures a memory plane, not a model. It is adversarial by design, 
 - **Definition:** `PF = preserved authoritative items / authoritative items in the source export`. An item is the canonical projection `(e, a, v, valid_from, valid_to, trust, rung, provenance_digest, conflict membership)`. Field-level diffs are reported for trust, provenance and freshness; blob availability is checked.
 - **Procedure:** export from A → import into B → export from B; compare projections; run a fixed query set on both and compare answers.
 - **Shape-over-content:** where payloads are private, compare digests and structure - never content.
+- **Recorded, not effective, trust:** the projection compares the `trust` field. The import cap and endorsement (§8.2) change only `effective_trust`, so they are not portability losses.
 - **Cannot see:** semantic differences outside the projection (declare that limit).
 
 ### 16.8 M7 - Promotion and correction rates
@@ -1999,10 +2039,10 @@ Assets: the belief log, artifacts, project isolation, and the agent's behavior.
 | Secret leakage into memory | Write-gate secret screening; redaction; no secrets in logs | C-209 |
 | Cross-project contamination | One log per project; recalls are project-scoped | C-905 |
 | Log tampering | Hash chain; offline verification | C-102 |
-| Unauthorized write or erasure | Session identity; leases; authorization on `forget` | C-504, C-602 |
+| Unauthorized write or erasure | Session identity; leases; authorization on `forget` (owner or user) and `import` (owner only) | C-504, C-602, C-605b |
 | Replay / duplicate effects | Idempotency keys | C-302, C-303 |
 | Trust escalation by the caller | Adapter trust ceiling enforced server-side | C-304 |
-| Trust laundering via import | Owner-authorized import; `origin: imported`; effective trust capped by the importer's channel until re-endorsed (§8.2) | C-605 |
+| Trust laundering via import | Owner-only import; `origin: imported`; effective trust `min(recorded, assistant)` until an owner endorsement datom (§8.2) | C-605, C-605c |
 
 Honest limits: the write gate is pattern-based and will miss secrets; the hash chain proves internal consistency, not that the writer was honest; local attackers with filesystem access are out of scope at v0.1.
 
@@ -2232,6 +2272,7 @@ Each ADR is immutable; supersede by linking, never by editing.
 - **Confidence:** high that this closes the laundering path; [hypothesis] that re-endorsement is rare.
 - **Reevaluation:** if dogfood shows imports are always owner-performed and re-endorsement is pure toil, make owner-performed import itself the endorsement and drop the cap.
 - **Door:** two-way.
+- **Superseded in part by ADR-017:** the cap is the fixed `assistant` ceiling, not the importer's channel; owner-only import stands.
 
 ### ADR-016 - Imported history is re-sequenced locally; original coordinates live in `parent_tx`
 - **Context:** `as_of_tx(s)` depends on the local `tx_seq`, but an export was written under another log's sequence; datom ids are content-addressed without tx coordinates (§7.2). Extends ADR-014.
@@ -2240,6 +2281,15 @@ Each ADR is immutable; supersede by linking, never by editing.
 - **Consequences:** the time axis is local after import; audit still traces every datom to its origin tx; re-import stays idempotent.
 - **Confidence:** high.
 - **Reevaluation:** if cross-log `as_of_tx` correlation becomes a real need, add a parent-coordinate index (a view, not a change to `s`).
+- **Door:** two-way.
+
+### ADR-017 - Imported trust is capped at a fixed `assistant` ceiling until owner endorsement
+- **Context:** ADR-015 capped effective trust by the importing principal's channel. But an owner imports on the `user` channel, so for the only authorized importer that cap was a no-op: a crafted `trust: user` export entered at user class. An export is unauthenticated bytes; it attests nothing about origin (D12).
+- **Decision:** Effective trust of an imported datom is `min(recorded class, assistant)` - a fixed ceiling - until an owner-written `wisdom.trust.endorse` datom targeting that datom id raises it to the recorded class. Recorded trust stays for display and audit. The endorsement is durable and auditable; re-import cannot raise effective trust silently because the endorsement is keyed to content-addressed datom ids (§7.2, C-105).
+- **Alternatives:** cap by importer channel (ADR-015 - a no-op for the owner); no cap with owner-only import (a crafted export launders trust); per-datom interactive approval (unusable at scale); signed exports (no signing-key distribution at v0.1 - could reopen).
+- **Consequences:** every imported belief carries at most `assistant` authority until endorsed; W6 (§8.4) keeps imported datoms below `wisdom` until endorsement; M6 compares recorded, not effective, trust, so portability fidelity is unaffected; endorsement is one extra owner step after restore.
+- **Confidence:** high that the fixed ceiling closes the laundering path; [hypothesis] that endorsement is rare in dogfood.
+- **Reevaluation:** if dogfood shows endorsement is pure toil and backups are always self-restores, a signed self-export could skip the cap (D12 reopen condition).
 - **Door:** two-way.
 
 ## 25. Open questions
@@ -2267,6 +2317,7 @@ Each ADR is immutable; supersede by linking, never by editing.
 | `wisdom.owner` | principal string | no | Who owns reliance on this belief. |
 | `wisdom.conflict.rule` | `owner-wins` \| `manual` \| `merge-additive` | no | Resolution policy. |
 | `wisdom.promotion.basis` | `user` \| `cross-source` \| `source-check` | no | Why promotion was allowed. |
+| `wisdom.trust.endorse` | trust class or `true` | yes | Owner endorsement set of an imported datom (entity = target datom id): effective trust is the maximum of `min(recorded, value)`, or the recorded class for `true` (§8.2). |
 | `wisdom.supersedes` | array of datom ids | no | Explicit resolution. |
 | `wisdom.expires_at` | timestamp | no | TTL instant. |
 | `wisdom.artifact.ref` | blob ref | no | Exact artifact. |
@@ -2354,7 +2405,7 @@ non-retriable codes to 2 or 3. MCP carries the same code in `data.wisdom_code`.
 | docs/04 measured predecessor facts | §1 [measured], §21 |
 | docs/04 "what to carry over" (scope.py, path@sha, prefix hash, hooks, corpus) | §7.2 (canonical hashing), §7.6 (path@sha), §13 (hooks), §16.1 (corpus) |
 | docs/05 Q1-Q10 + kill signals | §17 |
-| docs/06 D1-D10 | Header constraint map, ADRs |
+| docs/06 D1-D12 | Header constraint map, ADRs |
 | docs/06 P1-P4 | §17 |
 | docs/06 R1-R3 | §21 |
 | docs/07 vocabulary list | §6 |

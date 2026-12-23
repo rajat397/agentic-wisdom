@@ -43,15 +43,41 @@ Append-only. Each entry: date, decision, reason, and what would reopen it.
   gated rungs in [08-roadmap.md](08-roadmap.md). No rung skipped because the
   vision is exciting; each has a gate and a kill signal. Reopen never
   (this is the discipline that keeps the ambition honest).
+- **D11 (2026-12-23): import requires the `owner` role; erasure stays open to
+  any `user`.** Roles are asymmetric by design: `owner` = administrative
+  authority over the project store; `user` = session principal without admin
+  authority. Import *adds* authority and is unsafe by default, so it is an
+  admin act (agents may propose an import; the human owner authorizes it).
+  Erasure *removes* data and is a data right, so any user may forget.
+  Reopen at R4 if multi-user teams need delegated import - the answer then is
+  scoped ownership, not a weaker gate.
+- **D12 (2026-12-23): imported datoms are capped at `assistant` class until
+  an owner endorsement datom.** An export is unauthenticated bytes: its
+  recorded trust is a claim, not evidence. The cap therefore cannot be the
+  importer's channel (an owner imports on the `user` channel, making that cap
+  a no-op); it must be the highest class that is never treated as
+  instruction - `assistant` (needs corroboration, cannot supersede user or
+  system beliefs). Effective trust is `min(recorded, assistant)`; recorded
+  trust stays for display and audit. An explicit `wisdom.trust.endorse`
+  datom, owner-written, raises effective trust to the recorded class; it is
+  durable and auditable, and re-import can never raise it silently.
+  Rationale: authority changes must be answerable from the log ("who vouched
+  for this belief?"). Reopen if dogfood shows endorsement is pure toil and
+  backups are always self-restores - then a signed self-export could skip
+  the cap.
 
 ## Pending (defaults set, user confirmation needed)
 
 | ID | Question | Default if unanswered |
 |---|---|---|
-| P1 | Adopt the ladder (observation -> belief -> wisdom) as the semantic spine? | yes |
-| P2 | First harness: opencode only (plugin/hooks + transcript ingester)? | yes |
-| P3 | First slice in Python over SQLite? | yes |
-| P4 | Next artifact: the protocol spec (datom schema, five ops, trust taxonomy, paging policy) before any code? | yes |
+| P1 | Adopt the ladder (observation -> belief -> wisdom) as the semantic spine? | yes - proceeded on by default |
+| P2 | First harness: opencode only (plugin/hooks + transcript ingester)? | yes - proceeded |
+| P3 | First slice in Python over SQLite? | yes - planned |
+| P4 | Next artifact: the protocol spec (datom schema, five ops, trust taxonomy, paging policy) before any code? | yes - done (docs/09) |
+
+The two round-2 import questions were decided under the user's delegation
+framework (root cause, end-user usefulness, real-world usability, long-term
+correctness): see D11 and D12.
 
 ## Rejected (with reason)
 
