@@ -65,6 +65,11 @@ Append-only. Each entry: date, decision, reason, and what would reopen it.
   for this belief?"). Reopen if dogfood shows endorsement is pure toil and
   backups are always self-restores - then a signed self-export could skip
   the cap.
+- **D13 (2026-12-23, user): first-principles exhaustive usage is the primary
+  driver.** The design and scout agents are used exhaustively to help the
+  first-principles agent drive better, and to make better informed decisions
+  and execution. Agents inform; the first-principles agent decides and stays
+  accountable for the result. Reopen never.
 
 ## Pending (defaults set, user confirmation needed)
 
