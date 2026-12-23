@@ -7,6 +7,8 @@ budget each item costs.
 
 from .canonical import canonical_bytes
 
+import re
+
 # Delivered text for an untrusted item is always demarcated as data.
 QUOTE_PREFIX = "[untrusted - quote only] "
 
@@ -18,6 +20,21 @@ _VERDICT = {
 }
 
 METADATA_TOKENS = 32  # per-item envelope estimate (assumed), chars/4 unit
+
+_WORD = re.compile(r"\w+", re.UNICODE)
+
+
+def fts_query(text):
+    """Turn free text into a safe FTS5 expression (None when nothing matches).
+
+    Prompt text is arbitrary: commas, parentheses, quotes and operators are
+    syntax to FTS5. Tokenize to words, quote each, and OR them so recall ranks
+    rather than crashes.
+    """
+    tokens = _WORD.findall(text or "")
+    if not tokens:
+        return None
+    return " OR ".join(f'"{t}"' for t in tokens)
 
 
 def estimate_tokens(text):

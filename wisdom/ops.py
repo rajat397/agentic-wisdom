@@ -10,6 +10,7 @@ from .paging import (
     QUOTE_PREFIX,
     authority_for,
     freshness_of,
+    fts_query,
     item_tokens,
     value_text,
 )
@@ -97,12 +98,13 @@ def recall(log, req, now=None):
         json.loads(row[0])
         for row in log.conn.execute("SELECT v_json FROM datom WHERE op='retract'")
     }
-    rows = log.conn.execute(
+    match = fts_query(text)
+    rows = [] if match is None else log.conn.execute(
         "SELECT d.id, d.content, d.trust, d.provenance, d.tx_seq, bm25(fts)"
         " FROM fts JOIN fts_doc fd ON fts.rowid = fd.rowid"
         " JOIN datom d ON d.id = fd.datom_id"
         " WHERE fts MATCH ? ORDER BY bm25(fts)",
-        (text,),
+        (match,),
     ).fetchall()
 
     items, seen = [], set()

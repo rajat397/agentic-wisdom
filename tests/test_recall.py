@@ -71,3 +71,13 @@ def test_untrusted_renders_quote_only(project):
     assert item["trust"] == "untrusted"
     assert item["quote_only"] is True
     assert item["authority"]["verdict"] == "quote_only"
+
+
+def test_recall_handles_fts_syntax_in_query(project):
+    # Real prompts contain commas, parentheses and quotes; FTS5 MATCH must not crash.
+    log = TxLog.open(project)
+    _seed(log, ["memory paging keeps the context small"])
+    for text in ('what, can you do? (memory)', 'a AND (b', '"quoted" -minus', '---'):
+        page = _recall(log, text)
+        assert "items" in page
+
