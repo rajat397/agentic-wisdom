@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .canonical import canonical_bytes
 from .datom import datom_id
+from .errors import IDEMPOTENCY_MISMATCH, WisdomError
 
 TX_DOMAIN = b"wisdom-tx-v1\n"
 GENESIS = "GENESIS"
@@ -83,6 +84,14 @@ END;
 CREATE TRIGGER IF NOT EXISTS fts_doc_ad AFTER DELETE ON fts_doc BEGIN
     INSERT INTO fts(fts, rowid, text) VALUES ('delete', OLD.rowid, OLD.text);
 END;
+CREATE TABLE IF NOT EXISTS idempotency (
+    key            TEXT NOT NULL,
+    op             TEXT NOT NULL,
+    payload_digest TEXT NOT NULL,
+    response_json  TEXT NOT NULL,
+    tx_seq         INTEGER,
+    PRIMARY KEY (key, op)
+);
 CREATE TABLE IF NOT EXISTS delivery_audit (
     id         INTEGER PRIMARY KEY,
     datom_id   TEXT NOT NULL,
@@ -154,9 +163,25 @@ class TxLog:
         tx_time = now or utc_now()
         self.conn.execute("BEGIN IMMEDIATE")
         try:
+            ids = [datom_id(d) for d in datoms]
+            request_digest = hashlib.sha256(
+                b"wisdom-idem-v1\n" + canonical_bytes({"op": op, "datoms": ids})
+            ).hexdigest()
+            if idempotency_key:
+                row = self.conn.execute(
+                    "SELECT payload_digest, response_json FROM idempotency"
+                    " WHERE key = ? AND op = ?", (idempotency_key, op),
+                ).fetchone()
+                if row:
+                    if row[0] != request_digest:
+                        raise WisdomError(
+                            IDEMPOTENCY_MISMATCH,
+                            "the same key was reused with a different payload",
+                        )
+                    self.conn.rollback()
+                    return json.loads(row[1])
             # A datom id already in the log makes the append a no-op: identity is
             # content-addressed, so there is nothing new to record.
-            ids = [datom_id(d) for d in datoms]
             existing = {}
             for did in ids:
                 row = self.conn.execute(
@@ -228,11 +253,19 @@ class TxLog:
                 "INSERT OR REPLACE INTO view_head (view, built_from_head) VALUES ('fts', ?)",
                 (digest,),
             )
+            receipt = {"tx_seq": tx_seq, "tx_digest": digest, "datom_ids": ids}
+            if idempotency_key:
+                self.conn.execute(
+                    "INSERT INTO idempotency (key, op, payload_digest, response_json, tx_seq)"
+                    " VALUES (?,?,?,?,?)",
+                    (idempotency_key, op, request_digest,
+                     canonical_bytes(receipt).decode("utf-8"), tx_seq),
+                )
             self.conn.commit()
         except Exception:
             self.conn.rollback()
             raise
-        return {"tx_seq": tx_seq, "tx_digest": digest, "datom_ids": ids}
+        return receipt
 
     def view_digest(self):
         """Stable digest of the derived FTS view's logical content."""
