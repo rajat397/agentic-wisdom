@@ -1,44 +1,90 @@
 # agentic-wisdom
 
-A memory plane for coding agents: the subset of the past that a later agent is
-allowed to rely on, with provenance, trust, freshness and revocation.
+> **The authority plane for agent beliefs** - portable, auditable memory for AI
+> agents that learns from outcomes, across sessions, agents, harnesses and teams.
 
-This repo carries the first-principles design discussion before any code.
-Kodand (`rajat397/kodand`) is kept only as a reference point and evidence
-source; nothing here is built on its architecture.
+An open **protocol**, a **reference implementation**, and an **eval standard**
+for what an agent may rely on: a bitemporal belief log with provenance,
+trust, expiry and revocation; five operations; and a public way to measure
+memory by the decisions it improves, not the text it stores.
 
-## The one-sentence frame
+Local-first (SQLite, plain files, no network on the recall path) ·
+harness-neutral · Apache-2.0.
 
-A harness is a stateless runtime with a finite context window that periodically
-destroys state (compaction, subagent spawn, session end, harness switch).
-Wisdom is whatever survives those boundaries with authority.
+## Why
 
-## Doc index
+An LLM is stateless: an agent knows only what is in its window, and every
+window ends. Harnesses now ship good per-session memory (instruction files,
+skills, compaction, subagents) - but none can be the neutral authority over
+memory: they are per-vendor and not portable by design. And memory without
+authority is a liability: stale facts, poisoned input, lost updates, no audit.
+
+wisdom is the layer that survives the boundaries - what was believed, on whose
+authority, until when, and how it was taken back - owned by the principal, not
+the harness.
+
+## The five operations
+
+```
+checkpoint   save what happened at a boundary
+recall       page the most decision-relevant beliefs into context
+handoff      move authority to a fresh agent without the transcript
+commit       promote, correct or resolve what earned trust
+forget       expire, redact, and prove erasure
+```
+
+## Status (honest)
+
+Pre-code protocol work plus a working Python slice: the five ops over an
+append-only bitemporal SQLite log, trust by channel, budgeted paging,
+conflict detection, as-of queries, signed cursors, an opencode adapter
+installed and dogfooding, and 45 tests. No public release yet.
+
+## Start here
 
 | Doc | What it holds |
 |---|---|
-| [docs/01-constraints-and-derivation.md](docs/01-constraints-and-derivation.md) | The irreducible constraints and the minimal architecture they force |
-| [docs/02-harness-boundaries.md](docs/02-harness-boundaries.md) | What harnesses already provide, the boundary events, and the five-op mapping |
-| [docs/03-wisdom-model.md](docs/03-wisdom-model.md) | Truth log, trust by channel, the wisdom ladder, paging, concurrency, forgetting |
-| [docs/04-evidence-from-kodand.md](docs/04-evidence-from-kodand.md) | Measured state of the predecessor, with numbers and sources |
-| [docs/05-open-questions.md](docs/05-open-questions.md) | Pre-registered questions, their cheapest decisive test, and kill signals |
-| [docs/06-decisions.md](docs/06-decisions.md) | Decided, pending, rejected - with reasons |
-| [docs/07-product-thesis.md](docs/07-product-thesis.md) | The category attempt: the claim, the vocabulary, the moat stack, the falsifiable world-change test |
-| [docs/08-roadmap.md](docs/08-roadmap.md) | Gated rungs R0-R4: ambition sets direction, evidence sets pace |
-| [docs/09-protocol-spec.md](docs/09-protocol-spec.md) | Protocol spec v0.1: datoms, trust, five ops, paging, erasure, concurrency, harness profile, wire surface, conformance tests, wisdom-bench metrics |
-| [docs/10-landscape-research.md](docs/10-landscape-research.md) | Verified external landscape: harness hook surfaces and transcripts, prior art, protocols, benchmarks |
-| [docs/11-gap-map.md](docs/11-gap-map.md) | Nine gaps nobody owns, why they persist, and the conversations worth joining |
-| [docs/12-spec-adversarial-review.md](docs/12-spec-adversarial-review.md) | Adversarial review record of spec v0.1 |
-| [docs/13-R0-slice-plan.md](docs/13-R0-slice-plan.md) | The R0 reference slice plan: modules, DDL, op signatures, TDD order, adapter wiring, dogfood gate |
-| [docs/14-distribution-and-adoption.md](docs/14-distribution-and-adoption.md) | Market truth, three ranked wedges, channels, 90-day sequence, immediate vs compounding value |
-| [docs/15-agentic-world-thesis.md](docs/15-agentic-world-thesis.md) | The first-principles vision: the laws of the agentic trajectory, three stages of memory, the authority plane and what winning changes |
-| [docs/16-trajectory-evidence.md](docs/16-trajectory-evidence.md) | 2026 evidence for or against each thesis claim, graded, with the revisions it forced |
-| [docs/17-funding-and-bets.md](docs/17-funding-and-bets.md) | Funding, revenue, valuations and where the capital actually is - and the vision it implies |
-| [docs/18-product-definition.md](docs/18-product-definition.md) | The deepest-root product definition: outcome-learning authority plane, the recursive loop, adoption design, the toy test |
-| [docs/PROGRAM-STATE.md](docs/PROGRAM-STATE.md) | Durable session checkpoint: current phase, next move, resume pointers |
-| [docs/reference/kodand-agent-feedback.md](docs/reference/kodand-agent-feedback.md) | The original agent-feedback design note (source spec, copied from kodand) |
+| [docs/19-ideal-state-readme.md](docs/19-ideal-state-readme.md) | The README of the achieved state - the north star |
+| [docs/18-product-definition.md](docs/18-product-definition.md) | The deepest-root product definition |
+| [docs/15-agentic-world-thesis.md](docs/15-agentic-world-thesis.md) | The first-principles vision of the agentic trajectory |
+| [docs/20-real-world-value.md](docs/20-real-world-value.md) | What it is actually worth, per entity, with labelled estimates |
+| [docs/09-protocol-spec.md](docs/09-protocol-spec.md) | Protocol spec v0.1 (2.4k lines, 83 conformance tests) |
+| [docs/16-trajectory-evidence.md](docs/16-trajectory-evidence.md) | 2026 evidence for or against each thesis claim |
+| [docs/17-funding-and-bets.md](docs/17-funding-and-bets.md) | Funding, revenue and where the capital is |
+| [docs/11-gap-map.md](docs/11-gap-map.md) | Nine gaps nobody owns, and the conversations to join |
 
-## Status
+Full index of the design record:
 
-Pre-code. Protocol spec v0.1 written; landscape researched; gap map done.
-No implementation exists yet.
+| Doc | What it holds |
+|---|---|
+| [docs/01-constraints-and-derivation.md](docs/01-constraints-and-derivation.md) | Irreducible constraints and the minimal architecture they force |
+| [docs/02-harness-boundaries.md](docs/02-harness-boundaries.md) | Harness memory hierarchy and boundary events |
+| [docs/03-wisdom-model.md](docs/03-wisdom-model.md) | Truth log, trust, ladder, paging, concurrency, forgetting |
+| [docs/04-evidence-from-kodand.md](docs/04-evidence-from-kodand.md) | Measured state of the predecessor |
+| [docs/05-open-questions.md](docs/05-open-questions.md) | Pre-registered questions with kill signals |
+| [docs/06-decisions.md](docs/06-decisions.md) | Decision log |
+| [docs/07-product-thesis.md](docs/07-product-thesis.md) | The category attempt |
+| [docs/08-roadmap.md](docs/08-roadmap.md) | Gated rungs R0-R4 |
+| [docs/10-landscape-research.md](docs/10-landscape-research.md) | Prior art, protocols, benchmarks |
+| [docs/12-spec-adversarial-review.md](docs/12-spec-adversarial-review.md) | Adversarial review of the spec |
+| [docs/13-R0-slice-plan.md](docs/13-R0-slice-plan.md) | The slice plan |
+| [docs/14-distribution-and-adoption.md](docs/14-distribution-and-adoption.md) | Channels and the 90-day sequence |
+| [docs/PROGRAM-STATE.md](docs/PROGRAM-STATE.md) | Durable state checkpoint |
+
+## Try the slice
+
+```bash
+python3 -m pip install --user -e .
+wisdom init --project <your-repo>
+wisdom checkpoint --project <your-repo> --session <id> --json < request.json
+wisdom recall    --project <your-repo> --session <id> --json < query.json
+wisdom measure   --project <your-repo>
+wisdom ingest    --project <your-repo>          # backfill from opencode.db
+```
+
+The opencode adapter lives in `adapters/opencode/` and activates only in
+projects with a `.wisdom/` directory.
+
+## The line it hangs on
+
+**If your agent's memory cannot leave the harness, it was never yours.**
