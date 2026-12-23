@@ -56,3 +56,16 @@ def test_duplicate_datom_is_noop(project):
     r2 = log.append(op="checkpoint", writer_session_id="s1", datoms=[_datom("same")], now=FIXED_NOW)
     assert r2["tx_seq"] == r1["tx_seq"] and r2["noop"] is True
     assert log.head() == head
+
+
+def test_fts_rebuild_digest(project):
+    log = TxLog.open(project)
+    for i in range(20):
+        log.append(op="checkpoint", writer_session_id="s1", datoms=[_datom(f"claim number {i}")], now=FIXED_NOW)
+    digest = log.view_digest()
+    assert digest
+    # Kill the derived view; the log must be enough to rebuild it identically.
+    log.conn.executescript("DROP TABLE fts; DROP TABLE fts_doc; DELETE FROM view_head;")
+    log.conn.commit()
+    log.rebuild_views()
+    assert log.view_digest() == digest

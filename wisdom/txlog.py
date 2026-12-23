@@ -6,6 +6,7 @@ and derived views can be dropped and rebuilt from here. Sequence order is
 """
 
 import hashlib
+import json
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -68,6 +69,34 @@ BEGIN SELECT RAISE(ABORT,'prev_tx mismatch'); END;
 """
 
 
+_VIEW_SCHEMA = """
+CREATE TABLE IF NOT EXISTS fts_doc (
+    datom_id TEXT PRIMARY KEY REFERENCES datom(id),
+    text     TEXT NOT NULL
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(
+    text, content='fts_doc', content_rowid='rowid', tokenize='unicode61'
+);
+CREATE TRIGGER IF NOT EXISTS fts_doc_ai AFTER INSERT ON fts_doc BEGIN
+    INSERT INTO fts(rowid, text) VALUES (NEW.rowid, NEW.text);
+END;
+CREATE TRIGGER IF NOT EXISTS fts_doc_ad AFTER DELETE ON fts_doc BEGIN
+    INSERT INTO fts(fts, rowid, text) VALUES ('delete', OLD.rowid, OLD.text);
+END;
+CREATE TABLE IF NOT EXISTS view_head (
+    view            TEXT PRIMARY KEY,
+    built_from_head TEXT NOT NULL
+);
+"""
+
+
+def _search_text(content):
+    """What a datom contributes to the full-text view."""
+    value = content.get("v")
+    text = value if isinstance(value, str) else canonical_bytes(value).decode("utf-8")
+    return f"{content.get('a', '')} {text}"
+
+
 def utc_now():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
@@ -95,6 +124,9 @@ class TxLog:
         log = cls(project_dir)
         log.db_path.parent.mkdir(parents=True, exist_ok=True)
         log.conn.executescript(_SCHEMA)
+        log.conn.executescript(_VIEW_SCHEMA)
+        if not log.conn.execute("SELECT 1 FROM view_head WHERE view='fts'").fetchone():
+            log.rebuild_views()
         log.conn.commit()
         return log
 
@@ -172,11 +204,47 @@ class TxLog:
                     "INSERT INTO tx_datom (tx_seq, datom_id, ordinal) VALUES (?,?,?)",
                     (tx_seq, did, ordinal),
                 )
+                if d["op"] == "assert":
+                    self.conn.execute(
+                        "INSERT INTO fts_doc (datom_id, text) VALUES (?,?)",
+                        (did, _search_text(content)),
+                    )
+            self.conn.execute(
+                "INSERT OR REPLACE INTO view_head (view, built_from_head) VALUES ('fts', ?)",
+                (digest,),
+            )
             self.conn.commit()
         except Exception:
             self.conn.rollback()
             raise
         return {"tx_seq": tx_seq, "tx_digest": digest, "datom_ids": ids}
+
+    def view_digest(self):
+        """Stable digest of the derived FTS view's logical content."""
+        h = hashlib.sha256()
+        for did, text in self.conn.execute(
+            "SELECT datom_id, text FROM fts_doc ORDER BY datom_id"
+        ):
+            h.update(f"{did}\t{text}\n".encode("utf-8"))
+        return "sha256:" + h.hexdigest()
+
+    def rebuild_views(self):
+        """Drop nothing, rebuild every derived view from the log alone."""
+        self.conn.executescript(_VIEW_SCHEMA)
+        self.conn.execute("DELETE FROM fts_doc")
+        rows = self.conn.execute(
+            "SELECT id, content FROM datom WHERE op='assert' ORDER BY id"
+        ).fetchall()
+        for did, content_text in rows:
+            self.conn.execute(
+                "INSERT INTO fts_doc (datom_id, text) VALUES (?,?)",
+                (did, _search_text(json.loads(content_text))),
+            )
+        self.conn.execute(
+            "INSERT OR REPLACE INTO view_head (view, built_from_head) VALUES ('fts', ?)",
+            (self.head(),),
+        )
+        self.conn.commit()
 
     def verify_chain(self):
         """Return the first bad tx_seq, or None when the chain verifies."""
