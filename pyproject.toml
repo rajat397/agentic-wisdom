@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wisdom"
+version = "0.1.0"
+description = "agentic-wisdom R0 reference slice: authority plane for agent beliefs"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+wisdom = "wisdom.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["wisdom*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -9,22 +9,13 @@ Protocol design (intent-driven-build Phase 1-4). No code exists.
 
 ## Current task
 
-Protocol spec v0.1 iterated through adversarial fix rounds and landed at
-2,469 lines / 83 conformance tests (from 2,186 / 76):
-- Round 1 review (docs/12): PARTIAL, 0 P0, 4 P1, 17 P2, 9 P3 - all fixed.
-- Round 2 focused verification: residual findings fixed.
-- The two import-trust questions were decided under the user's delegation
-  framework (root cause, end-user usefulness, real-world usability,
-  long-term correctness): D11 (owner-only import, erasure stays a data
-  right) and D12 (imported datoms capped at `assistant` until an owner
-  endorsement datom) in [06-decisions.md](06-decisions.md).
-- Landscape researched (docs/10), gap map done (docs/11).
+R0 reference slice **started** (2026-12-23). Plan: [13-R0-slice-plan.md](13-R0-slice-plan.md).
+Code in `wisdom/` (Python, stdlib, SQLite+FTS5), TDD one failing test at a time:
+- `wisdom/canonical.py` - 2 tests green (key sort, NFC). Next: number forms,
+  datom id vector, then the tx log.
 
-Verification status: rounds 1-2 were independently adversarial-reviewed; the
-final D11/D12 edit was parent-verified (grep of every changed rule and test),
-not yet re-reviewed by a third pass - available on request.
-
-Next: build the R0 reference slice on opencode and dogfood one week.
+Spec v0.1 is at 2,469 lines / 83 conformance tests after adversarial rounds.
+Import trust decided as D11/D12 in [06-decisions.md](06-decisions.md).
 
 Ambition is now a constraint (D8): the artifact is protocol + reference
 implementation + eval standard, not a private utility.
