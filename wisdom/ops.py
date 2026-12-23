@@ -5,7 +5,17 @@ import json
 
 from .canonical import canonical_bytes
 from .channel import trust_for_channel
-from .errors import INVALID_REQUEST, TRUST_ESCALATION, WisdomError
+from .errors import (
+    BUDGET_TOO_SMALL,
+    INVALID_REQUEST,
+    NEEDS_CORROBORATION,
+    OWNER_REQUIRED,
+    PROMOTION_DENIED,
+    TARGET_NOT_FOUND,
+    TRUST_ESCALATION,
+    UNAUTHORIZED,
+    WisdomError,
+)
 from .paging import (
     QUOTE_PREFIX,
     authority_for,
@@ -165,4 +175,194 @@ def recall(log, req, now=None):
                    "dropped_items": dropped, "deduped_items": deduped},
         "items": items,
         "cursor": None,
+    }
+
+
+def _load_datoms(log, target_ids):
+    loaded = []
+    for tid in target_ids:
+        row = log.conn.execute(
+            "SELECT content, trust, provenance FROM datom WHERE id = ?", (tid,)
+        ).fetchone()
+        if row is None:
+            raise WisdomError(TARGET_NOT_FOUND, tid)
+        loaded.append((tid, json.loads(row[0]), row[1], json.loads(row[2])))
+    return loaded
+
+
+def _corroborated(log, target_id, content, provenance):
+    """An independent datom asserts the same (e, a, v) from another source."""
+    for did, ctext, trust, ptext in log.conn.execute(
+        "SELECT id, content, trust, provenance FROM datom WHERE e = ? AND a = ?",
+        (content["e"], content["a"]),
+    ):
+        if did == target_id or trust not in ("system", "user"):
+            continue
+        other = json.loads(ctext)
+        if other.get("v") != content.get("v"):
+            continue
+        prov = json.loads(ptext)
+        if (prov.get("source_ref") != provenance.get("source_ref")
+                or prov.get("harness_id") != provenance.get("harness_id")):
+            return True
+    return False
+
+
+def commit(log, req, now=None):
+    """Authority act: promote observations up the wisdom ladder."""
+    _validate_envelope(req)
+    if req.get("action") != "promote":
+        raise WisdomError(INVALID_REQUEST, "only action=promote is in the R0 slice")
+    rung = req.get("target_rung")
+    if rung not in ("belief", "wisdom"):
+        raise WisdomError(INVALID_REQUEST, "target_rung must be belief or wisdom")
+    targets = req.get("targets") or []
+    if not targets:
+        raise WisdomError(INVALID_REQUEST, "targets is empty")
+    # The promoter's channel is the authority being exercised. Absent a
+    # declared channel, assume the weakest instruction-bearing class.
+    channel = req.get("channel", "assistant_output")
+    promoter_trust = trust_for_channel(channel)
+
+    datoms = []
+    for tid, content, trust, provenance in _load_datoms(log, targets):
+        if trust == "untrusted":
+            raise WisdomError(PROMOTION_DENIED, "untrusted content is data forever")
+        if trust == "assistant" and not _corroborated(log, tid, content, provenance):
+            raise WisdomError(NEEDS_CORROBORATION, "independent confirmation required")
+        if rung == "wisdom" and not req.get("owner"):
+            raise WisdomError(OWNER_REQUIRED, "wisdom entries need a named owner")
+        datoms.append({
+            "e": content["e"],
+            "a": "wisdom.rung",
+            "v": rung,
+            "valid_from": None,
+            "valid_to": None,
+            "op": "assert",
+            "trust": promoter_trust,
+            "provenance": {
+                "channel": channel,
+                "harness_id": req["harness"]["id"],
+                "session_id": req["session_id"],
+                "actor": req.get("actor", "agent:unknown"),
+                "source_ref": f"commit:{tid}",
+            },
+        })
+    result = log.append(
+        op="commit",
+        writer_session_id=req["session_id"],
+        datoms=datoms,
+        now=now,
+        idempotency_key=req["idempotency_key"],
+    )
+    return {
+        "status": "ok",
+        "idempotency_key": req["idempotency_key"],
+        "tx_seq": result["tx_seq"],
+        "log_head": log.head(),
+        "committed": [{"datom_id": t, "rung": rung} for t in targets],
+        "denied": [],
+    }
+
+
+def _render(value):
+    if value is None:
+        return ""
+    return value if isinstance(value, str) else canonical_bytes(value).decode("utf-8")
+
+
+def handoff(log, req, now=None):
+    """Build the six-field artifact that survives a context boundary."""
+    from .paging import estimate_tokens
+
+    _validate_envelope(req)
+    max_tokens = int((req.get("budget") or {}).get("max_tokens", 1500))
+    fields = {
+        "task": {"text": _render(req.get("task")), "authority": "rely"},
+        "state": {"text": _render(req.get("state")), "authority": "caution"},
+        "decisions": {"text": _render(req.get("decisions")), "authority": "rely"},
+        "evidence": {"text": _render(req.get("evidence")), "authority": "caution"},
+        "next_move": {"text": _render(req.get("next_move")), "authority": "rely"},
+        "open_questions": {"text": _render(req.get("open_questions")), "authority": "caution"},
+    }
+    brief = canonical_bytes({k: v["text"] for k, v in fields.items()}).decode("utf-8")
+    used = estimate_tokens(brief) + 64  # envelope estimate
+    if used > max_tokens:
+        raise WisdomError(
+            BUDGET_TOO_SMALL, f"handoff needs ~{used} tokens, budget is {max_tokens}"
+        )
+    blob = hashlib.sha256(brief.encode("utf-8")).hexdigest()
+    blob_dir = log.project_dir / ".wisdom" / "blobs" / "sha256"
+    blob_dir.mkdir(parents=True, exist_ok=True)
+    blob_path = blob_dir / blob
+    if not blob_path.exists():
+        blob_path.write_text(brief, encoding="utf-8")
+    return {
+        "handoff_id": f"handoff:{blob[:16]}",
+        "artifact_ref": f"blob:sha256:{blob}",
+        "brief": brief,
+        "fields": fields,
+        "budget": {"unit": "approx:chars/4", "max": max_tokens, "used": used},
+        "log_head": log.head(),
+    }
+
+
+def forget(log, req, now=None):
+    """Erasure act: expire or redact selected datoms, auditably and idempotently."""
+    _validate_envelope(req)
+    mode = req.get("mode")
+    if mode not in ("expire", "redact"):
+        raise WisdomError(INVALID_REQUEST, "mode must be expire or redact in the R0 slice")
+    targets = (req.get("selectors") or {}).get("datom_ids") or []
+    if not targets:
+        raise WisdomError(INVALID_REQUEST, "selectors.datom_ids is required in the R0 slice")
+    auth = req.get("authorization") or {}
+    if auth.get("role") not in ("owner", "user"):
+        raise WisdomError(UNAUTHORIZED, "erasure needs an owner or user principal")
+    channel = req.get("channel", "user_message")
+
+    existing = {}
+    for tid in targets:
+        row = log.conn.execute(
+            "SELECT id FROM datom WHERE op='redact' AND json_extract(v_json,'$.original_id') = ?",
+            (tid,),
+        ).fetchone()
+        if row:
+            existing[tid] = row[0]
+    todo = [tid for tid in targets if tid not in existing]
+    if not todo:
+        return {"status": "ok", "redaction_ids": sorted(existing.values()),
+                "affected_datoms": 0, "noop": True, "log_head": log.head()}
+
+    datoms = []
+    for tid, content, _, _ in _load_datoms(log, todo):
+        datoms.append({
+            "e": content["e"],
+            "a": content["a"],
+            "v": {"redacted": True, "original_id": tid},
+            "valid_from": now,
+            "valid_to": None,
+            "op": "redact",
+            "trust": trust_for_channel(channel),
+            "provenance": {
+                "channel": channel,
+                "harness_id": req["harness"]["id"],
+                "session_id": req["session_id"],
+                "actor": req.get("actor", "agent:unknown"),
+                "source_ref": f"redact:{tid}",
+            },
+        })
+    result = log.append(
+        op="forget",
+        writer_session_id=req["session_id"],
+        datoms=datoms,
+        now=now,
+        idempotency_key=req["idempotency_key"],
+    )
+    return {
+        "status": "ok",
+        "tx_seq": result["tx_seq"],
+        "redaction_ids": sorted(result["datom_ids"]),
+        "affected_datoms": len(todo),
+        "log_head": log.head(),
     }

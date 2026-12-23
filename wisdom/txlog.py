@@ -209,6 +209,12 @@ class TxLog:
                         "INSERT INTO fts_doc (datom_id, text) VALUES (?,?)",
                         (did, _search_text(content)),
                     )
+                elif d["op"] == "redact":
+                    target = (d.get("v") or {}).get("original_id")
+                    if target:
+                        # Erasure purges the derived view in the same tx; the
+                        # tombstone keeps the log verifiable.
+                        self.conn.execute("DELETE FROM fts_doc WHERE datom_id = ?", (target,))
             self.conn.execute(
                 "INSERT OR REPLACE INTO view_head (view, built_from_head) VALUES ('fts', ?)",
                 (digest,),

@@ -6,7 +6,7 @@ import os
 import sys
 
 from .errors import INVALID_REQUEST, TRUST_ESCALATION, WisdomError
-from .ops import checkpoint, recall
+from .ops import checkpoint, commit, forget, handoff, recall
 from .txlog import TxLog
 
 _EXIT_CODES = {
@@ -22,7 +22,7 @@ def _parser():
     sub = parser.add_subparsers(dest="command", required=True)
     init = sub.add_parser("init", help="create the project log")
     init.add_argument("--project", required=True)
-    for name in ("checkpoint", "recall"):
+    for name in ("checkpoint", "recall", "commit", "handoff", "forget"):
         op = sub.add_parser(name)
         op.add_argument("--project", required=True)
         op.add_argument("--session")
@@ -73,7 +73,9 @@ def main(argv=None):
             )})
             return 0
         request = _request(args)
-        result = checkpoint(log, request) if args.command == "checkpoint" else recall(log, request)
+        dispatch = {"checkpoint": checkpoint, "recall": recall, "commit": commit,
+                    "handoff": handoff, "forget": forget}
+        result = dispatch[args.command](log, request)
         _out(result)
         return 0
     except WisdomError as err:
