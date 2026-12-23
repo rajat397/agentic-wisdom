@@ -27,7 +27,7 @@ def _seed(log, texts, channel="user_message", session="session:test", source_ref
         )
 
 
-def _recall(log, text, max_tokens=2000, max_items=50):
+def _recall(log, text, max_tokens=2000, max_items=50, cursor=None):
     return recall(
         log,
         {
@@ -39,6 +39,7 @@ def _recall(log, text, max_tokens=2000, max_items=50):
             "query": {"text": text},
             "tier": "on_demand",
             "budget": {"max_tokens": max_tokens, "max_items": max_items},
+            **({"cursor": cursor} if cursor else {}),
         },
         now=NOW,
     )
@@ -153,3 +154,28 @@ def test_as_of_tx_sees_retracted_item(project):
         "as_of": {"tx_seq": 1},
     }, now=NOW)
     assert [i["text"] for i in past_page["items"]] == ["memory of the old port"]
+
+
+def test_cursor_resume(project):
+    log = TxLog.open(project)
+    _seed(log, [f"memory item {i}" for i in range(5)])
+    page1 = _recall(log, "memory", max_items=2)
+    assert len(page1["items"]) == 2 and page1["cursor"]
+    page2 = _recall(log, "memory", max_items=2, cursor=page1["cursor"])
+    assert len(page2["items"]) == 2
+    assert {i["text"] for i in page1["items"]}.isdisjoint({i["text"] for i in page2["items"]})
+    page3 = _recall(log, "memory", max_items=2, cursor=page2["cursor"])
+    assert len(page3["items"]) == 1 and page3["cursor"] is None
+
+
+def test_cursor_tampered(project):
+    import pytest as _pytest
+
+    from wisdom.errors import WisdomError
+    log = TxLog.open(project)
+    _seed(log, [f"memory item {i}" for i in range(5)])
+    page1 = _recall(log, "memory", max_items=2)
+    bad = page1["cursor"][:-1] + ("0" if page1["cursor"][-1] != "0" else "1")
+    with _pytest.raises(WisdomError) as err:
+        _recall(log, "memory", cursor=bad)
+    assert err.value.code == "WISDOM_E_CURSOR"

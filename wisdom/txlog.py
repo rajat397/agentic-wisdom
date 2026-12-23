@@ -19,6 +19,10 @@ TX_DOMAIN = b"wisdom-tx-v1\n"
 GENESIS = "GENESIS"
 
 _SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS tx (
     tx_seq            INTEGER PRIMARY KEY,
     tx_time           TEXT NOT NULL,
@@ -143,6 +147,13 @@ class TxLog:
         log.db_path.parent.mkdir(parents=True, exist_ok=True)
         log.conn.executescript(_SCHEMA)
         log.conn.executescript(_VIEW_SCHEMA)
+        if not log.conn.execute("SELECT 1 FROM meta WHERE key='cursor_secret'").fetchone():
+            import secrets as _secrets
+
+            log.conn.execute(
+                "INSERT INTO meta (key, value) VALUES ('cursor_secret', ?)",
+                (_secrets.token_hex(32),),
+            )
         if not log.conn.execute("SELECT 1 FROM view_head WHERE view='fts'").fetchone():
             log.rebuild_views()
         log.conn.commit()

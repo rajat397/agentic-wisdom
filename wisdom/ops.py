@@ -7,6 +7,7 @@ from .canonical import canonical_bytes
 from .channel import trust_for_channel
 from .errors import (
     BUDGET_TOO_SMALL,
+    CURSOR,
     INVALID_REQUEST,
     NEEDS_CORROBORATION,
     OWNER_REQUIRED,
@@ -21,6 +22,8 @@ from .paging import (
     RUNG_ORDER,
     authority_for,
     freshness_of,
+    decode_cursor,
+    encode_cursor,
     fts_query,
     word_tokens,
     item_tokens,
@@ -105,6 +108,15 @@ def recall(log, req, now=None):
     max_tokens = int(budget.get("max_tokens", 2000))
     max_items = int(budget.get("max_items", 50))
     now = now or utc_now()
+    secret = log.conn.execute(
+        "SELECT value FROM meta WHERE key='cursor_secret'"
+    ).fetchone()[0]
+    offset = 0
+    if req.get("cursor"):
+        payload = decode_cursor(secret, req["cursor"])
+        if payload.get("q") != text:
+            raise WisdomError(CURSOR, "cursor belongs to a different query")
+        offset = int(payload.get("o", 0))
 
     as_of_seq = (req.get("as_of") or {}).get("tx_seq")
     # The projection is a pure function of the log prefix [1..s]: retracts and
@@ -178,17 +190,18 @@ def recall(log, req, now=None):
                     "other_datom_ids": [i for i in ids if i != c["did"]],
                 }
 
-    # Pass 2: tier rules, then the token budget.
-    items = []
-    used = dropped = 0
+    # Pass 2: tier rules, cursor window, then the token budget.
+    deliverable = []
     for c in candidates:
         rung = rungs.get(c["content"]["e"], "observation")
         if tier == "always" and not (rung == "wisdom" and c["trust"] in ("system", "user")):
-            dropped += 1
             continue
         if tier == "background" and rung not in ("belief", "wisdom"):
-            dropped += 1
             continue
+        deliverable.append((c, rung))
+    items = []
+    used = dropped = 0
+    for c, rung in deliverable[offset:]:
         tokens = item_tokens(c["delivered"])
         if used + tokens > max_tokens or len(items) >= max_items:
             dropped += 1
@@ -222,6 +235,11 @@ def recall(log, req, now=None):
             "rank_reasons": ["bm25"],
             "text": c["delivered"],
         })
+    next_offset = offset + len(items)
+    cursor_out = (
+        encode_cursor(secret, {"q": text, "o": next_offset})
+        if next_offset < len(deliverable) else None
+    )
 
     log.conn.commit()
     index_head = log.conn.execute(
@@ -245,7 +263,7 @@ def recall(log, req, now=None):
         "budget": {"unit": "approx:chars/4", "max": max_tokens, "used": used,
                    "dropped_items": dropped, "deduped_items": deduped},
         "items": items,
-        "cursor": None,
+        "cursor": cursor_out,
     }
 
 

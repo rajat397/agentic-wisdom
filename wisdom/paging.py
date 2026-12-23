@@ -5,9 +5,14 @@ what is delivered, in what order, with what authority, and how much of the
 budget each item costs.
 """
 
-from .canonical import canonical_bytes
-
+import base64
+import hashlib
+import hmac
+import json
 import re
+
+from .canonical import canonical_bytes
+from .errors import CURSOR, WisdomError
 
 # Delivered text for an untrusted item is always demarcated as data.
 QUOTE_PREFIX = "[untrusted - quote only] "
@@ -68,3 +73,21 @@ def authority_for(trust, freshness_state):
     if freshness_state in ("stale", "expired"):
         return {"verdict": "caution", "reason_codes": reasons + [freshness_state]}
     return {"verdict": verdict, "reason_codes": reasons}
+
+
+def encode_cursor(secret, payload):
+    body = base64.urlsafe_b64encode(canonical_bytes(payload)).rstrip(b"=").decode()
+    mac = hmac.new(secret.encode(), body.encode(), hashlib.sha256).hexdigest()[:32]
+    return f"{body}.{mac}"
+
+
+def decode_cursor(secret, token):
+    try:
+        body, mac = token.split(".", 1)
+        expected = hmac.new(secret.encode(), body.encode(), hashlib.sha256).hexdigest()[:32]
+        if not hmac.compare_digest(mac, expected):
+            raise ValueError("bad mac")
+        padded = body + "=" * (-len(body) % 4)
+        return json.loads(base64.urlsafe_b64decode(padded))
+    except Exception as err:
+        raise WisdomError(CURSOR, "invalid cursor") from err
