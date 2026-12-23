@@ -33,6 +33,7 @@ Wisdom is whatever survives those boundaries with authority.
 | [docs/14-distribution-and-adoption.md](docs/14-distribution-and-adoption.md) | Market truth, three ranked wedges, channels, 90-day sequence, immediate vs compounding value |
 | [docs/15-agentic-world-thesis.md](docs/15-agentic-world-thesis.md) | The first-principles vision: the laws of the agentic trajectory, three stages of memory, the authority plane and what winning changes |
 | [docs/16-trajectory-evidence.md](docs/16-trajectory-evidence.md) | 2026 evidence for or against each thesis claim, graded, with the revisions it forced |
+| [docs/17-funding-and-bets.md](docs/17-funding-and-bets.md) | Funding, revenue, valuations and where the capital actually is - and the vision it implies |
 | [docs/PROGRAM-STATE.md](docs/PROGRAM-STATE.md) | Durable session checkpoint: current phase, next move, resume pointers |
 | [docs/reference/kodand-agent-feedback.md](docs/reference/kodand-agent-feedback.md) | The original agent-feedback design note (source spec, copied from kodand) |
 
