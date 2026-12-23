@@ -19,10 +19,12 @@ Code in `wisdom/` (Python, stdlib, SQLite+FTS5), TDD one failing test at a time:
 - `wisdom/cli.py` + `__main__.py` - JSON stdin/stdout contract, exit codes 0/2/3; `init`, `checkpoint`, `recall`, `ingest` (3 tests).
 - `wisdom/ingest.py` - read-only opencode transcript ingester, idempotent per session (1 test).
 - `tests/test_properties.py` - hypothesis property guards (canonical fixed point, key-order invariance, datom id ignores log coordinates).
-- **33 tests green.** `wisdom` installed (`pip --user -e`), opencode plugin installed at `~/.config/opencode/plugins/wisdom-opencode.ts` (auto-loaded, no config edit), adapter documented in `adapters/opencode/`.
+- **35 tests green.** `wisdom` installed (`pip --user -e`), opencode plugin installed at `~/.config/opencode/plugins/wisdom-opencode.ts` (auto-loaded, no config edit), adapter documented in `adapters/opencode/`.
 - **Live dogfood running**: the adapter primed a 4-item brief in a real session and checkpoints task state. First dogfood bug found and fixed TDD: raw prompt text is FTS5 syntax (commas, parentheses) and crashed every recall; `fts_query()` now tokenizes and quotes.
 
-**Next:** tier/rung filtering in recall (always = wisdom only), conflict detection, the wisdom-bench measurement runner over the dogfood logs, then the one-week gate.
+**Done since:** tier/rung filtering, conflict detection, delivery audit, `wisdom measure` (log stats, trust/channel mix, rungs, tokens by tier).
+
+**Next:** `as_of_tx` bitemporal projection, cursor paging, durable idempotency receipts, then the one-week dogfood gate.
 
 **Dogfood target - needs correction:** `/home/rajat/development` has **0** opencode sessions. Real sessions: `/home/rajat/Documents/Default Project` 1051, `/home/rajat` 393, `/home/rajat/agentic-memory-workspace` 53. A first real-trace ingest (36 sessions / 80 parts, read-only) into `/tmp/opencode/wisdom-traces` worked and recall returns real transcript text.
 

@@ -83,6 +83,15 @@ END;
 CREATE TRIGGER IF NOT EXISTS fts_doc_ad AFTER DELETE ON fts_doc BEGIN
     INSERT INTO fts(fts, rowid, text) VALUES ('delete', OLD.rowid, OLD.text);
 END;
+CREATE TABLE IF NOT EXISTS delivery_audit (
+    id         INTEGER PRIMARY KEY,
+    datom_id   TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    tier       TEXT NOT NULL,
+    tokens     INTEGER NOT NULL,
+    tx_head    TEXT NOT NULL,
+    delivered_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS view_head (
     view            TEXT PRIMARY KEY,
     built_from_head TEXT NOT NULL

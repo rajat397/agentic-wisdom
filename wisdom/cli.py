@@ -27,6 +27,9 @@ def _parser():
         op.add_argument("--project", required=True)
         op.add_argument("--session")
         op.add_argument("--json", action="store_true")
+    me = sub.add_parser("measure", help="aggregate dogfood evidence from the log")
+    me.add_argument("--project", required=True)
+    me.add_argument("--since", default=None)
     ing = sub.add_parser("ingest", help="read a harness transcript into the log")
     ing.add_argument("--project", required=True)
     ing.add_argument("--db", default="~/.local/share/opencode/opencode.db")
@@ -62,6 +65,11 @@ def main(argv=None):
             _out({"status": "ok", "project": str(args.project)})
             return 0
         log = TxLog.open(args.project)
+        if args.command == "measure":
+            from .measure import measure as measure_fn
+
+            _out({"status": "ok", **measure_fn(log, since=args.since)})
+            return 0
         if args.command == "ingest":
             from .ingest import ingest
 

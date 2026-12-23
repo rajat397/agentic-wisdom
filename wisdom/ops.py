@@ -183,6 +183,11 @@ def recall(log, req, now=None):
         authority = ({"verdict": "deny", "reason_codes": ["conflicted"]}
                      if conflict["conflicted"]
                      else authority_for(c["trust"], fresh["state"]))
+        log.conn.execute(
+            "INSERT INTO delivery_audit (datom_id, session_id, tier, tokens, tx_head,"
+            " delivered_at) VALUES (?,?,?,?,?,?)",
+            (c["did"], req["session_id"], tier, tokens, log.head(), now),
+        )
         items.append({
             "datom_ids": [c["did"]],
             "rung": rung,
@@ -200,6 +205,7 @@ def recall(log, req, now=None):
             "text": c["delivered"],
         })
 
+    log.conn.commit()
     index_head = log.conn.execute(
         "SELECT built_from_head FROM view_head WHERE view='fts'"
     ).fetchone()
