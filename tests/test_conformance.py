@@ -23,7 +23,12 @@ SHIPPED = {
     "C-201": "test_untrusted_never_promoted",
     "C-202": "test_assistant_needs_corroboration",
     "C-205": "test_unknown_channel_fails_closed",
+    "C-202b": "test_independence_same_source_ref_not_corroboration",
+    "C-203": "test_correct_retracts_old_and_asserts_new",
     "C-206": "test_conflict_surfaced",
+    "C-207": "test_additive_merge_unions_without_conflict",
+    "C-207b": "test_additive_merge_refused_for_scalars",
+    "C-212": "test_contradiction_demotes_belief",
     "C-209": "test_secret_screening",
     "C-302": "test_idempotent_replay",
     "C-302b": "test_receipt_survives_restart",
@@ -59,9 +64,7 @@ PARTIAL = {
 
 # Deferred to owning work packages (docs/24).
 DEFERRED = {
-    "C-101": "WP1", "C-203": "WP2", "C-204": "WP10", "C-207": "WP2",
-    "C-207b": "WP2", "C-208": "WP4", "C-211": "WP4", "C-212": "WP2",
-    "C-202b": "WP2", "C-305": "WP3", "C-309b": "WP2", "C-310": "WP5",
+    "C-101": "WP1", "C-204": "WP10", "C-208": "WP4", "C-211": "WP4", "C-305": "WP3", "C-309b": "WP2", "C-310": "WP5",
     "C-312": "WP7", "C-313": "WP3", "C-314": "WP5", "C-315": "WP3",
     "C-404": "WP4", "C-405": "WP4", "C-406": "WP4", "C-408": "WP4",
     "C-409": "WP4", "C-410": "WP4",

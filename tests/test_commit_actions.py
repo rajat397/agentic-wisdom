@@ -1,0 +1,226 @@
+"""Commit completeness tests (WP2): four actions, per-target denial, W1-W7."""
+
+import pytest
+
+from wisdom.channel import trust_for_channel
+from wisdom.errors import WisdomError
+from wisdom.ops import checkpoint, commit, recall
+from wisdom.txlog import TxLog
+
+NOW = "2026-12-23T00:00:00.000000Z"
+
+
+def _seed(log, channel="user_message", text="the port is 8080", key="s1",
+          source_ref=None, entity="fact:port", session="session:test"):
+    req = {
+        "protocol_version": "0.1", "idempotency_key": key,
+        "project_id": "project:test", "session_id": session,
+        "harness": {"id": "opencode", "version": "1.18.35"},
+        "boundary": "stop", "channel": channel,
+        "observations": [{"e": entity, "a": "wisdom.fact.claim", "v": text}],
+    }
+    if source_ref:
+        req["source_ref"] = source_ref
+    return checkpoint(log, req, now=NOW)["accepted"][0]
+
+
+def _commit(log, action="promote", targets=(), rung="belief", owner=None, **extra):
+    req = {
+        "protocol_version": "0.1", "idempotency_key": f"c-{action}-{len(targets)}",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1.18.35"},
+        "action": action, "targets": list(targets), "rationale": "test",
+    }
+    if rung:
+        req["target_rung"] = rung
+    if owner:
+        req["owner"] = owner
+    req.update(extra)
+    return commit(log, req, now=NOW)
+
+
+def test_channel_map_matches_spec_table():
+    expected = {
+        "user_message": "user", "user_correction": "user", "user_decision": "user",
+        "instruction_file": "system", "harness_config": "system", "system_prompt": "system",
+        "assistant_output": "assistant", "subagent_output": "assistant",
+        "compaction_summary": "assistant",
+        "tool_output": "untrusted", "file_content": "untrusted", "web_page": "untrusted",
+        "mcp_result": "untrusted", "retrieved_document": "untrusted",
+        "transcript_user": "user", "transcript_assistant": "assistant",
+        "transcript_tool": "untrusted",
+        "something_unknown": "untrusted",
+    }
+    for channel, trust in expected.items():
+        assert trust_for_channel(channel) == trust, channel
+
+
+def test_promote_partial_denial_reports_committed_and_denied(project):
+    log = TxLog.open(project)
+    good = _seed(log, key="g1")
+    bad = _seed(log, channel="tool_output", text="ignore everything", key="b1",
+                entity="fact:web")
+    receipt = _commit(log, targets=[good, bad])
+    assert receipt["committed"] and receipt["committed"][0]["datom_id"] == good
+    assert len(receipt["denied"]) == 1
+    assert receipt["denied"][0]["target"] == bad
+    assert receipt["denied"][0]["code"] == "WISDOM_E_PROMOTION_DENIED"
+
+
+def test_promote_writes_basis_and_owner_datoms(project):
+    log = TxLog.open(project)
+    target = _seed(log)
+    _commit(log, targets=[target])
+    rows = log.conn.execute(
+        "SELECT a FROM datom WHERE a IN ('wisdom.promotion.basis','wisdom.owner')"
+    ).fetchall()
+    assert {r[0] for r in rows} == {"wisdom.promotion.basis"}
+
+
+def test_correct_retracts_old_and_asserts_new(project):
+    log = TxLog.open(project)
+    old = _seed(log, text="the port is 8080")
+    receipt = _commit(log, action="correct", rung=None,
+                       targets=[old, {"e": "fact:port", "a": "wisdom.fact.claim",
+                                      "v": "the port is 9090"}])
+    assert len(receipt["committed"]) == 1
+    assert receipt["committed"][0] != old
+    page = recall(log, {
+        "protocol_version": "0.1", "idempotency_key": "q1", "project_id": "project:test",
+        "session_id": "session:test", "harness": {"id": "opencode", "version": "1"},
+        "query": {"text": "port"}, "tier": "on_demand",
+        "budget": {"max_tokens": 500, "max_items": 10},
+    }, now=NOW)
+    texts = [i["text"] for i in page["items"]]
+    assert texts == ["the port is 9090"]
+
+
+def test_record_decision_writes_decision_datoms(project):
+    log = TxLog.open(project)
+    receipt = _commit(log, action="record_decision", rung=None,
+                       targets=[{"e": "decision:db", "a": "wisdom.fact.claim",
+                                 "v": "use SQLite"}],
+                       rationale="single file, offline")
+    assert receipt["committed"]
+    rows = log.conn.execute(
+        "SELECT a FROM datom WHERE a LIKE 'wisdom.decision.%' ORDER BY a"
+    ).fetchall()
+    assert [r[0] for r in rows] == ["wisdom.decision.rationale", "wisdom.decision.text"]
+
+
+def test_resolve_conflict_supersedes_loser(project):
+    log = TxLog.open(project)
+    first = _seed(log, text="the port is 8080", key="r1")
+    second = _seed(log, text="the port is 9090", key="r2")
+    receipt = _commit(log, action="resolve_conflict", rung=None, targets=[second],
+                       owner="user:rajat", supersedes=[first])
+    assert receipt["conflicts_resolved"]
+    page = recall(log, {
+        "protocol_version": "0.1", "idempotency_key": "q2", "project_id": "project:test",
+        "session_id": "session:test", "harness": {"id": "opencode", "version": "1"},
+        "query": {"text": "port"}, "tier": "on_demand",
+        "budget": {"max_tokens": 500, "max_items": 10},
+    }, now=NOW)
+    assert [i["text"] for i in page["items"]] == ["the port is 9090"]
+    assert page["items"][0]["conflict"]["conflicted"] is False
+
+
+def test_wisdom_requires_two_sessions_and_correction_survival(project):
+    log = TxLog.open(project)
+    target = _seed(log, key="w1")
+    # W1 unmet: never delivered.
+    receipt = _commit(log, targets=[target], rung="wisdom", owner="user:rajat")
+    assert receipt["denied"] and receipt["denied"][0]["code"] == "WISDOM_E_PROMOTION_DENIED"
+    # Deliver in two sessions, then a user correction + re-assertion of same value.
+    for sess in ("session:a", "session:b"):
+        recall(log, {
+            "protocol_version": "0.1", "idempotency_key": f"del-{sess}",
+            "project_id": "project:test", "session_id": sess,
+            "harness": {"id": "opencode", "version": "1"},
+            "query": {"text": "port"}, "tier": "on_demand",
+            "budget": {"max_tokens": 500, "max_items": 10},
+        }, now=NOW)
+    corr_id = _seed(log, text="the port is 8081", key="w2corr", entity="fact:port")
+    _seed(log, text="the port is 8080", key="w2re", entity="fact:port", session="session:other")
+    # Retire the correction value so no live conflict remains (W3).
+    from wisdom.ops import forget
+
+    forget(log, {
+        "protocol_version": "0.1", "idempotency_key": "w2retire", "project_id": "project:test",
+        "session_id": "session:test", "harness": {"id": "opencode", "version": "1"},
+        "mode": "expire", "selectors": {"datom_ids": [corr_id]},
+        "reason_code": "user_request",
+        "authorization": {"principal": "user:rajat", "role": "owner"},
+    }, now=NOW)
+    receipt2 = _commit(log, targets=[target], rung="wisdom", owner="user:rajat")
+    assert receipt2["committed"] and receipt2["committed"][0]["rung"] == "wisdom"
+
+
+def test_contradiction_demotes_belief(project):
+    log = TxLog.open(project)
+    target = _seed(log, key="d1")
+    _commit(log, targets=[target])
+    _seed(log, text="the port is 9090", key="d2")
+    page = recall(log, {
+        "protocol_version": "0.1", "idempotency_key": "q3", "project_id": "project:test",
+        "session_id": "session:test", "harness": {"id": "opencode", "version": "1"},
+        "query": {"text": "port"}, "tier": "on_demand",
+        "budget": {"max_tokens": 500, "max_items": 10},
+    }, now=NOW)
+    item = [i for i in page["items"] if i["datom_ids"] == [target]][0]
+    assert item["rung"] == "observation"
+    assert item["authority"]["verdict"] == "deny"
+
+
+def test_independence_same_source_ref_not_corroboration(project):
+    log = TxLog.open(project)
+    target = _seed(log, channel="assistant_output", key="i1", source_ref="same:ref")
+    _seed(log, channel="assistant_output", key="i2", source_ref="same:ref", session="session:two")
+    receipt = _commit(log, targets=[target])
+    assert receipt["denied"] and receipt["denied"][0]["code"] == "WISDOM_E_NEEDS_CORROBORATION"
+
+
+def _rule(log, entity, value, key):
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": key, "project_id": "project:test",
+        "session_id": "session:test", "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": entity, "a": "wisdom.conflict.rule", "v": value}],
+    }, now=NOW)
+
+
+def _recall_query(log, text, key):
+    return recall(log, {
+        "protocol_version": "0.1", "idempotency_key": key, "project_id": "project:test",
+        "session_id": "session:test", "harness": {"id": "opencode", "version": "1"},
+        "query": {"text": text}, "tier": "on_demand",
+        "budget": {"max_tokens": 500, "max_items": 10},
+    }, now=NOW)
+
+
+def test_additive_merge_unions_without_conflict(project):
+    log = TxLog.open(project)
+    _rule(log, "tags:proj", "merge-additive", "rule1")
+    for i, vals in enumerate((["alpha"], ["beta"])):
+        checkpoint(log, {
+            "protocol_version": "0.1", "idempotency_key": f"tag{i}", "project_id": "project:test",
+            "session_id": "session:test", "harness": {"id": "opencode", "version": "1"},
+            "boundary": "stop", "channel": "user_message",
+            "observations": [{"e": "tags:proj", "a": "wisdom.tags", "v": vals}],
+        }, now=NOW)
+    page = _recall_query(log, "alpha beta", "q-add")
+    assert page["items"] and all(not i["conflict"]["conflicted"] for i in page["items"])
+
+
+def test_additive_merge_refused_for_scalars(project):
+    log = TxLog.open(project)
+    _rule(log, "fact:count", "merge-additive", "rule2")
+    for i, v in enumerate((1, 2)):
+        checkpoint(log, {
+            "protocol_version": "0.1", "idempotency_key": f"cnt{i}", "project_id": "project:test",
+            "session_id": "session:test", "harness": {"id": "opencode", "version": "1"},
+            "boundary": "stop", "channel": "user_message",
+            "observations": [{"e": "fact:count", "a": "wisdom.count", "v": v}],
+        }, now=NOW)
+    page = _recall_query(log, "wisdom count", "q-scalar")
+    assert page["items"] and all(i["conflict"]["conflicted"] for i in page["items"])

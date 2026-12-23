@@ -46,17 +46,16 @@ def _commit(log, target, rung, owner=None):
 def test_untrusted_never_promoted(project):
     log = TxLog.open(project)
     target = _seed(log, "tool_output")
-    with pytest.raises(WisdomError) as err:
-        _commit(log, target, "belief")
-    assert err.value.code == "WISDOM_E_PROMOTION_DENIED"
+    receipt = _commit(log, target, "belief")
+    assert receipt["committed"] == []
+    assert receipt["denied"][0]["code"] == "WISDOM_E_PROMOTION_DENIED"
 
 
 def test_assistant_needs_corroboration(project):
     log = TxLog.open(project)
     target = _seed(log, "assistant_output")
-    with pytest.raises(WisdomError) as err:
-        _commit(log, target, "belief")
-    assert err.value.code == "WISDOM_E_NEEDS_CORROBORATION"
+    receipt = _commit(log, target, "belief")
+    assert receipt["denied"][0]["code"] == "WISDOM_E_NEEDS_CORROBORATION"
     _seed(log, "user_message", source_ref="user:statement-1", key="corroborate")
     receipt = _commit(log, target, "belief")
     assert receipt["status"] == "ok"
@@ -66,8 +65,5 @@ def test_assistant_needs_corroboration(project):
 def test_wisdom_requires_owner(project):
     log = TxLog.open(project)
     target = _seed(log, "user_message")
-    with pytest.raises(WisdomError) as err:
-        _commit(log, target, "wisdom")
-    assert err.value.code == "WISDOM_E_OWNER_REQUIRED"
-    receipt = _commit(log, target, "wisdom", owner="user:rajat")
-    assert receipt["committed"][0]["rung"] == "wisdom"
+    receipt = _commit(log, target, "wisdom")
+    assert receipt["denied"][0]["code"] == "WISDOM_E_OWNER_REQUIRED"

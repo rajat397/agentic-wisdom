@@ -256,14 +256,13 @@ def test_imported_corroborator_does_not_corroborate(project):
     dst = TxLog.open(project / "b")
     import_export(dst, out, role="owner", principal="user:rajat", session="s2")
     target = _seed_ref(dst, "assistant_output", "the port is 8080", "im2", source_ref="assistant:other")
-    with pytest.raises(WisdomError) as err:
-        commit_op(dst, {
-            "protocol_version": "0.1", "idempotency_key": "c1", "project_id": "project:test",
-            "session_id": "session:test", "harness": {"id": "opencode", "version": "1"},
-            "action": "promote", "targets": [target], "target_rung": "belief",
-            "rationale": "test",
-        }, now=NOW)
-    assert err.value.code == "WISDOM_E_NEEDS_CORROBORATION"
+    receipt = commit_op(dst, {
+        "protocol_version": "0.1", "idempotency_key": "c1", "project_id": "project:test",
+        "session_id": "session:test", "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [target], "target_rung": "belief",
+        "rationale": "test",
+    }, now=NOW)
+    assert receipt["denied"][0]["code"] == "WISDOM_E_NEEDS_CORROBORATION"
 
 
 def test_w6_blocks_wisdom_for_unendorsed_imported(project):
@@ -275,14 +274,13 @@ def test_w6_blocks_wisdom_for_unendorsed_imported(project):
     dst = TxLog.open(project / "b")
     import_export(dst, out, role="owner", principal="user:rajat", session="s2")
     _seed_ref(dst, "user_message", "the port is 8080", "w6b", source_ref="user:confirm")
-    with pytest.raises(WisdomError) as err:
-        commit_op(dst, {
-            "protocol_version": "0.1", "idempotency_key": "w6c", "project_id": "project:test",
-            "session_id": "session:test", "harness": {"id": "opencode", "version": "1"},
-            "action": "promote", "targets": [fact_id], "target_rung": "wisdom",
-            "owner": "user:rajat", "rationale": "test",
-        }, now=NOW)
-    assert err.value.code == "WISDOM_E_PROMOTION_DENIED"
+    receipt = commit_op(dst, {
+        "protocol_version": "0.1", "idempotency_key": "w6c", "project_id": "project:test",
+        "session_id": "session:test", "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [fact_id], "target_rung": "wisdom",
+        "owner": "user:rajat", "rationale": "test",
+    }, now=NOW)
+    assert receipt["denied"][0]["code"] == "WISDOM_E_PROMOTION_DENIED"
 
 
 def test_c801_reexport_and_parent_tx(project):

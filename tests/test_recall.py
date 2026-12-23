@@ -86,7 +86,35 @@ def test_recall_handles_fts_syntax_in_query(project):
 
 
 def _commit_wisdom(log, target):
-    from wisdom.ops import commit
+    from wisdom.ops import checkpoint, commit, forget, recall
+    # Satisfy W1 (2 delivering sessions) and W2 (correction survived, retired).
+    for sess in ("session:a", "session:b"):
+        recall(log, {
+            "protocol_version": "0.1", "idempotency_key": f"del-{sess}",
+            "project_id": "project:test", "session_id": sess,
+            "harness": {"id": "opencode", "version": "1"},
+            "query": {"text": "memory"}, "tier": "on_demand",
+            "budget": {"max_tokens": 500, "max_items": 10},
+        }, now=NOW)
+    corr = checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "w2corr", "project_id": "project:test",
+        "session_id": "session:test", "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:wise", "a": "wisdom.fact.claim", "v": "memory wisdomish"}],
+    }, now=NOW)["accepted"][0]
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "w2re", "project_id": "project:test",
+        "session_id": "session:other", "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:wise", "a": "wisdom.fact.claim", "v": "memory wisdom"}],
+    }, now=NOW)
+    forget(log, {
+        "protocol_version": "0.1", "idempotency_key": "w2ret", "project_id": "project:test",
+        "session_id": "session:test", "harness": {"id": "opencode", "version": "1"},
+        "mode": "expire", "selectors": {"datom_ids": [corr]},
+        "reason_code": "user_request",
+        "authorization": {"principal": "user:rajat", "role": "owner"},
+    }, now=NOW)
     commit(log, {
         "protocol_version": "0.1", "idempotency_key": f"w-{target[:12]}",
         "project_id": "project:test", "session_id": "session:test",

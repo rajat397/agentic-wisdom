@@ -18,6 +18,7 @@ from .errors import (
     UNAUTHORIZED,
     WisdomError,
 )
+from .datom import datom_id
 from .scope import find_secret
 from .paging import (
     QUOTE_PREFIX,
@@ -94,6 +95,7 @@ def checkpoint(log, req, now=None):
         now=now,
         idempotency_key=req["idempotency_key"],
     )
+    _demote_contradicted(log, req, datoms, now)
     return {
         "status": "ok",
         "idempotency_key": req["idempotency_key"],
@@ -102,6 +104,33 @@ def checkpoint(log, req, now=None):
         "accepted": result["datom_ids"],
         "rejected": [],
     }
+
+
+def _demote_contradicted(log, req, new_datoms, now):
+    """8.5: a live incompatible value demotes the entity's rung to observation."""
+    demoted = set()
+    for d in new_datoms:
+        if d["op"] != "assert" or d["e"] in demoted:
+            continue
+        if not _live_conflict(log, d, exclude_id=datom_id(d)):
+            continue
+        row = log.conn.execute(
+            "SELECT v_json FROM datom WHERE e = ? AND a = 'wisdom.rung'"
+            " ORDER BY tx_seq DESC LIMIT 1", (d["e"],),
+        ).fetchone()
+        if not row or json.loads(row[0]) not in ("belief", "wisdom"):
+            continue
+        demoted.add(d["e"])
+        log.append(
+            op="commit", writer_session_id=req["session_id"],
+            datoms=[{
+                "e": d["e"], "a": "wisdom.rung", "v": "observation",
+                "valid_from": None, "valid_to": None, "op": "assert",
+                "trust": d["trust"],
+                "provenance": {**d["provenance"], "source_ref": f"demote:{d['e']}"},
+            }],
+            now=now,
+        )
 
 
 def imported_ids(log):
@@ -197,12 +226,19 @@ def recall(log, req, now=None):
         if original and (as_of_seq is None or tseq <= as_of_seq):
             retracted.add(original)
     rungs = {}
-    for ctext, rung_seq in log.conn.execute("SELECT content, tx_seq FROM datom WHERE a='wisdom.rung'"):
+    for ctext, rung_seq in log.conn.execute(
+        "SELECT content, tx_seq FROM datom WHERE a='wisdom.rung' ORDER BY tx_seq"
+    ):
         if as_of_seq is not None and rung_seq > as_of_seq:
             continue
         c = json.loads(ctext)
-        if RUNG_ORDER.get(c.get("v"), -1) > RUNG_ORDER.get(rungs.get(c["e"], "observation"), -1):
-            rungs[c["e"]] = c["v"]
+        rungs[c["e"]] = c["v"]  # latest rung datom wins (promotion or demotion)
+    superseded = set()
+    for vtext, sup_seq in log.conn.execute(
+        "SELECT v_json, tx_seq FROM datom WHERE a='wisdom.supersedes'"
+    ):
+        if as_of_seq is None or sup_seq <= as_of_seq:
+            superseded.update(json.loads(vtext))
     match = fts_query(text)
     if as_of_seq is not None:
         # An as-of answer is a pure function of the log prefix, but the FTS
@@ -229,7 +265,7 @@ def recall(log, req, now=None):
     candidates, seen = [], set()
     deduped = 0
     for did, content_text, trust, prov_text, tx_seq, bm25 in rows:
-        if did in retracted or (as_of_seq is not None and tx_seq > as_of_seq):
+        if did in retracted or did in superseded or (as_of_seq is not None and tx_seq > as_of_seq):
             continue
         content = json.loads(content_text)
         raw = value_text(content)
@@ -243,12 +279,23 @@ def recall(log, req, now=None):
             "score": round(-bm25, 6),
             "delivered": (QUOTE_PREFIX + raw) if trust == "untrusted" else raw,
         })
+    rules = {}
+    for ctext, rule_seq in log.conn.execute(
+        "SELECT content, tx_seq FROM datom WHERE a='wisdom.conflict.rule' ORDER BY tx_seq"
+    ):
+        if as_of_seq is not None and rule_seq > as_of_seq:
+            continue
+        rc = json.loads(ctext)
+        rules[rc["e"]] = rc["v"]  # latest rule wins
     groups = {}
     for c in candidates:
         groups.setdefault((c["content"]["e"], c["content"]["a"]), []).append(c)
     conflicts = {}
-    for group in groups.values():
-        if len({canonical_bytes(c["content"].get("v")) for c in group}) > 1:
+    for (entity, _attr), group in groups.items():
+        values = [c["content"].get("v") for c in group]
+        if rules.get(entity) == "merge-additive" and all(isinstance(v, list) for v in values):
+            continue  # additive set union: never a conflict (C-207); scalars stay conflicted (C-207b)
+        if len({canonical_bytes(v) for v in values}) > 1:
             ids = sorted(c["did"] for c in group)
             cid = "conflict:" + hashlib.sha256("".join(ids).encode()).hexdigest()[:16]
             for c in group:
@@ -374,71 +421,244 @@ def _corroborated(log, target_id, content, provenance, eff=None):
     return False
 
 
+def _load_one(log, tid):
+    return _load_datoms(log, [tid])[0]
+
+
+def _promoter(req):
+    channel = req.get("channel", "assistant_output")
+    return channel, trust_for_channel(channel)
+
+
+def _provenance(req, channel, source_ref):
+    return {
+        "channel": channel,
+        "harness_id": req["harness"]["id"],
+        "session_id": req["session_id"],
+        "actor": req.get("actor", "agent:unknown"),
+        "source_ref": source_ref,
+    }
+
+
+def _live_conflict(log, content, exclude_id=None):
+    """True when another live datom asserts a different value for (e, a)."""
+    dead = {json.loads(r[0]) for r in log.conn.execute(
+        "SELECT v_json FROM datom WHERE op = 'retract'")}
+    dead |= {json.loads(r[0]).get("original_id") for r in log.conn.execute(
+        "SELECT v_json FROM datom WHERE op = 'redact'")}
+    for did, ctext in log.conn.execute(
+        "SELECT id, content FROM datom WHERE e = ? AND a = ? AND op = 'assert'",
+        (content["e"], content["a"]),
+    ):
+        if did == exclude_id or did in dead:
+            continue
+        other = json.loads(ctext)
+        if canonical_bytes(other.get("v")) != canonical_bytes(content.get("v")):
+            return True
+    return False
+
+
+def _wisdom_gates(log, tid, content, trust, eff):
+    """W1/W2/W3/W5/W6/W7 for a wisdom promotion. Returns (code, reason) or None."""
+    from .channel import trust_rank
+    from .paging import freshness_of
+    from .txlog import utc_now as _utc_now
+
+    if trust_rank(trust) < trust_rank("system"):  # W6
+        return PROMOTION_DENIED, "wisdom requires effective trust >= system (W6)"
+    sessions = log.conn.execute(
+        "SELECT count(DISTINCT session_id) FROM delivery_audit WHERE datom_id = ?",
+        (tid,),
+    ).fetchone()[0]
+    if sessions < 2:  # W1
+        return PROMOTION_DENIED, "wisdom requires delivery in at least 2 sessions (W1)"
+    # W2: a user correction (different value) followed by a user re-assertion
+    # of the target value, both after the target.
+    (target_tx,) = log.conn.execute(
+        "SELECT tx_seq FROM datom WHERE id = ?", (tid,)
+    ).fetchone()
+    correction_tx = reasserted = None
+    for ctext, ctrust, tseq in log.conn.execute(
+        "SELECT content, trust, tx_seq FROM datom WHERE e = ? AND a = ? AND tx_seq > ?"
+        " ORDER BY tx_seq",
+        (content["e"], content["a"], target_tx),
+    ):
+        c = json.loads(ctext)
+        same = canonical_bytes(c.get("v")) == canonical_bytes(content.get("v"))
+        if ctrust == "user" and not same and correction_tx is None:
+            correction_tx = tseq
+        elif ctrust == "user" and same and correction_tx is not None and tseq > correction_tx:
+            reasserted = True
+    if not reasserted:
+        return PROMOTION_DENIED, "wisdom requires surviving a correction (W2)"
+    if _live_conflict(log, content, exclude_id=tid):  # W3
+        return "WISDOM_E_CONFLICT_UNRESOLVED", "unresolved conflict (W3)"
+    fresh = freshness_of(content.get("valid_from"), content.get("valid_to"), _utc_now())
+    if fresh["state"] in ("stale", "expired"):  # W5
+        return PROMOTION_DENIED, "wisdom requires unexpired content (W5)"
+    return None  # W7: no offline source check in the slice; skipped when unavailable
+
+
 def commit(log, req, now=None):
-    """Authority act: promote observations up the wisdom ladder."""
+    """Authority act (spec 9.6): promote / correct / resolve_conflict / record_decision.
+
+    Denials are per-target: one bad target never aborts the others. The
+    receipt carries committed[] and denied[{target, code, reason}].
+    """
     _validate_envelope(req)
-    if req.get("action") != "promote":
-        raise WisdomError(INVALID_REQUEST, "only action=promote is in the R0 slice")
-    rung = req.get("target_rung")
-    if rung not in ("belief", "wisdom"):
-        raise WisdomError(INVALID_REQUEST, "target_rung must be belief or wisdom")
+    action = req.get("action")
+    if action not in ("promote", "correct", "resolve_conflict", "record_decision"):
+        raise WisdomError(INVALID_REQUEST, f"unknown commit action {action!r}")
     targets = req.get("targets") or []
     if not targets:
         raise WisdomError(INVALID_REQUEST, "targets is empty")
-    # The promoter's channel is the authority being exercised. Absent a
-    # declared channel, assume the weakest instruction-bearing class.
-    channel = req.get("channel", "assistant_output")
-    promoter_trust = trust_for_channel(channel)
-
+    channel, promoter_trust = _promoter(req)
     eff = effective_trusts(log)
-    datoms = []
-    for tid, content, trust, provenance in _load_datoms(log, targets):
-        trust = eff.get(tid, trust)  # source class = effective class (spec 8.3)
-        if trust == "untrusted":
-            raise WisdomError(PROMOTION_DENIED, "untrusted content is data forever")
-        if trust == "assistant" and not _corroborated(log, tid, content, provenance, eff):
-            raise WisdomError(NEEDS_CORROBORATION, "independent confirmation required")
-        if rung == "wisdom" and not req.get("owner"):
-            raise WisdomError(OWNER_REQUIRED, "wisdom entries need a named owner")
-        if rung == "wisdom":
-            from .channel import trust_rank
+    datoms, committed, denied, resolved = [], [], [], []
 
-            if trust_rank(trust) < trust_rank("system"):
-                raise WisdomError(
-                    PROMOTION_DENIED, "wisdom requires effective trust >= system (W6)"
-                )
+    if action == "promote":
+        rung = req.get("target_rung")
+        if rung not in ("belief", "wisdom"):
+            raise WisdomError(INVALID_REQUEST, "target_rung must be belief or wisdom")
+        for tid in targets:
+            try:
+                _, content, recorded, provenance = _load_one(log, tid)
+            except WisdomError as err:
+                denied.append({"target": tid, "code": err.code, "reason": str(err)})
+                continue
+            trust = eff.get(tid, recorded)  # source class = effective class (8.3)
+            code = reason = None
+            if trust == "untrusted":
+                code, reason = PROMOTION_DENIED, "untrusted content is data forever"
+            elif trust == "assistant" and not _corroborated(log, tid, content, provenance, eff):
+                code, reason = NEEDS_CORROBORATION, "independent confirmation required"
+            elif rung == "wisdom" and not req.get("owner"):
+                code, reason = OWNER_REQUIRED, "wisdom entries need a named owner"
+            if code is None and rung == "wisdom":
+                gate = _wisdom_gates(log, tid, content, trust, eff)
+                if gate:
+                    code, reason = gate
+            if code:
+                denied.append({"target": tid, "code": code, "reason": reason})
+                continue
+            committed.append({"datom_id": tid, "rung": rung})
+            datoms.append({
+                "e": content["e"], "a": "wisdom.rung", "v": rung,
+                "valid_from": None, "valid_to": None, "op": "assert",
+                "trust": promoter_trust,
+                "provenance": _provenance(req, channel, f"promote:{tid}"),
+            })
+            datoms.append({
+                "e": content["e"], "a": "wisdom.promotion.basis",
+                "v": {"target": tid, "rung": rung, "rationale": req.get("rationale", "")},
+                "valid_from": None, "valid_to": None, "op": "assert",
+                "trust": promoter_trust,
+                "provenance": _provenance(req, channel, f"basis:{tid}"),
+            })
+            if req.get("owner"):
+                datoms.append({
+                    "e": content["e"], "a": "wisdom.owner", "v": req["owner"],
+                    "valid_from": None, "valid_to": None, "op": "assert",
+                    "trust": promoter_trust,
+                    "provenance": _provenance(req, channel, f"owner:{tid}"),
+                })
+
+    elif action == "correct":
+        assertions = [t for t in targets if isinstance(t, dict)]
+        old_ids = [t for t in targets if isinstance(t, str)]
+        if not assertions:
+            raise WisdomError(INVALID_REQUEST, "correct needs at least one assertion")
+        for tid in old_ids:
+            try:
+                _, content, _, _ = _load_one(log, tid)
+            except WisdomError as err:
+                denied.append({"target": tid, "code": err.code, "reason": str(err)})
+                continue
+            datoms.append({
+                "e": content["e"], "a": content["a"], "v": tid,
+                "valid_from": None, "valid_to": None, "op": "retract",
+                "trust": promoter_trust,
+                "provenance": _provenance(req, channel, f"correct:{tid}"),
+            })
+        for assertion in assertions:
+            datoms.append({
+                "e": assertion["e"], "a": assertion["a"], "v": assertion["v"],
+                "valid_from": assertion.get("valid_from"),
+                "valid_to": assertion.get("valid_to"),
+                "op": "assert", "trust": promoter_trust,
+                "provenance": _provenance(req, channel, "correct:new"),
+            })
+
+    elif action == "resolve_conflict":
+        supersedes = req.get("supersedes") or []
+        if not supersedes:
+            raise WisdomError(INVALID_REQUEST, "resolve_conflict needs supersedes")
+        if not req.get("owner"):
+            raise WisdomError(OWNER_REQUIRED, "resolution needs an owner")
+        entity = None
+        for tid in targets:
+            _, content, _, _ = _load_one(log, tid)
+            entity = content["e"]
         datoms.append({
-            "e": content["e"],
-            "a": "wisdom.rung",
-            "v": rung,
-            "valid_from": None,
-            "valid_to": None,
-            "op": "assert",
+            "e": entity, "a": "wisdom.supersedes", "v": supersedes,
+            "valid_from": None, "valid_to": None, "op": "assert",
             "trust": promoter_trust,
-            "provenance": {
-                "channel": channel,
-                "harness_id": req["harness"]["id"],
-                "session_id": req["session_id"],
-                "actor": req.get("actor", "agent:unknown"),
-                "source_ref": f"commit:{tid}",
-            },
+            "provenance": _provenance(req, channel, "resolve_conflict"),
         })
-    result = log.append(
-        op="commit",
-        writer_session_id=req["session_id"],
-        datoms=datoms,
-        now=now,
-        idempotency_key=req["idempotency_key"],
-    )
-    return {
-        "status": "ok",
-        "idempotency_key": req["idempotency_key"],
-        "tx_seq": result["tx_seq"],
-        "log_head": log.head(),
-        "committed": [{"datom_id": t, "rung": rung} for t in targets],
-        "denied": [],
-    }
+        cid = "conflict:" + hashlib.sha256(
+            "".join(sorted(set(targets) | set(supersedes))).encode()
+        ).hexdigest()[:16]
+        resolved.append(cid)
+        committed.extend({"datom_id": t, "rung": "belief"} for t in targets)
 
+    elif action == "record_decision":
+        for assertion in targets:
+            if not isinstance(assertion, dict):
+                denied.append({"target": str(assertion),
+                               "code": INVALID_REQUEST,
+                               "reason": "record_decision targets must be assertions"})
+                continue
+            e = assertion.get("e") or "decision:recorded"
+            v = assertion.get("v", req.get("rationale", ""))
+            text_d = {
+                "e": e, "a": "wisdom.decision.text", "v": v,
+                "valid_from": None, "valid_to": None, "op": "assert",
+                "trust": promoter_trust,
+                "provenance": _provenance(req, channel, "decision:text"),
+            }
+            datoms.append(text_d)
+            datoms.append({
+                "e": e, "a": "wisdom.decision.rationale", "v": req.get("rationale", ""),
+                "valid_from": None, "valid_to": None, "op": "assert",
+                "trust": promoter_trust,
+                "provenance": _provenance(req, channel, "decision:rationale"),
+            })
+            committed.append({"datom_id": datom_id(text_d), "rung": "observation"})
+
+    result = {"tx_seq": None, "tx_digest": None, "datom_ids": []}
+    if datoms:
+        result = log.append(
+            op="commit", writer_session_id=req["session_id"], datoms=datoms,
+            now=now, idempotency_key=req["idempotency_key"],
+        )
+        if action == "correct":
+            committed = [d for d in result["datom_ids"]
+                         if d not in {t for t in targets if isinstance(t, str)}]
+            # committed = new assertion ids (retract meta-datoms excluded)
+            committed = [
+                did for did in result["datom_ids"]
+                if log.conn.execute("SELECT op FROM datom WHERE id = ?", (did,)).fetchone()[0] == "assert"
+            ]
+    return {
+        "status": "ok" if not denied else ("partial" if committed else "denied"),
+        "idempotency_key": req["idempotency_key"],
+        "tx_seq": result.get("tx_seq"),
+        "log_head": log.head(),
+        "committed": committed,
+        "denied": denied,
+        "conflicts_created": [],
+        "conflicts_resolved": resolved,
+    }
 
 def _render(value):
     if value is None:

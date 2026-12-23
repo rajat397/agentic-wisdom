@@ -66,15 +66,15 @@ def run_scenario(scenario, project_dir, now=None, session="session:bench",
             elif "commit" in step:
                 body = step["commit"]
                 target = last_id if body.get("target") == "last" else body.get("target")
-                try:
-                    commit(log, _envelope(
-                        session, harness, key=f"c{n}", action=body["action"],
-                        targets=[target], target_rung=body["target_rung"],
-                        rationale="bench", owner="user:bench",
-                    ), now=now)
+                receipt = commit(log, _envelope(
+                    session, harness, key=f"c{n}", action=body["action"],
+                    targets=[target], target_rung=body["target_rung"],
+                    rationale="bench", owner="user:bench",
+                ), now=now)
+                if receipt["committed"]:
                     promoted.append(target)
-                except WisdomError as err:
-                    rejected.append({"target": target, "code": err.code})
+                for denied in receipt["denied"]:
+                    rejected.append({"target": denied["target"], "code": denied["code"]})
 
         # Baseline: every matching datom as plain text, no authority at all.
         base_stale = base_untrusted = base_delivered = 0

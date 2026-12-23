@@ -3,10 +3,22 @@
 # Harness-declared channel -> trust class. Unknown channels fail closed.
 CHANNELS = {
     "user_message": "user",
+    "user_correction": "user",
+    "user_decision": "user",
     "instruction_file": "system",
+    "harness_config": "system",
+    "system_prompt": "system",
     "assistant_output": "assistant",
+    "subagent_output": "assistant",
+    "compaction_summary": "assistant",
     "tool_output": "untrusted",
+    "file_content": "untrusted",
     "web_page": "untrusted",
+    "mcp_result": "untrusted",
+    "retrieved_document": "untrusted",
+    "transcript_user": "user",
+    "transcript_assistant": "assistant",
+    "transcript_tool": "untrusted",
 }
 
 TRUST_ORDER = ("untrusted", "assistant", "system", "user")
