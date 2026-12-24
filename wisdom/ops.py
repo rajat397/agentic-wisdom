@@ -953,6 +953,9 @@ def handoff(log, req, now=None):
 def set_legal_hold(log, datom_ids, hold=True):
     # Retention/legal-hold administration (11.2): held targets block erasure
     # and expiry; release is out-of-band deletion of the hold marker.
+    # Holds are local meta markers: they do not travel in exports yet
+    # (interim limitation, WP8 admin surface).
+    _load_datoms(log, list(datom_ids))  # TARGET_NOT_FOUND for bogus ids
     for tid in datom_ids:
         if hold:
             log.conn.execute(
@@ -968,15 +971,12 @@ def set_legal_hold(log, datom_ids, hold=True):
 
 def ttl_sweep(log, now=None):
     # Lazy expiry is on-read (freshness); this is the ttl_tick entry point
-    # (11.1): append retracts for assert datoms past valid_to or TTL-by-rung.
+    # (11.1): append retracts for live asserts past valid_to or TTL-by-rung.
+    # Plumbing meta-datoms are never swept; the rung map reads live rung
+    # datoms only, as of `now`.
     from .txlog import utc_now
     now = now or utc_now()
     now_dt = _parse_ts(now)
-    rungs = {}
-    for ctext, in log.conn.execute(
-            "SELECT content FROM datom WHERE a='wisdom.rung' ORDER BY tx_seq"):
-        c = json.loads(ctext)
-        rungs[c["e"]] = c["v"]
     dead = set()
     for (vtext,) in log.conn.execute(
             "SELECT v_json FROM datom WHERE op IN ('retract','redact')"):
@@ -988,11 +988,20 @@ def ttl_sweep(log, now=None):
             dead.add(v)
         elif isinstance(v, dict) and v.get("original_id"):
             dead.add(v["original_id"])
+    rungs = {}
+    for rid, ctext, rseq in log.conn.execute(
+            "SELECT id, content, tx_seq FROM datom WHERE a='wisdom.rung' ORDER BY tx_seq"):
+        if rid in dead:
+            continue
+        c = json.loads(ctext)
+        rungs[c["e"]] = c["v"]
     datoms, swept = [], []
     for did, e, a, vt, ttime in log.conn.execute(
             "SELECT d.id, d.e, d.a, d.valid_to, t.tx_time FROM datom d"
             " JOIN tx t ON t.tx_seq = d.tx_seq WHERE d.op='assert' ORDER BY d.tx_seq"):
-        if did in dead or log.get_meta(f"legal_hold:{did}") == "1":
+        if did in dead or a in _META_ATTRS:
+            continue
+        if log.get_meta(f"legal_hold:{did}") == "1":
             continue
         vt_dt = _parse_ts(vt)
         expired_validity = vt_dt is not None and now_dt is not None and vt_dt <= now_dt
@@ -1011,11 +1020,15 @@ def ttl_sweep(log, now=None):
                     "actor": "wisdom:ttl-sweep", "source_ref": f"ttl:{did}",
                 },
             })
-    if datoms:
-        log.append(op="ttl_tick", writer_session_id="session:ttl-sweep",
-                   datoms=datoms, now=now,
-                   idempotency_key=f"ttl-sweep:{now}")
-    return {"swept": len(swept), "ids": swept}
+    if not datoms:
+        return {"swept": 0, "ids": []}
+    _key = "ttl-sweep:" + hashlib.sha256(
+        ",".join(sorted(swept)).encode()).hexdigest()[:16]
+    result = log.append(op="ttl_tick", writer_session_id="session:ttl-sweep",
+                        datoms=datoms, now=now, idempotency_key=_key)
+    _new = set(result.get("datom_ids") or [])
+    swept_done = [tid for tid, d in zip(swept, datoms) if datom_id(d) in _new]
+    return {"swept": len(swept_done), "ids": swept_done}
 
 
 def forget(log, req, now=None):
@@ -1035,36 +1048,65 @@ def forget(log, req, now=None):
     if "dry_run" in req and not isinstance(req["dry_run"], bool):
         raise WisdomError(INVALID_REQUEST, "dry_run must be a boolean")
     dry_run = bool(req.get("dry_run"))
+    auth = req.get("authorization") or {}
+    if not auth.get("principal") or auth.get("role") not in ("owner", "user"):
+        raise WisdomError(UNAUTHORIZED, "erasure needs an owner or user principal")
     sel = req.get("selectors") or {}
     if not isinstance(sel, dict):
         raise WisdomError(INVALID_REQUEST, "selectors must be an object")
-    targets = list(sel.get("datom_ids") or [])
+    if not any(sel.get(k) is not None for k in
+               ("datom_ids", "entity", "attribute", "older_than", "blob_hashes")):
+        raise WisdomError(INVALID_REQUEST,
+                          "selectors need datom_ids, entity, attribute, older_than or blob_hashes")
+    _ids = sel.get("datom_ids") or []
+    if not isinstance(_ids, list) or not all(isinstance(x, str) for x in _ids):
+        raise WisdomError(INVALID_REQUEST, "selectors.datom_ids must be a list of strings")
+    targets = list(dict.fromkeys(_ids))
     _seen = set(targets)
     def _add(ids):
         for _i in ids:
             if _i not in _seen:
                 _seen.add(_i)
                 targets.append(_i)
-    if sel.get("entity"):
+    if sel.get("entity") is not None:
+        if not isinstance(sel["entity"], str):
+            raise WisdomError(INVALID_REQUEST, "selectors.entity must be a string")
         _add([r[0] for r in log.conn.execute(
             "SELECT id FROM datom WHERE op='assert' AND e = ?", (sel["entity"],))])
-    if sel.get("attribute"):
+    if sel.get("attribute") is not None:
+        if not isinstance(sel["attribute"], str):
+            raise WisdomError(INVALID_REQUEST, "selectors.attribute must be a string")
         _add([r[0] for r in log.conn.execute(
             "SELECT id FROM datom WHERE op='assert' AND a = ?", (sel["attribute"],))])
-    if sel.get("older_than"):
+    if sel.get("older_than") is not None:
+        if not isinstance(sel["older_than"], str) or _parse_ts(sel["older_than"]) is None:
+            raise WisdomError(INVALID_REQUEST, "selectors.older_than must be an ISO timestamp")
         _add([r[0] for r in log.conn.execute(
             "SELECT d.id FROM datom d JOIN tx t ON t.tx_seq = d.tx_seq"
             " WHERE d.op='assert' AND t.tx_time < ?", (sel["older_than"],))])
-    for _h in sel.get("blob_hashes") or []:
-        _add([r[0] for r in log.conn.execute(
-            "SELECT id FROM datom WHERE op='assert' AND v_json LIKE ?",
-            (f"%{_h}%",))])
-    if not targets:
+    _hashes = sel.get("blob_hashes") or []
+    if not isinstance(_hashes, list) or not all(
+            isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h) for h in _hashes):
         raise WisdomError(INVALID_REQUEST,
-                          "selectors need datom_ids, entity, attribute, older_than or blob_hashes")
-    auth = req.get("authorization") or {}
-    if not auth.get("principal") or auth.get("role") not in ("owner", "user"):
-        raise WisdomError(UNAUTHORIZED, "erasure needs an owner or user principal")
+                          "selectors.blob_hashes must be sha256 hex digests")
+    if _hashes:
+        def _strings(o):
+            if isinstance(o, str):
+                yield o
+            elif isinstance(o, dict):
+                for _v in o.values():
+                    yield from _strings(_v)
+            elif isinstance(o, list):
+                for _v in o:
+                    yield from _strings(_v)
+        for _did, _vtext in log.conn.execute(
+                "SELECT id, v_json FROM datom WHERE op='assert'"):
+            try:
+                _vals = list(_strings(json.loads(_vtext)))
+            except Exception:
+                continue
+            if any(h in _vals or f"blob:sha256:{h}" in _vals for h in _hashes):
+                _add([_did])
     channel = req.get("channel", "user_message")
     if now is None:
         from .txlog import utc_now
@@ -1090,26 +1132,89 @@ def forget(log, req, now=None):
         if not todo and not dry_run:
             raise WisdomError(LEGAL_HOLD,
                               f"legal hold blocks erasure of: {held}")
-    if not todo and not held:
-        return {"status": "ok", "mode": mode, "dry_run": dry_run,
-                "redaction_ids": sorted(existing.values()),
-                "affected_datoms": 0, "noop": True, "log_head": log.head()}
-    loaded = _load_datoms(log, todo)  # validate existence even on dry_run
-    if mode == "shred":
-        return {"status": "partial", "mode": mode, "dry_run": dry_run,
-                "redaction_ids": sorted(existing.values()),
-                "affected_datoms": 0, "targets": [], "not_shreddable": todo,
-                "held": held, "blobs_shredded": 0, "indexes_purged": [],
-                "remaining_copies": ["log"], "plaintext_limitation": True,
-                "verified_at": now, "log_head": log.head()}
-    if dry_run:
-        return {"status": "partial" if held else "ok", "mode": mode,
-                "dry_run": True,
-                "redaction_ids": sorted(existing.values()),
-                "affected_datoms": len(todo), "targets": todo, "held": held,
-                "log_head": log.head()}
 
-    datoms = []
+    def _receipt(status, **kw):
+        base = {"status": status, "mode": mode, "dry_run": dry_run,
+                "tx_seq": None, "redaction_id": None, "redaction_ids": [],
+                "targets": [], "held": held, "not_shreddable": [],
+                "blobs_shredded": 0, "indexes_purged": [],
+                "remaining_copies": ["log", "exports"],
+                "plaintext_limitation": True, "verified_at": None,
+                "verification": None, "affected_datoms": 0,
+                "log_head": log.head()}
+        base.update(kw)
+        return base
+
+    def _verify(loaded_list, ids):
+        locations = []
+        chain_ok = log.verify_chain() is None
+        if not chain_ok:
+            locations.append("chain")
+        fts_absent = True
+        if ids:
+            _ph = ",".join("?" * len(ids))
+            if log.conn.execute(
+                    f"SELECT count(*) FROM fts_doc WHERE datom_id IN ({_ph})",
+                    ids).fetchone()[0]:
+                fts_absent = False
+                locations.append("fts")
+        canary_absent = True
+        for _tid, _content, _, _ in loaded_list:
+            _raw = value_text(_content)
+            if len(_raw) < 8:
+                continue  # too short to be a distinctive canary substring
+            _needle = _raw[:40]
+            _esc = (_needle.replace("\\", "\\\\")
+                    .replace("%", "\\%").replace("_", "\\_"))
+            if log.conn.execute(
+                    "SELECT count(*) FROM fts_doc WHERE text LIKE ? ESCAPE '\\'",
+                    (f"%{_esc}%",)).fetchone()[0]:
+                canary_absent = False
+                if "fts" not in locations:
+                    locations.append("fts")
+                break
+        return ({"chain_ok": chain_ok, "fts_absent": fts_absent,
+                 "canary_absent": canary_absent,
+                 "decryption": "n/a-no-key-material"},
+                list(dict.fromkeys(locations)))
+
+    def _partial(locations, tx_seq, redaction_ids, ids):
+        raise WisdomError(PARTIAL, "erasure verification failed", details={
+            "remaining_locations": locations, "tx_seq": tx_seq,
+            "targets": ids, "redaction_ids": redaction_ids,
+            "held": held, "verified_at": now, "mode": mode})
+
+    if not todo and not held:
+        # Idempotent repeat: re-verify rather than silently reporting success.
+        _loaded_existing = _load_datoms(log, list(existing)) if existing else []
+        _ver, _locs = _verify(_loaded_existing, list(existing))
+        if _locs:
+            _partial(_locs, None, sorted(existing.values()), list(existing))
+        return _receipt("ok", redaction_ids=sorted(existing.values()),
+                        noop=True, verification=_ver, verified_at=now,
+                        remaining_copies=(["log"] if mode == "redact"
+                                          else ["log", "exports"]),
+                        targets=list(existing))
+    loaded = _load_datoms(log, todo)  # validate existence even on dry_run
+    for _tid, _content, _, _ in loaded:
+        if _content.get("op") != "assert":
+            raise WisdomError(INVALID_REQUEST,
+                              f"target {_tid} is not a live assert datom")
+    if mode == "shred":
+        return _receipt("partial", not_shreddable=todo,
+                        indexes_purged=[])
+    if dry_run:
+        return _receipt("partial" if held else "ok", dry_run=True,
+                        targets=todo, affected_datoms=len(todo),
+                        redaction_ids=sorted(existing.values()))
+
+    _fts_pre = 0
+    if todo:
+        _ph = ",".join("?" * len(todo))
+        _fts_pre = log.conn.execute(
+            f"SELECT count(*) FROM fts_doc WHERE datom_id IN ({_ph})",
+            todo).fetchone()[0]
+    datoms, first_rid = [], None
     for tid, content, _, _ in loaded:
         if mode == "expire":
             datoms.append({
@@ -1129,10 +1234,15 @@ def forget(log, req, now=None):
                 },
             })
         else:
+            _rid = "redaction:" + hashlib.sha256(
+                f"{req['idempotency_key']}|{tid}".encode()).hexdigest()[:16]
+            if first_rid is None:
+                first_rid = _rid
             datoms.append({
                 "e": content["e"],
                 "a": content["a"],
-                "v": {"redacted": True, "original_id": tid, "reason_code": reason_code},
+                "v": {"redacted": True, "redaction_id": _rid,
+                      "original_id": tid, "reason_class": reason_code},
                 "valid_from": now,
                 "valid_to": None,
                 "op": "redact",
@@ -1152,57 +1262,21 @@ def forget(log, req, now=None):
         now=now,
         idempotency_key=req["idempotency_key"],
     )
-    # 11.4 verification: chain, FTS purge, canary absence. Failure after a
-    # successful append is PARTIAL naming the remaining locations.
-    locations = []
-    chain_ok = log.verify_chain() is None
-    if not chain_ok:
-        locations.append("chain")
-    _ph = ",".join("?" * len(todo)) if todo else "''"
-    _fts_n = log.conn.execute(
-        f"SELECT count(*) FROM fts_doc WHERE datom_id IN ({_ph})",
-        todo).fetchone()[0] if todo else 0
-    fts_absent = _fts_n == 0
-    if not fts_absent:
-        locations.append("fts")
-    canary_absent = True
-    for tid, content, _, _ in loaded:
-        toks = [t for t in word_tokens(value_text(content)) if len(t) >= 4]
-        if not toks:
-            continue
-        n = log.conn.execute(
-            "SELECT count(*) FROM fts_doc WHERE datom_id = ? AND text LIKE ?",
-            (tid, f"%{toks[0]}%")).fetchone()[0]
-        if n:
-            canary_absent = False
-            locations.append("fts")
-            break
-    verification = {"chain_ok": chain_ok, "fts_absent": fts_absent,
-                    "canary_absent": canary_absent,
-                    "decryption": "n/a-no-key-material"}
+    verification, locations = _verify(loaded, todo)
     if locations:
-        raise WisdomError(PARTIAL,
-                          "erasure verification failed",
-                          details={"remaining_locations": locations})
-    return {
-        "status": "partial" if held else "ok",
-        "mode": mode,
-        "dry_run": False,
-        "tx_seq": result["tx_seq"],
-        "redaction_id": (sorted(result["datom_ids"])[0]
-                         if mode == "redact" and result["datom_ids"] else None),
-        "redaction_ids": sorted(result["datom_ids"]),
-        "targets": todo,
-        "held": held,
-        "blobs_shredded": 0,
-        "indexes_purged": ["fts"],
-        "remaining_copies": ["log"] if mode == "redact" else [],
-        "plaintext_limitation": mode == "redact",
-        "verified_at": now,
-        "verification": verification,
-        "affected_datoms": len(todo),
-        "log_head": log.head(),
-    }
+        _partial(locations, result["tx_seq"],
+                 sorted(result["datom_ids"]), todo)
+    return _receipt("partial" if held else "ok",
+                    tx_seq=result["tx_seq"],
+                    redaction_id=first_rid,
+                    redaction_ids=sorted(set(result["datom_ids"])
+                                         | set(existing.values())),
+                    targets=todo,
+                    indexes_purged=["fts"] if _fts_pre else [],
+                    remaining_copies=(["log"] if mode == "redact"
+                                      else ["log", "exports"]),
+                    verified_at=now, verification=verification,
+                    affected_datoms=len(todo))
 
 
 def endorse(log, req, now=None):

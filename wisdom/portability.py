@@ -30,6 +30,13 @@ _OPS = ("assert", "retract", "redact")
 _REQUIRED = ("e", "a", "v", "op", "trust", "provenance")
 
 
+def _is_scrubbed_original(d):
+    # Export-scrubbed assert: payload replaced by tombstone shape (WP5b interim).
+    return (isinstance(d, dict) and d.get("op") == "assert"
+            and isinstance(d.get("v"), dict)
+            and d["v"].get("redacted") is True
+            and isinstance(d["v"].get("original_id"), str))
+
 def _validate_datom(d):
     # Return an error string, or None when the datom is schema-valid (spec
     # 7.5 entity/attribute patterns, 16 KiB inline cap, provenance complete).
@@ -48,7 +55,9 @@ def _validate_datom(d):
     if not isinstance(d["a"], str) or not re.fullmatch(
             r"^[a-z][a-z0-9]*(\.[a-z0-9_-]+)+$", d["a"]):
         return "invalid attribute"
-    if d["a"] == "wisdom.rung" and d["v"] not in ("observation", "belief", "wisdom"):
+    if (d["a"] == "wisdom.rung" and d["op"] == "assert"
+            and not _is_scrubbed_original(d)
+            and d["v"] not in ("observation", "belief", "wisdom")):
         return "invalid rung value"
     if len(canonical_bytes(d["v"])) > 16 * 1024:
         return "inline value exceeds 16 KiB; register as artifact"
@@ -150,6 +159,17 @@ def verify_export(out_dir):
     lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
     if manifest.get("tx_count") != len(lines):
         return {"ok": False, "bad_tx": None, "reason": "manifest tx_count mismatch", "txs": len(lines)}
+    _redact_refs = set()
+    for _raw in lines:
+        try:
+            _obj = json.loads(_raw)
+        except Exception:
+            continue
+        for _d in _obj.get("datoms", []):
+            if _d.get("op") == "redact" and isinstance(_d.get("v"), dict):
+                _oid = _d["v"].get("original_id")
+                if _oid:
+                    _redact_refs.add(_oid)
     prev = GENESIS
     for index, raw in enumerate(lines, start=1):
         try:
@@ -167,9 +187,9 @@ def verify_export(out_dir):
             problem = _validate_datom(d)
             if problem:
                 return {"ok": False, "bad_tx": index, "reason": problem, "txs": index}
-            _scrubbed = (isinstance(d.get("v"), dict)
-                         and d["v"].get("redacted") is True
-                         and d["v"].get("original_id") == d.get("id"))
+            _scrubbed = (_is_scrubbed_original(d)
+                         and d["v"].get("original_id") == d.get("id")
+                         and d.get("id") in _redact_refs)
             recomputed = d.get("id") if _scrubbed else datom_id(d)
             if not _scrubbed and d.get("id") != recomputed:
                 return {"ok": False, "bad_tx": index, "reason": "inline datom id mismatch", "txs": index}
@@ -211,12 +231,15 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
         if not raw.strip():
             continue
         line = json.loads(raw)
-        datoms = [{k: v for k, v in d.items() if k != "id"} for d in line["datoms"]]
-        for d in datoms:
+        _raw_datoms = [{k: v for k, v in d.items() if k != "id"} for d in line["datoms"]]
+        for d in _raw_datoms:
             problem = _validate_datom(d)
             if problem:
                 raise WisdomError(INVALID_REQUEST, f"invalid datom in export: {problem}")
-        parsed.append((line, datoms))
+        # Scrubbed originals are not live asserts: skip (their redact
+        # tombstone still imports and is what purge logic keys on).
+        datoms = [d for d in _raw_datoms if not _is_scrubbed_original(d)]
+        parsed.append((line, datoms, len(_raw_datoms)))
 
     # One log binds one project (C-905): refuse mismatch up front; bind
     # only after all appends succeed, so a failed import never binds.
@@ -228,7 +251,7 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
 
     imported = skipped = 0
     try:
-        for line, datoms in parsed:
+        for line, datoms, _raw_n in parsed:
             if not datoms:
                 continue
             result = log.append(
@@ -246,7 +269,7 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
             )
             new_ids = result.get("datom_ids") or []
             imported += len(new_ids)
-            skipped += len(datoms) - len(new_ids)
+            skipped += _raw_n - len(new_ids)
     except WisdomError:
         raise
     except Exception as err:

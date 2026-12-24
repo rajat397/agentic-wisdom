@@ -231,3 +231,22 @@ shred deletes nothing because no keys exist to destroy.
 export" forced the scrub-vs-chain-digest design question to be answered from
 §14.6 text instead of vibes, and DD-1 kept a one-way-door decision from
 being made accidentally mid-implementation.
+
+**Adversarial review (same day, commit `7de21f9`).** Verdict FAIL:
+7 P1 / 5 P2 / 2 P3 — the scrubbed-export round-trip resurrected payloads as
+new-id live asserts on import, the verify exemption was forgeable and
+rejected genuine redacted-rung exports, the canary check was redundant with
+the FTS-row check, verification failure lost the receipt and retry masked
+it, expire receipts falsely claimed no remaining copies, `blob_hashes`
+accepted `"%"`, and `ttl_sweep` would have retracted endorsements after
+7 days. All fixed TDD-first in the follow-up commit: import skips scrubbed
+originals (tombstones still import), exemption bound to a real redact
+datom in the same export, canary = escaped substring search over all FTS
+text (redact-scoped), PARTIAL carries full receipt material and retries
+re-verify, one unified receipt shape with honest expire copies, strict
+64-hex blob matching on parsed values, sweep excludes plumbing and keys
+idempotency by candidate-set hash, selector presence/type validation with
+auth first, §11.3 tombstone shape. 210 tests green. Two findings were
+test-design errors caught by reproduction (same-entity conflict sides;
+canary token shared with basis datoms) — static review alone would have
+misdiagnosed both; reproduce before patching, every time.

@@ -1,5 +1,7 @@
 """WP5 RED tests: forget/TTL honesty (spec 11, C-501-505, C-310/314)."""
 
+import json
+
 import pytest
 
 from wisdom.errors import WisdomError
@@ -149,3 +151,202 @@ def test_dry_run_with_entity_selector(project):
                                   selectors={"entity": "fact:dry"}), now=NOW)
     assert out["affected_datoms"] == 1
     assert log.head() == head
+
+
+def test_dry_run_with_entity_selector(project):
+    log = TxLog.open(project)
+    _seed(log, text="port dry fact", key="dr1", entity="fact:dry")
+    head = log.head()
+    out = forget(log, _forget_req(mode="redact", dry_run=True,
+                                  selectors={"entity": "fact:dry"}), now=NOW)
+    assert out["affected_datoms"] == 1
+    assert log.head() == head
+
+
+# --- Adversarial-review fix tests (WP5 review findings 1-13) ---
+
+def test_scrubbed_export_import_does_not_resurrect(tmp_path):
+    from wisdom.portability import import_export
+    src = TxLog.open(tmp_path / "src")
+    tid = _seed(src, text="zebra resurrect canary", key="rs1", entity="fact:rs")
+    forget(src, _forget_req(selectors={"datom_ids": [tid]}), now=NOW)
+    out = tmp_path / "exp"
+    export_log(src, str(out))
+    src.close()
+    dst = TxLog.open(tmp_path / "dst")
+    import_export(dst, str(out), role="owner", principal="user:rajat",
+                  session="session:imp")
+    assert _recall_texts(dst) == []
+    assert _recall_texts(dst, text="redacted") == []
+    dst.rebuild_views()
+    assert _recall_texts(dst) == []
+    assert _recall_texts(dst, text="redacted") == []
+
+
+def test_verify_exemption_requires_real_redact(tmp_path):
+    src = TxLog.open(tmp_path / "src")
+    _seed(src, text="port innocent fact", key="vf9", entity="fact:vf9")
+    out = tmp_path / "exp"
+    export_log(src, str(out))
+    src.close()
+    lines = (out / "log.jsonl").read_text().splitlines()
+    objs = [json.loads(ln) for ln in lines]
+    d = objs[0]["datoms"][0]
+    d["v"] = {"redacted": True, "original_id": d["id"]}
+    (out / "log.jsonl").write_text(
+        "\n".join(json.dumps(o) for o in objs) + "\n")
+    assert verify_export(str(out))["ok"] is False
+
+
+def test_redacted_rung_export_verifies(project):
+    from wisdom.ops import commit
+    log = TxLog.open(project)
+    tid = _seed(log, text="port rung fact", key="rr1", entity="fact:rr")
+    commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp5-commit-rr1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [tid], "target_rung": "belief",
+        "rationale": "test",
+    }, now=NOW)
+    (rung_id,) = log.conn.execute(
+        "SELECT id FROM datom WHERE a='wisdom.rung'").fetchone()
+    forget(log, _forget_req(selectors={"datom_ids": [rung_id]}), now=NOW)
+    out = project.parent / "exp-rung"
+    export_log(log, str(out))
+    assert verify_export(str(out))["ok"] is True
+
+
+def test_expire_receipt_honest_copies(project):
+    log = TxLog.open(project)
+    tid = _seed(log, text="port expire fact", key="ec1", entity="fact:ec")
+    out = forget(log, _forget_req(mode="expire",
+                                  selectors={"datom_ids": [tid]}), now=NOW)
+    assert out["remaining_copies"] == ["log", "exports"]
+    assert out["plaintext_limitation"] is True
+
+
+def test_receipt_fields_match_independent_inspection(project):
+    log = TxLog.open(project)
+    tid = _seed(log, text="port inspect fact", key="ri1", entity="fact:ri")
+    out = forget(log, _forget_req(selectors={"datom_ids": [tid]}), now=NOW)
+    assert out["targets"] == [tid]
+    assert out["held"] == []
+    assert out["indexes_purged"] == ["fts"]
+    (n,) = log.conn.execute(
+        "SELECT count(*) FROM datom WHERE op='redact'"
+        " AND json_extract(v_json,'$.original_id') = ?", (tid,)).fetchone()
+    assert n == 1
+    assert log.conn.execute(
+        "SELECT count(*) FROM fts_doc WHERE datom_id = ?", (tid,)).fetchone()[0] == 0
+
+
+def test_blob_hashes_strict_and_exact(project):
+    import pytest as _pt
+
+    log = TxLog.open(project)
+    h = "a" * 64
+    tid = checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp5-seed-blob1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:blob", "a": "wisdom.fact.claim",
+                          "v": {"blob_ref": f"blob:sha256:{h}"}}],
+    }, now=NOW)["accepted"][0]
+    for bad in (["%"], ["abc"], [h[:40]]):
+        with _pt.raises(WisdomError) as err:
+            forget(log, _forget_req(selectors={"blob_hashes": bad}), now=NOW)
+        assert err.value.code == "WISDOM_E_INVALID_REQUEST", bad
+    out = forget(log, _forget_req(selectors={"blob_hashes": [h]}), now=NOW)
+    assert out["targets"] == [tid]
+    assert _recall_texts(log, text="blob") == []
+
+
+def test_ttl_sweep_spares_meta_datoms(project):
+    log = TxLog.open(project)
+    tid = _seed(log, text="port meta fact", key="mm1", entity="fact:mm", now=OLD)
+    # an endorsement-shaped meta datom, aged past the 7d observation TTL
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp5-seed-meta1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": tid, "a": "wisdom.trust.endorse", "v": True}],
+    }, now=OLD)
+    out = ttl_sweep(log, now=NOW)
+    assert tid in out["ids"]  # the plain fact aged out
+    (n,) = log.conn.execute(
+        "SELECT count(*) FROM datom WHERE a='wisdom.trust.endorse'"
+        " AND op='retract'").fetchone()
+    assert n == 0  # endorsement plumbing untouched
+
+
+def test_duplicate_datom_ids_deduped(project):
+    log = TxLog.open(project)
+    tid = _seed(log, text="port dup fact", key="dp1", entity="fact:dp")
+    out = forget(log, _forget_req(selectors={"datom_ids": [tid, tid]}), now=NOW)
+    assert out["affected_datoms"] == 1
+
+
+def test_selector_presence_types_and_auth_order(project):
+    import pytest as _pt
+
+    log = TxLog.open(project)
+    _seed(log, text="port sel fact", key="sp1", entity="fact:sp")
+    out = forget(log, _forget_req(selectors={"entity": "fact:missing"}), now=NOW)
+    assert out["affected_datoms"] == 0
+    for sel in ({"datom_ids": "abc"}, {"older_than": "garbage"},
+                {"entity": 123}):
+        with _pt.raises(WisdomError) as err:
+            forget(log, _forget_req(selectors=sel), now=NOW)
+        assert err.value.code == "WISDOM_E_INVALID_REQUEST", sel
+    with _pt.raises(WisdomError) as err:
+        forget(log, _forget_req(
+            selectors={"entity": "fact:missing"},
+            authorization={"principal": "user:x", "role": "intruder"}), now=NOW)
+    assert err.value.code == "WISDOM_E_UNAUTHORIZED"
+
+
+def test_verification_failure_partial_and_retry(project, monkeypatch):
+    import pytest as _pt
+
+    log = TxLog.open(project)
+    tid = _seed(log, text="port verify fail fact", key="vf2", entity="fact:vf2")
+    monkeypatch.setattr(log, "verify_chain", lambda: 1)
+    with _pt.raises(WisdomError) as err:
+        forget(log, _forget_req(selectors={"datom_ids": [tid]}), now=NOW)
+    assert err.value.code == "WISDOM_E_PARTIAL"
+    assert err.value.details["targets"] == [tid]
+    assert err.value.details["redaction_ids"]
+    with _pt.raises(WisdomError) as err2:
+        forget(log, _forget_req(idempotency_key="wp5-forget-0099",
+                                 selectors={"datom_ids": [tid]}), now=NOW)
+    assert err2.value.code == "WISDOM_E_PARTIAL"
+
+
+def test_hold_matrix_expire_and_shred(project):
+    log = TxLog.open(project)
+    held = _seed(log, text="port held2 fact", key="hm1", entity="fact:hm1")
+    free = _seed(log, text="port free2 fact", key="hm2", entity="fact:hm2")
+    set_legal_hold(log, [held])
+    out = forget(log, _forget_req(mode="expire",
+                                  selectors={"datom_ids": [held, free]}), now=NOW)
+    assert out["status"] == "partial" and out["held"] == [held]
+    out = forget(log, _forget_req(idempotency_key="wp5-forget-0088", mode="shred",
+                                  selectors={"datom_ids": [held, free]}), now=NOW)
+    assert out["held"] == [held] and out["not_shreddable"] == [free]
+
+
+def test_tombstone_shape_and_receipt_redaction_id(project):
+    log = TxLog.open(project)
+    tid = _seed(log, text="port tomb fact", key="tb1", entity="fact:tb")
+    out = forget(log, _forget_req(selectors={"datom_ids": [tid]}), now=NOW)
+    (vtext,) = log.conn.execute(
+        "SELECT v_json FROM datom WHERE op='redact'").fetchone()
+    v = json.loads(vtext)
+    assert v["redacted"] is True
+    assert v["original_id"] == tid
+    assert v["reason_class"] == "user_request"
+    assert v["redaction_id"]
+    assert out["redaction_id"] == v["redaction_id"]
