@@ -250,3 +250,15 @@ auth first, §11.3 tombstone shape. 210 tests green. Two findings were
 test-design errors caught by reproduction (same-entity conflict sides;
 canary token shared with basis datoms) — static review alone would have
 misdiagnosed both; reproduce before patching, every time.
+
+## 2026-12-25 — Deferred items closed before WP6 (standing rule)
+
+Per new standing rule (finish deferred+pending+findings before next package;
+ledger as table), the WP3b→WP5 deferred tail closed first: §8.10
+corroboration scan (independent same-value asserts, user rung/owner
+confirmations, source-check datoms clearing `unverified`), C-506 tombstone
+audit pinned by test, C-507 receipt backup lifetime (meta-configurable,
+default 30d), legal holds travel in exports (manifest + import applies),
+`valid_time_range` selector (overlap semantics). One deferred item remains
+by design: WP5b encryption-at-rest — a one-way storage-format door that
+needs explicit user sign-off, not an implementation detail. 216 tests green.

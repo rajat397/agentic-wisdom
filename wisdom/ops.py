@@ -506,6 +506,69 @@ def recall(log, req, now=None):
                 }
 
     # Pass 2: tier rules, cursor window, then the token budget.
+    # 8.10 corroboration scan (batched, slice scale): last supporting
+    # tx_time per candidate via (a) independent same-value asserts at
+    # class >= system, (b) user rung/owner datoms, (c) source checks.
+    _corr_best, _src_verified = {}, {}
+    if candidates:
+        _sys_rank = trust_rank("system")
+        _ents = sorted({c["content"]["e"] for c in candidates})
+        _ph_e = ",".join("?" * len(_ents))
+        _by_ea = {}
+        for _did2, _e2, _a2, _vtext2, _trust2, _prov2, _tt2 in log.conn.execute(
+                "SELECT d.id, d.e, d.a, d.v_json, d.trust, d.provenance, t.tx_time"
+                " FROM datom d JOIN tx t ON t.tx_seq = d.tx_seq"
+                f" WHERE d.op='assert' AND d.e IN ({_ph_e})", _ents):
+            _by_ea.setdefault((_e2, _a2), []).append(
+                (_did2, _vtext2, _trust2, json.loads(_prov2), _tt2))
+        _checks = {}
+        for _vtext3, _tt3 in log.conn.execute(
+                "SELECT d.v_json, t.tx_time FROM datom d"
+                " JOIN tx t ON t.tx_seq = d.tx_seq"
+                " WHERE d.a='wisdom.source.check' AND d.op='assert'"):
+            try:
+                _cv = json.loads(_vtext3)
+            except Exception:
+                continue
+            if (isinstance(_cv, dict) and _cv.get("ok") is True
+                    and isinstance(_cv.get("source_ref"), str)):
+                _ref = _cv["source_ref"]
+                if _ref not in _checks or ((_parse_ts(_tt3) or _parse_ts("1970-01-01T00:00:00Z"))
+                        > (_parse_ts(_checks[_ref]) or _parse_ts("1970-01-01T00:00:00Z"))):
+                    _checks[_ref] = _tt3
+        for _c in candidates:
+            _best = tx_times.get(_c["tx_seq"])
+            _best_dt = _parse_ts(_best)
+            _ce, _ca = _c["content"]["e"], _c["content"]["a"]
+            _cvtext = canonical_bytes(_c["content"].get("v")).decode("utf-8")
+            _csr = _c["provenance"].get("source_ref")
+            _groups = [(_ca, _g) for _g in _by_ea.get((_ce, _ca), [])]
+            for _ga in ("wisdom.rung", "wisdom.owner"):
+                _groups += [(_ga, _g) for _g in _by_ea.get((_ce, _ga), [])]
+            for _ga2, (_did2, _vtext2, _trust2, _prov2, _tt2) in _groups:
+                if _did2 == _c["did"]:
+                    continue
+                _tt_dt = _parse_ts(_tt2)
+                if _tt_dt is None or (_best_dt is not None and _tt_dt <= _best_dt):
+                    continue
+                _qual = False
+                if (_vtext2 == _cvtext and trust_rank(_trust2) >= _sys_rank
+                        and ((_prov2.get("source_ref")
+                              and _prov2["source_ref"] != _csr)
+                             or _prov2.get("harness_id")
+                             != _c["provenance"].get("harness_id"))):
+                    _qual = True  # (a) independent same-value corroboration
+                if (_ga2 in ("wisdom.rung", "wisdom.owner")
+                        and trust_for_channel(_prov2.get("channel", "")) == "user"):
+                    _qual = True  # (b) explicit user confirmation datom
+                if _qual:
+                    _best, _best_dt = _tt2, _tt_dt
+            if _csr and _csr in _checks:
+                _src_verified[_c["did"]] = True
+                _ct_dt = _parse_ts(_checks[_csr])
+                if _ct_dt is not None and (_best_dt is None or _ct_dt > _best_dt):
+                    _best, _best_dt = _checks[_csr], _ct_dt
+            _corr_best[_c["did"]] = _best
     _valid_time = (as_of or {}).get("valid_time")
     _trust_min_rank = trust_rank(_trust_min) if _trust_min else None
     deliverable = []
@@ -514,8 +577,10 @@ def recall(log, req, now=None):
         c["fresh"] = freshness_of(
             c["content"].get("valid_from"), c["content"].get("valid_to"), t_eval,
             tx_time=tx_times.get(c["tx_seq"]),
-            source_ref=c["provenance"].get("source_ref"),
-            ttl_days=_TTL_DAYS.get(rung))
+            source_ref=(None if _src_verified.get(c["did"])
+                        else c["provenance"].get("source_ref")),
+            ttl_days=_TTL_DAYS.get(rung),
+            last_corroboration=_corr_best.get(c["did"]))
         if _valid_time is not None:
             _vf_dt = _parse_ts(c["content"].get("valid_from"))
             if _vf_dt is not None and _vf_dt > _parse_ts(t_eval):
@@ -1055,9 +1120,10 @@ def forget(log, req, now=None):
     if not isinstance(sel, dict):
         raise WisdomError(INVALID_REQUEST, "selectors must be an object")
     if not any(sel.get(k) is not None for k in
-               ("datom_ids", "entity", "attribute", "older_than", "blob_hashes")):
+               ("datom_ids", "entity", "attribute", "older_than", "blob_hashes",
+                "valid_time_range")):
         raise WisdomError(INVALID_REQUEST,
-                          "selectors need datom_ids, entity, attribute, older_than or blob_hashes")
+                          "selectors need datom_ids, entity, attribute, older_than, blob_hashes or valid_time_range")
     _ids = sel.get("datom_ids") or []
     if not isinstance(_ids, list) or not all(isinstance(x, str) for x in _ids):
         raise WisdomError(INVALID_REQUEST, "selectors.datom_ids must be a list of strings")
@@ -1084,6 +1150,18 @@ def forget(log, req, now=None):
         _add([r[0] for r in log.conn.execute(
             "SELECT d.id FROM datom d JOIN tx t ON t.tx_seq = d.tx_seq"
             " WHERE d.op='assert' AND t.tx_time < ?", (sel["older_than"],))])
+    _vr = sel.get("valid_time_range")
+    if _vr is not None:
+        if (not isinstance(_vr, list) or len(_vr) != 2
+                or not all(isinstance(x, str) and _parse_ts(x) is not None for x in _vr)):
+            raise WisdomError(INVALID_REQUEST,
+                              "selectors.valid_time_range must be two ISO timestamps")
+        _vf_dt, _vt_dt = _parse_ts(_vr[0]), _parse_ts(_vr[1])
+        for _did, _vfrom, _vto in log.conn.execute(
+                "SELECT id, valid_from, valid_to FROM datom WHERE op='assert'"):
+            _a_dt, _b_dt = _parse_ts(_vfrom), _parse_ts(_vto)
+            if (_a_dt is None or _a_dt <= _vt_dt) and (_b_dt is None or _b_dt >= _vf_dt):
+                _add([_did])  # validity-window overlap
     _hashes = sel.get("blob_hashes") or []
     if not isinstance(_hashes, list) or not all(
             isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h) for h in _hashes):
@@ -1133,6 +1211,12 @@ def forget(log, req, now=None):
             raise WisdomError(LEGAL_HOLD,
                               f"legal hold blocks erasure of: {held}")
 
+    def _backup_days():
+        try:
+            return int(log.get_meta("retention.backup_lifetime_days", "30"))
+        except (TypeError, ValueError):
+            return 30
+
     def _receipt(status, **kw):
         base = {"status": status, "mode": mode, "dry_run": dry_run,
                 "tx_seq": None, "redaction_id": None, "redaction_ids": [],
@@ -1140,6 +1224,7 @@ def forget(log, req, now=None):
                 "blobs_shredded": 0, "indexes_purged": [],
                 "remaining_copies": ["log", "exports"],
                 "plaintext_limitation": True, "verified_at": None,
+                "backup_lifetime_days": _backup_days(),
                 "verification": None, "affected_datoms": 0,
                 "log_head": log.head()}
         base.update(kw)

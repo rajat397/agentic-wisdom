@@ -183,6 +183,66 @@ def test_conflict_sides_never_collapse(project):
     assert all(i["authority"]["verdict"] == "deny" for i in page["items"])
 
 
+# --- Deferred-item completions: corroboration scan + source checks (8.10) ---
+
+def _seed_at(log, text, key, entity, now, when, source_ref=None):
+    req = {
+        "protocol_version": "0.1", "idempotency_key": f"wp4-{key}",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": entity, "a": "wisdom.fact.claim", "v": text}],
+    }
+    if source_ref:
+        req["source_ref"] = source_ref
+    return checkpoint(log, req, now=when)["accepted"][0]
+
+
+def test_corroboration_defeats_ttl_stale(project):
+    log = TxLog.open(project)
+    old = "2026-08-01T00:00:00.000000Z"
+    tid = _seed_at(log, "port corroborated fact", "corr1", "fact:corr", NOW, old)
+    commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-commit-corr",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [tid], "target_rung": "belief",
+        "rationale": "test",
+    }, now=old)
+    # Independent user assert of the same value, different source_ref (8.10a).
+    _seed_at(log, "port corroborated fact", "corr2", "fact:corr", NOW, NOW,
+             source_ref="src:independent")
+    item = _recall(log)["items"][0]
+    assert item["freshness"]["state"] == "fresh"
+    assert item["authority"]["verdict"] == "rely"
+
+
+def test_source_check_clears_unverified(project):
+    log = TxLog.open(project)
+    tid = _seed_at(log, "port sourced fact", "src1", "fact:src", NOW, NOW,
+                   source_ref="src:x")
+    commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-commit-src",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [tid], "target_rung": "belief",
+        "rationale": "test",
+    }, now=NOW)
+    item = _recall(log)["items"][0]
+    assert item["freshness"]["state"] == "unverified"
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-srccheck-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "source:x", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:x", "ok": True}}],
+    }, now=NOW)
+    item = _recall(log)["items"][0]
+    assert item["freshness"]["state"] == "fresh"
+    assert item["authority"]["verdict"] == "rely"
+
+
 # --- WP4 review fixes (adversarial findings 1-10) ---
 
 def test_cursor_expiry_from_request_clock(project):

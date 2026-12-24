@@ -139,10 +139,9 @@ def _parse_ts(value):
 
 def freshness_of(valid_from, valid_to, now, *, tx_time=None, source_ref=None,
                  ttl_days=None, last_corroboration=None):
-    # Spec 8.10, first matching row wins. Shortcut: no offline source-check
-    # registry in this slice, so any cited source_ref is unverified, and
-    # last_corroboration defaults to the item's own tx_time (corroboration
-    # scan is WP4-S2); wisdom.expires_at has no storage yet (valid_to only).
+    # Spec 8.10, first matching row wins. Callers pass last_corroboration
+    # from the corroboration scan and source_ref=None when a recorded
+    # offline source check exists; wisdom.expires_at has no storage yet.
     t_eval = _parse_ts(now) or datetime.now(timezone.utc)
     vf, vt = _parse_ts(valid_from), _parse_ts(valid_to)
     tx_dt = _parse_ts(tx_time)

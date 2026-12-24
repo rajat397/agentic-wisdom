@@ -340,3 +340,88 @@ def test_tombstone_shape_and_receipt_redaction_id(project):
     assert v["reason_class"] == "user_request"
     assert v["redaction_id"]
     assert out["redaction_id"] == v["redaction_id"]
+
+
+# --- Deferred completions: C-506 gaps, C-507 lifetime, holds travel, range ---
+
+def test_c506_no_silent_gaps(project):
+    log = TxLog.open(project)
+    a = _seed(log, text="port gap one", key="g1", entity="fact:g1")
+    b = _seed(log, text="port gap two", key="g2", entity="fact:g2")
+    forget(log, _forget_req(selectors={"datom_ids": [a]}), now=NOW)
+    forget(log, _forget_req(idempotency_key="wp5-forget-0202", mode="expire",
+                             selectors={"datom_ids": [b]}), now=NOW)
+    (n1,) = log.conn.execute(
+        "SELECT count(*) FROM datom WHERE op='redact'"
+        " AND json_extract(v_json,'$.original_id') = ?", (a,)).fetchone()
+    (n2,) = log.conn.execute(
+        "SELECT count(*) FROM datom WHERE op='retract'"
+        " AND json_extract(v_json,'$') = ?", (b,)).fetchone()
+    assert n1 == 1 and n2 == 1  # every erased position has a tombstone
+    assert log.verify_chain() is None
+
+
+def test_c507_receipt_backup_lifetime(project):
+    log = TxLog.open(project)
+    tid = _seed(log, text="port backup fact", key="bk1", entity="fact:bk")
+    out = forget(log, _forget_req(selectors={"datom_ids": [tid]}), now=NOW)
+    assert out["backup_lifetime_days"] == 30
+    assert out["remaining_copies"] == ["log"]
+    log2_dir = project.parent / "bk2"
+    log2 = TxLog.open(log2_dir)
+    log2.set_meta("retention.backup_lifetime_days", "7")
+    tid2 = _seed(log2, text="port backup two", key="bk2", entity="fact:bk2")
+    out2 = forget(log2, _forget_req(selectors={"datom_ids": [tid2]}), now=NOW)
+    assert out2["backup_lifetime_days"] == 7
+
+
+def test_legal_holds_travel_in_export(tmp_path):
+    from wisdom.portability import import_export
+    src = TxLog.open(tmp_path / "src")
+    tid = _seed(src, text="port held travel", key="ht1", entity="fact:ht")
+    set_legal_hold(src, [tid])
+    out = tmp_path / "exp"
+    export_log(src, str(out))
+    src.close()
+    dst = TxLog.open(tmp_path / "dst")
+    import_export(dst, str(out), role="owner", principal="user:rajat",
+                  session="session:imp")
+    with pytest.raises(WisdomError) as err:
+        forget(dst, _forget_req(selectors={"datom_ids": [tid]}), now=NOW)
+    assert err.value.code == "WISDOM_E_LEGAL_HOLD"
+
+
+def test_selector_valid_time_range(project):
+    log = TxLog.open(project)
+    def seedw(text, key, entity, vf, vt):
+        obs = {"e": entity, "a": "wisdom.fact.claim", "v": text}
+        if vf:
+            obs["valid_from"] = vf
+        if vt:
+            obs["valid_to"] = vt
+        return checkpoint(log, {
+            "protocol_version": "0.1", "idempotency_key": f"wp5-seed-{key}",
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1"},
+            "boundary": "stop", "channel": "user_message",
+            "observations": [obs],
+        }, now=NOW)["accepted"][0]
+    seedw("port window one", "w1", "fact:w1", "2026-01-01T00:00:00Z",
+          "2026-03-01T00:00:00Z")
+    seedw("port window two", "w2", "fact:w2", "2026-05-01T00:00:00Z",
+          "2026-07-01T00:00:00Z")
+    seedw("port window three", "w3", "fact:w3", None, None)
+    out = forget(log, _forget_req(selectors={
+        "valid_time_range": ["2026-04-01T00:00:00Z", "2026-06-01T00:00:00Z"]}),
+        now=NOW)
+    # overlap semantics: May-Jul overlaps; unbounded overlaps everything;
+    # Jan-Mar ends before the window.
+    assert out["affected_datoms"] == 2
+    # Jan-Mar window ends before the range: no tombstone for it. (It is also
+    # expired at NOW, so recall alone cannot prove non-erasure.)
+    (n,) = log.conn.execute(
+        "SELECT count(*) FROM datom WHERE op='redact'"
+        " AND json_extract(v_json,'$.original_id') IN"
+        " (SELECT id FROM datom WHERE e='fact:w1')").fetchone()
+    assert n == 0
+    assert _recall_texts(log) == []

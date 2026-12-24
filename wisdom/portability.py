@@ -92,6 +92,8 @@ def _project_id(log):
 def export_log(log, out_dir):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    _holds = sorted(k[len("legal_hold:"):] for (k,) in log.conn.execute(
+        "SELECT key FROM meta WHERE key LIKE 'legal_hold:%'"))
     _redacted_ids = set()
     for (_vtext,) in log.conn.execute(
             "SELECT v_json FROM datom WHERE op='redact'"):
@@ -136,7 +138,7 @@ def export_log(log, out_dir):
         "tx_count": len(lines),
         "schema_versions": ["1"],
         "tokenizer": "approx:chars/4",
-        "blobs": blobs,
+        "blobs": blobs, "legal_holds": _holds,
     }, indent=2) + "\n", encoding="utf-8")
     return {"status": "ok", "txs": len(lines), "out": str(out)}
 
@@ -156,6 +158,10 @@ def verify_export(out_dir):
         return {"ok": False, "bad_tx": None, "reason": f"manifest unreadable: {err}", "txs": 0}
     if not isinstance(manifest.get("project_id"), str) or not manifest["project_id"]:
         return {"ok": False, "bad_tx": None, "reason": "manifest missing project_id", "txs": 0}
+    _lh = manifest.get("legal_holds")
+    if _lh is not None and (not isinstance(_lh, list)
+                            or not all(isinstance(x, str) for x in _lh)):
+        return {"ok": False, "bad_tx": None, "reason": "manifest legal_holds malformed", "txs": 0}
     lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
     if manifest.get("tx_count") != len(lines):
         return {"ok": False, "bad_tx": None, "reason": "manifest tx_count mismatch", "txs": len(lines)}
@@ -277,6 +283,12 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
 
     if bound is None and manifest_project:
         log.set_meta("project_id", manifest_project)
+    for _hid in manifest.get("legal_holds") or []:
+        if log.conn.execute("SELECT 1 FROM datom WHERE id = ?", (_hid,)).fetchone():
+            log.conn.execute(
+                "INSERT INTO meta (key, value) VALUES (?, '1')"
+                " ON CONFLICT(key) DO NOTHING", (f"legal_hold:{_hid}",))
+    log.conn.commit()
 
     # Copy verified blobs into the destination.
     blob_src = out / "blobs" / "sha256"
