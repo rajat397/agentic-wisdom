@@ -8,12 +8,13 @@ and derived views can be dropped and rebuilt from here. Sequence order is
 import hashlib
 import json
 import sqlite3
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .canonical import canonical_bytes
 from .datom import datom_id
-from .errors import IDEMPOTENCY_MISMATCH, STORAGE, WisdomError
+from .errors import IDEMPOTENCY_MISMATCH, LEASE_LOST, STORAGE, WisdomError
 from .keys import decrypt_value, encrypt_value, load_or_create_master
 
 TX_DOMAIN = b"wisdom-tx-v1\n"
@@ -52,9 +53,19 @@ CREATE TABLE IF NOT EXISTS datom_keys (
     datom_id TEXT PRIMARY KEY,
     wrapped  TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_datom_ea ON datom(e, a, tx_seq);
+CREATE INDEX IF NOT EXISTS idx_datom_op ON datom(op, tx_seq);
+CREATE INDEX IF NOT EXISTS idx_datom_a ON datom(a, tx_seq);
 CREATE TABLE IF NOT EXISTS imported_datoms (
     datom_id  TEXT PRIMARY KEY,
     imported_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS leases (
+    id            INTEGER PRIMARY KEY CHECK (id = 1),
+    lease_id      TEXT NOT NULL,
+    holder        TEXT NOT NULL,
+    expires_at    TEXT NOT NULL,
+    fencing_token INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS tx_datom (
     tx_seq   INTEGER NOT NULL REFERENCES tx(tx_seq),
@@ -120,6 +131,20 @@ CREATE TABLE IF NOT EXISTS view_head (
 );
 """
 
+
+def _parse_ts(value):
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        try:
+            dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
 
 def _search_text(content):
     """What a datom contributes to the full-text view."""
@@ -202,9 +227,9 @@ class TxLog:
             import secrets as _secrets
 
             log.conn.execute(
-                "INSERT INTO meta (key, value) VALUES ('cursor_secret', ?)",
+                "INSERT OR IGNORE INTO meta (key, value) VALUES ('cursor_secret', ?)",
                 (_secrets.token_hex(32),),
-            )
+            )  # concurrent first-open: loser ignores the winner's secret
         if log.get_meta("enc_version") != "1":
             log._migrate_encrypt()
         if not log.conn.execute("SELECT 1 FROM view_head WHERE view='fts'").fetchone():
@@ -224,6 +249,9 @@ class TxLog:
         self.conn.commit()  # flush schema/secret implicit tx before explicit BEGIN
         self.conn.execute("BEGIN IMMEDIATE")
         try:
+            if self.get_meta("enc_version") == "1":
+                self.conn.rollback()
+                return False
             self.conn.execute("DROP TRIGGER IF EXISTS datom_no_update")
             for did, ctext in self.conn.execute(
                     "SELECT id, content FROM datom ORDER BY tx_seq").fetchall():
@@ -253,6 +281,75 @@ class TxLog:
             raise
         self.conn.execute("VACUUM")
 
+    def _lease_row(self):
+        return self.conn.execute(
+            "SELECT lease_id, holder, expires_at, fencing_token"
+            " FROM leases WHERE id = 1").fetchone()
+
+    def acquire_lease(self, holder, ttl_seconds=30, now=None):
+        """Take the singleton writer lease (12.3). Token increases
+        monotonically per acquisition; a live lease held by another
+        holder raises LEASE_LOST. Returns the lease dict."""
+        from datetime import timedelta
+        now = now or utc_now()
+        self.conn.commit()
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = self._lease_row()
+            if row and _parse_ts(row[2]) and _parse_ts(row[2]) > _parse_ts(now) \
+                    and row[1] != holder:
+                raise WisdomError(LEASE_LOST,
+                                  f"lease held by {row[1]} until {row[2]}")
+            _hw = int(self.get_meta("lease_token_highwater", "0") or 0)
+            token = max(_hw, row[3] if row else 0) + 1
+            expires = (_parse_ts(now) + timedelta(seconds=ttl_seconds))
+            expires_at = expires.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            lease_id = uuid.uuid4().hex
+            self.conn.execute(
+                "INSERT OR REPLACE INTO leases (id, lease_id, holder, expires_at,"
+                " fencing_token) VALUES (1, ?, ?, ?, ?)",
+                (lease_id, holder, expires_at, token))
+            self.conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value)"
+                " VALUES ('lease_token_highwater', ?)", (str(token),))
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        return {"lease_id": lease_id, "holder": holder,
+                "expires_at": expires_at, "fencing_token": token}
+
+    def renew_lease(self, lease, ttl_seconds=30, now=None):
+        """Extend a held lease; stale/expired leases raise LEASE_LOST."""
+        from datetime import timedelta
+        now = now or utc_now()
+        lid, tok = lease["lease_id"], lease["fencing_token"]
+        self.conn.commit()
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = self._lease_row()
+            if (not row or row[0] != lid or row[3] != tok
+                    or not (_parse_ts(row[2]) and _parse_ts(row[2]) > _parse_ts(now))):
+                raise WisdomError(LEASE_LOST, "lease no longer held")
+            expires_at = (_parse_ts(now) + timedelta(seconds=ttl_seconds)) \
+                .strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            self.conn.execute(
+                "UPDATE leases SET expires_at = ? WHERE id = 1", (expires_at,))
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        return {"lease_id": lid, "holder": row[1],
+                "expires_at": expires_at, "fencing_token": tok}
+
+    def release_lease(self, lease):
+        cur = self.conn.execute(
+            "DELETE FROM leases WHERE id = 1 AND lease_id = ?"
+            " AND fencing_token = ?",
+            (lease["lease_id"], lease["fencing_token"]))
+        self.conn.commit()
+        return cur.rowcount == 1
+
     def head(self):
         row = self.conn.execute(
             "SELECT tx_digest FROM tx ORDER BY tx_seq DESC LIMIT 1"
@@ -266,6 +363,15 @@ class TxLog:
         tx_time = now or utc_now()
         self.conn.execute("BEGIN IMMEDIATE")
         try:
+            if lease_token is not None:
+                _tok = (lease_token["fencing_token"]
+                        if isinstance(lease_token, dict) else lease_token)
+                _lrow = self._lease_row()
+                _exp = _parse_ts(_lrow[2]) if _lrow else None
+                if (not _lrow or _lrow[3] != _tok or _exp is None
+                        or _exp <= _parse_ts(tx_time)):
+                    raise WisdomError(LEASE_LOST,
+                                      "stale or expired lease token")
             ids = [datom_id(d) for d in datoms]
             request_digest = hashlib.sha256(
                 b"wisdom-idem-v1\n" + canonical_bytes({"op": op, "datoms": ids})

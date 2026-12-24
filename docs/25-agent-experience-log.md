@@ -318,3 +318,21 @@ for current count).
 **Would the ideal state have helped?** Yes: §11.3's hierarchy made the
 key-destruction semantics precise before any code, and C-503's
 "decryption fails; chain verifies" was executable as written.
+
+## 2026-12-25 — WP6: leases, concurrency, perf measurement
+
+**What happened.** Implemented the §12.3 writer lease (singleton row,
+monotonic fencing token with persistent high-water mark, TTL renew/release)
+with fencing enforced inside `append`'s transaction; tokenless appends stay
+legal for the single-writer slice. The C-601 subprocess test immediately
+found a real pre-existing race: concurrent first-open collided on
+`cursor_secret` insert — fixed with `INSERT OR IGNORE` plus in-transaction
+migration recheck. Perf harness (`wisdom/perf.py`) seeded 100k datoms:
+recall p95 measured 832 ms unindexed → 347 ms with `e/a` indexes → **141.8 ms**
+with an `op` index (append p95 4.7 ms). NFR-1/NFR-3 pass at 10^5; the D6
+Rust trigger is recorded as NOT fired (D14 proposal in docs/06): the binding
+constraint was missing indexes, not the language. 240 tests green.
+
+**Would the ideal state have helped?** Yes: C-601's "N=10 sessions" bar made
+the first-open race visible on first run; §3.2's numeric targets turned
+"is Python fast enough?" from an opinion into three measurements.

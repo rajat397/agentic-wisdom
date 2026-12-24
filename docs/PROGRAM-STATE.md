@@ -62,7 +62,7 @@ implementation + eval standard, not a private utility.
 
 ## Next move
 
-**WP6 — concurrency, leases, scale measurement** (docs/24 §WP6; depends WP3b, parallel-capable): lease acquire/renew/fence in `append` (C-601/602/603/606), perf harness with p95 at 10^5–10^6 datoms, D6 Rust-trigger verdict on numbers. Parallel/consuming next: WP7 second harness (Claude Code hooks, consent-gated) + A→B→A demo; WP9 outcome loop needs WP6/WP7 numbers only for WP10.
+**WP7 — second harness live + opencode adapter completeness** (docs/24 §WP7; depends WP1, WP4 brief shape — both landed): Claude Code hooks install (**consent-gated** global-config step), A→B→A portability demo on real logs (R1 gate evidence), opencode spawn/tool-output wiring, hook tier-fallback resolution. Parallel: WP9 outcome-loop instrumentation foundations already landed with WP2/WP4.
 
 ## Resume pointers
 

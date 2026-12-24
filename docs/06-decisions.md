@@ -70,6 +70,12 @@ Append-only. Each entry: date, decision, reason, and what would reopen it.
   first-principles agent drive better, and to make better informed decisions
   and execution. Agents inform; the first-principles agent decides and stays
   accountable for the result. Reopen never.
+- **D14 (2026-12-25, proposal — user confirmation requested): D6 Rust trigger
+  NOT fired.** Measured at 10^5 datoms (bench/perf_results.md): recall p95
+  141.8 ms (target ≤200), append p95 4.7 ms (target ≤50). The binding
+  constraint was missing SQLite indexes, not the language. Reopen if a
+  future run at 10^6 datoms or a single-binary distribution requirement
+  fires a D6 trigger. Python remains the reference implementation.
 
 ## Pending (defaults set, user confirmation needed)
 
