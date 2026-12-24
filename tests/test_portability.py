@@ -72,7 +72,10 @@ def test_imported_trust_capped_until_endorsed(project):
                   "idempotency_key": "endorse-1", "project_id": "project:test"})
     item2 = _recall_item(dst)
     assert item2["effective_trust"] == "user"
-    assert item2["authority"]["verdict"] == "rely"
+    # Endorsement raises effective trust; rung is still observation, so the
+    # 8.7 truth table holds at caution/observation_only (not rely).
+    assert item2["authority"]["verdict"] == "caution"
+    assert item2["authority"]["reason_codes"] == ["observation_only"]
 
 
 def test_import_requires_owner(project):

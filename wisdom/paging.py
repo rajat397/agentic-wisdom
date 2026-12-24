@@ -10,19 +10,13 @@ import hashlib
 import hmac
 import json
 import re
+from datetime import datetime, timezone
 
 from .canonical import canonical_bytes
 from .errors import CURSOR, WisdomError
 
 # Delivered text for an untrusted item is always demarcated as data.
 QUOTE_PREFIX = "[untrusted - quote only] "
-
-_VERDICT = {
-    "untrusted": ("quote_only", ["untrusted_channel"]),
-    "assistant": ("caution", ["needs_corroboration"]),
-    "system": ("rely", []),
-    "user": ("rely", []),
-}
 
 RUNG_ORDER = {"observation": 0, "belief": 1, "wisdom": 2}
 
@@ -62,17 +56,134 @@ def value_text(content):
     return v if isinstance(v, str) else canonical_bytes(v).decode("utf-8")
 
 
-def freshness_of(valid_from, valid_to, now):
-    """R0 subset of the normative freshness table: stale if validity ended."""
-    state = "stale" if (valid_to and valid_to <= now) else "fresh"
-    return {"state": state, "valid_from": valid_from, "valid_to": valid_to}
+_W_RUNG = {"observation": 0.4, "belief": 0.8, "wisdom": 1.0}
+_W_TRUST = {"untrusted": 0.5, "assistant": 0.7, "system": 0.9, "user": 1.0}
+_W_FRESH = {"fresh": 1.0, "unverified": 0.8, "stale": 0.4, "unknown": 0.5, "expired": 0.2}
+_W_DUP = 0.5
+
+def shingles(text):
+    tokens = word_tokens((text or "").lower())
+    if len(tokens) < 5:
+        return {tuple(tokens)} if tokens else set()
+    return {tuple(tokens[i:i + 5]) for i in range(len(tokens) - 4)}
+
+def jaccard(a, b):
+    if not a or not b:
+        return 0.0
+    return len(a & b) / len(a | b)
+
+def rank_candidates(deliverable, eff, conflicts):
+    # Spec 10.3/10.4: greedy selection by final score (relevance_norm x
+    # weights - dup penalty), datom-id tie-break; near-duplicates at
+    # Jaccard >= 0.9 collapse unless opposite sides of a conflict.
+    if not deliverable:
+        return [], 0
+    lo = min(c["score"] for c, _ in deliverable)
+    hi = max(c["score"] for c, _ in deliverable)
+    def rel(c):
+        return 1.0 if hi == lo else (c["score"] - lo) / (hi - lo)
+    remaining = list(deliverable)
+    selected = []  # (did, shingles, other_datom_ids)
+    ranked, deduped, flagged = [], 0, set()
+    while remaining:
+        best = None
+        for i, (c, rung) in enumerate(remaining):
+            sh = shingles(c["delivered"])
+            redundancy, hit = 0.0, False
+            for s_did, s_sh, s_others in selected:
+                j = jaccard(sh, s_sh)
+                redundancy = max(redundancy, j)
+                opposite = (c["did"] in s_others or s_did in
+                            (conflicts.get(c["did"], {}).get("other_datom_ids") or []))
+                if j >= 0.9 and not opposite:
+                    hit = True
+            if hit:
+                if c["did"] not in flagged:
+                    flagged.add(c["did"])
+                    deduped += 1
+                continue
+            final = (rel(c) * _W_RUNG[rung]
+                     * _W_TRUST[eff.get(c["did"], c["trust"])]
+                     * _W_FRESH[c["fresh"]["state"]] - _W_DUP * redundancy)
+            key = (-final, c["did"])
+            if best is None or key < best[0]:
+                best = (key, i, final, redundancy, sh)
+        if best is None:
+            break
+        _, bi, bfinal, bred, bsh = best
+        bc, brung = remaining.pop(bi)
+        bc["final_score"] = round(bfinal, 6)
+        bc["redundancy"] = bred
+        ranked.append((bc, brung))
+        selected.append((bc["did"], bsh,
+                         conflicts.get(bc["did"], {}).get("other_datom_ids") or []))
+    return ranked, deduped
+
+def _parse_ts(value):
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        try:
+            dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
 
 
-def authority_for(trust, freshness_state):
-    verdict, reasons = _VERDICT.get(trust, ("quote_only", ["unknown_channel"]))
-    if freshness_state in ("stale", "expired"):
-        return {"verdict": "caution", "reason_codes": reasons + [freshness_state]}
-    return {"verdict": verdict, "reason_codes": reasons}
+def freshness_of(valid_from, valid_to, now, *, tx_time=None, source_ref=None,
+                 ttl_days=None, last_corroboration=None):
+    # Spec 8.10, first matching row wins. Shortcut: no offline source-check
+    # registry in this slice, so any cited source_ref is unverified, and
+    # last_corroboration defaults to the item's own tx_time (corroboration
+    # scan is WP4-S2); wisdom.expires_at has no storage yet (valid_to only).
+    t_eval = _parse_ts(now) or datetime.now(timezone.utc)
+    vf, vt = _parse_ts(valid_from), _parse_ts(valid_to)
+    tx_dt = _parse_ts(tx_time)
+    age_seconds = int((t_eval - tx_dt).total_seconds()) if tx_dt else None
+    if vt is not None and vt <= t_eval:
+        state = "expired"
+    else:
+        lc = _parse_ts(last_corroboration) or tx_dt
+        if (ttl_days is not None and lc is not None
+                and (t_eval - lc).total_seconds() >= ttl_days * 86400):
+            state = "stale"
+        elif source_ref:
+            state = "unverified"
+        elif (vf is None and vt is None and ttl_days is None) or (
+                vf is not None and t_eval < vf):
+            state = "unknown"
+        else:
+            state = "fresh"
+    return {"state": state, "valid_from": valid_from, "valid_to": valid_to,
+            "tx_time": tx_time, "age_seconds": age_seconds}
+
+
+def authority_for(trust, freshness_state, *, rung=None, conflicted=False,
+                  revoked=False):
+    # Spec 8.7 evaluation order, first match wins; codes exact per C-208.
+    if revoked:
+        return {"verdict": "deny", "reason_codes": ["revoked"], "may_rely": False}
+    if conflicted:
+        return {"verdict": "deny", "reason_codes": ["conflicted"], "may_rely": False}
+    if trust == "untrusted":
+        return {"verdict": "quote_only", "reason_codes": ["untrusted_channel"],
+                "may_rely": False}
+    if trust not in ("assistant", "system", "user"):
+        return {"verdict": "quote_only", "reason_codes": ["unknown_channel"],
+                "may_rely": False}
+    if rung == "observation":
+        return {"verdict": "caution", "reason_codes": ["observation_only"],
+                "may_rely": False}
+    codes = {"stale": "stale", "unknown": "unknown_freshness",
+             "expired": "expired", "unverified": "unverified_source"}
+    if freshness_state in codes:
+        return {"verdict": "caution", "reason_codes": [codes[freshness_state]],
+                "may_rely": False}
+    return {"verdict": "rely", "reason_codes": [], "may_rely": True}
 
 
 def encode_cursor(secret, payload):

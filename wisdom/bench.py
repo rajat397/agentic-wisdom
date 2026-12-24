@@ -95,7 +95,7 @@ def run_scenario(scenario, project_dir, now=None, session="session:bench",
                 import json
 
                 c = json.loads(content)
-                if freshness_of(c.get("valid_from"), c.get("valid_to"), now)["state"] == "stale":
+                if freshness_of(c.get("valid_from"), c.get("valid_to"), now)["state"] in ("stale", "expired"):
                     base_stale += 1
                 if trust == "untrusted":
                     base_untrusted += 1

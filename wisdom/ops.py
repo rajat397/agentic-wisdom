@@ -5,7 +5,7 @@ import json
 import re
 
 from .canonical import canonical_bytes
-from .channel import endorse_ceiling, trust_for_channel
+from .channel import TRUST_ORDER, endorse_ceiling, trust_for_channel, trust_rank
 from .errors import (
     AS_OF_FUTURE,
     BLOB_TOO_LARGE,
@@ -32,6 +32,7 @@ from .paging import (
     RUNG_ORDER,
     authority_for,
     freshness_of,
+    rank_candidates,
     decode_cursor,
     encode_cursor,
     fts_query,
@@ -51,6 +52,21 @@ INLINE_CAP_BYTES = 16 * 1024
 _BOUNDARIES = {"session_start", "prompt_submit", "pre_compact", "stop",
                "subagent_stop", "tool_output", "ttl_tick", "user_request"}
 _TIERS = {"always", "on_demand", "background"}
+# Spec 11.1 default TTLs by rung (days since last corroboration);
+# wisdom has none. Session-task/handoff/blob rows are not datom rungs.
+_TTL_DAYS = {"observation": 7, "belief": 90}
+# Authority plumbing is never deliverable content (10.7 items are beliefs).
+_META_ATTRS = {"wisdom.rung", "wisdom.promotion.basis", "wisdom.owner",
+               "wisdom.supersedes", "wisdom.trust.endorse", "wisdom.conflict.rule"}
+# Spec 9.9 envelope reserve (tokens), spent before item budget.
+_RESERVE = {"always": 32, "on_demand": 64, "background": 64}
+
+def _epoch_seconds(ts):
+    from datetime import datetime, timezone
+    dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return int(dt.timestamp())
 
 
 def _validate_envelope(req):
@@ -265,26 +281,51 @@ def recall(log, req, now=None):
 
     _validate_envelope(req)
     _check_project(log, req)
-    text = (req.get("query") or {}).get("text")
-    if not text:
-        raise WisdomError(INVALID_REQUEST, "query.text is required in the R0 slice")
-    tier = req.get("tier", "on_demand")
+    query = req.get("query") or {}
+    if not isinstance(query, dict) or not any(
+            query.get(k) for k in ("text", "entities", "attributes", "kinds", "rungs")):
+        raise WisdomError(INVALID_REQUEST, "query needs at least one selector")
+    text = query.get("text")
+    if "tier" not in req or req["tier"] is None:
+        raise WisdomError(INVALID_REQUEST, "tier is required")
+    tier = req["tier"]
     if not isinstance(tier, str) or tier not in _TIERS:
         raise WisdomError(INVALID_REQUEST, f"unknown tier {tier!r}")
-    max_tokens = _validate_budget(req.get("budget"), 2000)
-    max_items = (req.get("budget") or {}).get("max_items", 50)
+    if not isinstance(req.get("budget"), dict):
+        raise WisdomError(INVALID_REQUEST, "budget is required")
+    max_tokens = _validate_budget(req["budget"], 2000)
+    max_items = req["budget"].get("max_items", 50)
+    per_item_cap = req["budget"].get("per_item_max_tokens")
+    if per_item_cap is not None and (not isinstance(per_item_cap, int)
+                                     or isinstance(per_item_cap, bool) or per_item_cap < 16):
+        raise WisdomError(INVALID_BUDGET,
+                          "budget.per_item_max_tokens must be an integer >= 16")
+    eff_max_tokens = max(0, max_tokens - _RESERVE[tier])  # 9.9 reserve spent first
+    _trust_min = req.get("trust_min")
+    if _trust_min is not None and _trust_min not in TRUST_ORDER:
+        raise WisdomError(INVALID_REQUEST, f"unknown trust_min {_trust_min!r}")
     if not isinstance(max_items, int) or isinstance(max_items, bool) or max_items < 1:
         raise WisdomError(INVALID_BUDGET, "budget.max_items must be an integer >= 1")
     now = now or utc_now()
     secret = log.conn.execute(
         "SELECT value FROM meta WHERE key='cursor_secret'"
     ).fetchone()[0]
+    query_hash = hashlib.sha256(canonical_bytes(query)).hexdigest()[:16]
     offset = 0
+    watermark = None
     if req.get("cursor"):
         payload = decode_cursor(secret, req["cursor"])
-        if payload.get("q") != text:
-            raise WisdomError(CURSOR, "cursor belongs to a different query")
-        offset = int(payload.get("o", 0))
+        if "query_hash" in payload:  # v2 cursor (10.8)
+            if payload.get("query_hash") != query_hash:
+                raise WisdomError(CURSOR, "cursor belongs to a different query")
+            if payload.get("exp") is not None and payload["exp"] < _epoch_seconds(now):
+                raise WisdomError(CURSOR, "cursor expired")
+            watermark = payload.get("watermark")
+            offset = int(payload.get("offset", 0))
+        else:  # legacy {q, o} cursor
+            if payload.get("q") != text:
+                raise WisdomError(CURSOR, "cursor belongs to a different query")
+            offset = int(payload.get("o", 0))
 
     as_of = req.get("as_of")
     if as_of is not None:
@@ -308,6 +349,8 @@ def recall(log, req, now=None):
                                   f"as_of tx_seq {as_of_seq} is beyond log head {max_seq}")
     else:
         as_of_seq = None
+    # t_eval is the pinned valid_time when asked, else the request clock (8.10).
+    t_eval = (as_of or {}).get("valid_time") or now
     imported = imported_ids(log)
     eff = effective_trusts(log, as_of_seq)
     # The projection is a pure function of the log prefix [1..s]: retracts and
@@ -334,8 +377,8 @@ def recall(log, req, now=None):
     ):
         if as_of_seq is None or sup_seq <= as_of_seq:
             superseded.update(json.loads(vtext))
-    match = fts_query(text)
-    if as_of_seq is not None:
+    match = fts_query(text) if text else None
+    if text and as_of_seq is not None:
         # An as-of answer is a pure function of the log prefix, but the FTS
         # view reflects current erasure - so query the log directly (scan;
         # fine at slice scale).
@@ -346,7 +389,7 @@ def recall(log, req, now=None):
             f" WHERE tx_seq <= ? AND ({clause})",
             (as_of_seq, *[f"%{tok}%" for tok in tokens]),
         ).fetchall()
-    else:
+    elif text:
         rows = [] if match is None else log.conn.execute(
             "SELECT d.id, d.content, d.trust, d.provenance, d.tx_seq, bm25(fts)"
             " FROM fts JOIN fts_doc fd ON fts.rowid = fd.rowid"
@@ -354,15 +397,38 @@ def recall(log, req, now=None):
             " WHERE fts MATCH ? ORDER BY bm25(fts)",
             (match,),
         ).fetchall()
+    else:
+        # Selector-only query: exact matching over live asserts (10.3).
+        rows = log.conn.execute(
+            "SELECT id, content, trust, provenance, tx_seq, 0 FROM datom"
+            " WHERE op='assert'" + (" AND tx_seq <= ?" if as_of_seq is not None else ""),
+            ((as_of_seq,) if as_of_seq is not None else ()),
+        ).fetchall()
 
     # Pass 1: live, deduplicated candidates (conflict sides differ in v, so
     # they never collapse), with conflicts computed over the whole set.
     candidates, seen = [], set()
     deduped = 0
+    _sel_e = set(query.get("entities") or [])
+    _sel_a = set(query.get("attributes") or [])
+    _sel_k = set(query.get("kinds") or [])
+    _sel_r = set(query.get("rungs") or [])
     for did, content_text, trust, prov_text, tx_seq, bm25 in rows:
         if did in retracted or did in superseded or (as_of_seq is not None and tx_seq > as_of_seq):
             continue
+        if watermark is not None and tx_seq > watermark:
+            continue  # cursor snapshot: newer writes wait for a fresh query
         content = json.loads(content_text)
+        if content["a"] in _META_ATTRS:
+            continue
+        if _sel_e and content["e"] not in _sel_e:
+            continue
+        if _sel_a and content["a"] not in _sel_a:
+            continue
+        if _sel_k and content["e"].split(":", 1)[0] not in _sel_k:
+            continue
+        if _sel_r and rungs.get(content["e"], "observation") not in _sel_r:
+            continue
         raw = value_text(content)
         if raw in seen:
             deduped += 1
@@ -374,6 +440,13 @@ def recall(log, req, now=None):
             "score": round(-bm25, 6),
             "delivered": (QUOTE_PREFIX + raw) if trust == "untrusted" else raw,
         })
+    tx_times = {}
+    if candidates:
+        _seqs = sorted({c["tx_seq"] for c in candidates})
+        _ph = ",".join("?" * len(_seqs))
+        for _seq, _tt in log.conn.execute(
+                f"SELECT tx_seq, tx_time FROM tx WHERE tx_seq IN ({_ph})", _seqs):
+            tx_times[_seq] = _tt
     rules = {}
     for ctext, rule_seq in log.conn.execute(
         "SELECT content, tx_seq FROM datom WHERE a='wisdom.conflict.rule' ORDER BY tx_seq"
@@ -400,14 +473,33 @@ def recall(log, req, now=None):
                 }
 
     # Pass 2: tier rules, cursor window, then the token budget.
+    _valid_time = (as_of or {}).get("valid_time")
+    _trust_min_rank = trust_rank(_trust_min) if _trust_min else None
     deliverable = []
     for c in candidates:
         rung = rungs.get(c["content"]["e"], "observation")
+        c["fresh"] = freshness_of(
+            c["content"].get("valid_from"), c["content"].get("valid_to"), t_eval,
+            tx_time=tx_times.get(c["tx_seq"]),
+            source_ref=c["provenance"].get("source_ref"),
+            ttl_days=_TTL_DAYS.get(rung))
+        if _valid_time is not None:
+            _vf = c["content"].get("valid_from")
+            if _vf and _vf > t_eval:
+                continue  # not yet valid at t_eval (as_of_valid)
+        if _trust_min_rank is not None and trust_rank(
+                eff.get(c["did"], c["trust"])) < _trust_min_rank:
+            continue
+        if c["fresh"]["state"] == "expired" and not (
+                req.get("include") or {}).get("expired"):
+            continue  # expired excluded by default (10.3/11.1)
         if tier == "always" and not (rung == "wisdom" and eff.get(c["did"], c["trust"]) in ("system", "user")):
             continue
         if tier == "background" and rung not in ("belief", "wisdom"):
             continue
         deliverable.append((c, rung))
+    deliverable, _dd = rank_candidates(deliverable, eff, conflicts)
+    deduped += _dd
     items = []
     used = dropped = 0
     consumed = 0
@@ -416,18 +508,18 @@ def recall(log, req, now=None):
             break
         consumed += 1
         tokens = item_tokens(c["delivered"])
-        if used + tokens > max_tokens:
+        if used + tokens > eff_max_tokens or (
+                per_item_cap is not None and tokens > per_item_cap):
             dropped += 1
             continue
         used += tokens
-        fresh = freshness_of(c["content"].get("valid_from"), c["content"].get("valid_to"), now)
+        fresh = c["fresh"]
         conflict = conflicts.get(
             c["did"], {"conflicted": False, "conflict_id": None, "other_datom_ids": []}
         )
         effective = eff.get(c["did"], c["trust"])
-        authority = ({"verdict": "deny", "reason_codes": ["conflicted"]}
-                     if conflict["conflicted"]
-                     else authority_for(effective, fresh["state"]))
+        authority = authority_for(effective, fresh["state"], rung=rung,
+                                  conflicted=conflict["conflicted"])
         log.conn.execute(
             "INSERT INTO delivery_audit (datom_id, session_id, tier, tokens, tx_head,"
             " delivered_at) VALUES (?,?,?,?,?,?)",
@@ -446,16 +538,14 @@ def recall(log, req, now=None):
             "source_refs": ([c["provenance"]["source_ref"]]
                             if c["provenance"].get("source_ref") else []),
             "quote_only": effective == "untrusted",
-            "score": c["score"],
-            "rank_reasons": ["bm25"],
+            "derived_summary": False,
+            "score": c.get("final_score", c["score"]),
+            "rank_reasons": ["bm25_norm", "rung_weight", "trust_weight",
+                             "freshness_weight"]
+            + (["dup_penalty"] if c.get("redundancy") else []),
             "text": c["delivered"],
         })
     next_offset = offset + consumed
-    cursor_out = (
-        encode_cursor(secret, {"q": text, "o": next_offset})
-        if next_offset < len(deliverable) else None
-    )
-
     log.conn.commit()
     index_head = log.conn.execute(
         "SELECT built_from_head FROM view_head WHERE view='fts'"
@@ -466,6 +556,14 @@ def recall(log, req, now=None):
         canonical_bytes({"query": text, "tier": tier,
                          "ids": [i["datom_ids"] for i in items]})
     ).hexdigest()[:16]
+    _head_seq = log.conn.execute(
+        "SELECT COALESCE(MAX(tx_seq), 0) FROM tx").fetchone()[0]
+    cursor_out = (
+        encode_cursor(secret, {"query_hash": query_hash, "watermark": _head_seq,
+                               "offset": next_offset, "page_id": page_id,
+                               "exp": _epoch_seconds(t_eval) + 900})
+        if next_offset < len(deliverable) else None
+    )
     return {
         "page_id": page_id,
         "tier": tier,

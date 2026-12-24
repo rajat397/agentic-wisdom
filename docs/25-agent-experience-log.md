@@ -150,3 +150,38 @@ only after successful appends and `verify_export` requires a string manifest
 `project_id`; `valid_time` is type-checked, semantics still WP4. 160 tests
 green. Lesson repeated: a boundary fix in one layer is a contract change in
 every producer — grep all callers before declaring done.
+
+## 2026-12-25 — WP4: paging/freshness/authority normativity (S1–S3)
+
+**What happened.** After WP3b pushed, resume continued at WP4 per docs/24
+order. Three TDD slices, 18 new tests (`tests/test_wp4_paging.py`): S1
+five-state freshness (§8.10 rows incl. precedence) + exact §8.7 authority
+truth table (C-208) + §10.7 payload (`derived_summary`, `tx_time`,
+`age_seconds`, `may_rely`) + expired exclusion; S2 §10.3 greedy ranking
+(relevance_norm × rung/trust/fresh weights − dup penalty, datom-id tie-break)
++ §10.4 shingle dedupe (conflict sides never collapse); S3 query selectors
+(entities/attributes/kinds/rungs), `trust_min`, `as_of_valid` exclusion,
+tier/budget required, per-item cap, §9.9 envelope reserve, cursor v2
+(query_hash/watermark/offset/page_id/15-min exp, legacy accepted). Plumbing
+meta-datoms (`wisdom.rung` etc.) are no longer deliverable content.
+**178 tests green.**
+
+**Shortcuts taken (recorded in code).** No offline source-check registry:
+any cited `source_ref` reads `unverified`. `last_corroboration` defaults to
+the item's own `tx_time`: no corroboration scan yet, so belief TTL decays
+from creation, not reinforcement — the stale row is conservative, never
+optimistic. Superseded datoms are excluded rather than attached to the
+winner's `datom_ids` (pre-existing behavior, kept).
+
+**Would the ideal state have helped?** Yes, twice: the §8.7 evaluation order
+answered a test-design error (observation row precedes freshness row, so an
+expired observation carries `observation_only`, not `expired`), and the
+docs/24 dependency order put WP4 exactly where the envelope work made it
+buildable. Scout/design passes caught that docs/24 §1 claims were partly
+stale post-WP2/WP3 before any code was written against them.
+
+**Suggestions.**
+- Corroboration scan + source-check registry are the next WP4 remainder,
+  before WP5 forget/TTL reads them.
+- Cursor watermark currently filters by issuance-time head; C-407's
+  erased-mid-pagination counting (`skipped`) is still implicit in drops.
