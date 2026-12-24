@@ -95,3 +95,45 @@ crash-resume incident.
   hook now uses log meta), never guess from cwd.
 - Record the 0.x deviation and schema-only enforcement in the spec or
   ADR so future implementers don't re-litigate.
+
+## 2026-12-25 — WP3b: adversarial fixes actually landed
+
+**What happened.** Resume audit (design-agent + scout passes over docs/19/24/08/11
+vs code at `5f69cd9`) proved the WP3 adversarial fixes existed only in a prior
+session's notes: source diff empty, grep found no markers. Re-applied them
+spec-grounded (docs/09 + schemas/ outrank session notes), RED-first in
+`tests/test_wp3b.py` (17 tests): exact `protocol_version=="0.1"`, harness
+version required, checkpoint boundary required, recall `as_of` validation
+(`INVALID_REQUEST` malformed / `AS_OF_FUTURE` beyond head), endorse
+envelope+project binding (CLI reads bound meta), import binds manifest
+project (C-905) + `_validate_datom` hardening (§7.5 regexes, 16 KiB cap,
+provenance completeness), commit rationale required, forget `reason_code`
+required+enum, `expire` appends retract ≠ `redact`, `dry_run` flag honored,
+cursor advances past unbudgetable items, ingest refuses foreign project dir.
+**147 tests green** (130 + 17); fallout confined to endorse helpers and one
+isolation expectation (import now binds, so recall uses the source project).
+
+**Corrections to prior-session decisions (spec wins).**
+1. Forget is a 3-mode enum (`expire|redact|shred`) plus a separate `dry_run`
+   boolean (schema + §9.7) — not 4 modes. `shred` still refused: no key
+   material exists, and claiming shred for plaintext is the one dishonest
+   outcome (WP5/DD-1).
+2. `CONFLICT_UNRESOLVED` stays the per-target `denied[]` code (§9.6/C-309b)
+   via the typed constant — raising would abort committed siblings.
+3. `PARTIAL` raise in commit (prior plan) contradicts §9.6's receipt shape;
+   PARTIAL is a forget error (§9.7) whose full semantics land in WP5.
+
+**What didn't happen.** Recall tier/budget "required" parity deferred (no
+spec §9.4 conflict found in audit; WP4 schema pass owns it). WP4 paging
+normativity (5-state freshness, C-208 truth table) not started here.
+
+**Would the ideal state have helped?** Yes — the crash-resume failure mode
+again: claims in session notes ("142 green, fixes landed") diverged from the
+tree. The fix was the same: grep the code, trust only diffs. Docs/24's
+dependency order (WP4 depends on WP3 envelope) identified the true next point.
+
+**Suggestions.**
+- Never let a session-end claim substitute for `git diff` evidence; check
+  markers before building on prior work.
+- When notes and spec disagree, spec wins and the note gets corrected in the
+  same commit (done above).

@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import sys
+from pathlib import Path
 
 from .canonical import canonical_bytes
 from .errors import EXIT_CODES, INVALID_REQUEST, WisdomError
@@ -114,12 +115,13 @@ def main(argv=None):
                                  principal=args.principal, session=args.session))
             return 0
         if args.command == "endorse":
+            bound = log.get_meta("project_id") or f"project:{Path(args.project).name or 'local'}"
             req = {"protocol_version": "0.1", "targets": args.datom, "role": args.role,
                    "principal": args.principal, "session_id": args.session,
                    "harness": {"id": "cli", "version": "0.1"},
                    "idempotency_key": "endorse:" + hashlib.sha256(
                        canonical_bytes({"t": args.datom, "c": args.cls})).hexdigest()[:24],
-                   "project_id": "project:local"}
+                   "project_id": bound}
             if args.cls:
                 req["class"] = args.cls
             _out(endorse(log, req))

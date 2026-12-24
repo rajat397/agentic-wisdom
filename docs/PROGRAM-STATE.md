@@ -20,7 +20,7 @@ Code in `wisdom/` (Python, stdlib, SQLite+FTS5), TDD one failing test at a time:
 - `wisdom/cli.py` + `__main__.py` - JSON stdin/stdout contract, exit codes 0/2/3; `init`, `checkpoint`, `recall`, `ingest` (3 tests).
 - `wisdom/ingest.py` - read-only opencode transcript ingester, idempotent per session (1 test).
 - `tests/test_properties.py` - hypothesis property guards (canonical fixed point, key-order invariance, datom id ignores log coordinates).
-- **130 tests green.** `wisdom` installed (`pip --user -e`), opencode plugin installed at `~/.config/opencode/plugins/wisdom-opencode.ts` (auto-loaded, no config edit), adapter documented in `adapters/opencode/`.
+- **147 tests green** (130 pre-WP3b + 17 WP3b boundary tests). **WP3b landed 2026-12-25**: the WP3 adversarial fixes are now actually in code — exact `protocol_version`, harness version, checkpoint boundary, `as_of` validation, endorse envelope/project, import binding + datom hardening, commit rationale, forget `reason_code`/expire≠redact/`dry_run`, cursor advance, ingest project guard (spec-grounded corrections in docs/25 WP3b entry; `shred` semantics defer to WP5/DD-1). `wisdom` installed (`pip --user -e`), opencode plugin installed at `~/.config/opencode/plugins/wisdom-opencode.ts` (auto-loaded, no config edit), adapter documented in `adapters/opencode/`.
 - **Live dogfood running**: the adapter primed a 4-item brief in a real session and checkpoints task state. First dogfood bug found and fixed TDD: raw prompt text is FTS5 syntax (commas, parentheses) and crashed every recall; `fts_query()` now tokenizes and quotes.
 
 **Done since:** tier/rung filtering, conflict detection, delivery audit, `wisdom measure` (log stats, trust/channel mix, rungs, tokens by tier).
@@ -60,8 +60,7 @@ implementation + eval standard, not a private utility.
 
 ## Next move
 
-`wisdom hook <harness> <event>` is built - install for Claude Code, A->B->A
-portability demo, counterfactual metric in the bench.
+**WP4 — paging/freshness/authority normativity** (docs/24 §WP4; depends WP2+WP3b, both landed): five-state freshness (§8.10), C-208 authority truth table, §10.3 ranking, shingle dedupe, selectors/`trust_min`/`include`, `as_of_valid`, per-item cap + envelope reserve, cursor v2 (C-401–410). Parallel background: install Claude Code hooks + A→B→A portability demo (WP7, consent-gated); counterfactual metric in bench (WP9).
 
 ## Resume pointers
 

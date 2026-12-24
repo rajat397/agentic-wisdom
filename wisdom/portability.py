@@ -15,13 +15,14 @@ transaction, and blobs are copied in. Effective trust stays capped at
 
 import hashlib
 import json
+import re
 import shutil
 from pathlib import Path
 
 from .canonical import canonical_bytes
 from .channel import TRUST_ORDER, trust_rank
 from .datom import datom_id
-from .errors import INVALID_REQUEST, UNAUTHORIZED, WisdomError
+from .errors import INVALID_REQUEST, PROJECT_NOT_FOUND, UNAUTHORIZED, WisdomError
 from .scope import find_secret
 from .txlog import GENESIS, tx_digest, utc_now
 
@@ -30,7 +31,8 @@ _REQUIRED = ("e", "a", "v", "op", "trust", "provenance")
 
 
 def _validate_datom(d):
-    """Return an error string, or None when the datom is schema-valid."""
+    # Return an error string, or None when the datom is schema-valid (spec
+    # 7.5 entity/attribute patterns, 16 KiB inline cap, provenance complete).
     if not isinstance(d, dict):
         return "datom is not an object"
     for field in _REQUIRED:
@@ -40,8 +42,20 @@ def _validate_datom(d):
         return f"invalid op {d['op']!r}"
     if d["trust"] not in TRUST_ORDER:
         return f"invalid trust {d['trust']!r}"
-    if not isinstance(d["provenance"], dict) or "channel" not in d["provenance"]:
-        return "provenance must be an object with a channel"
+    if not isinstance(d["e"], str) or not re.fullmatch(
+            r"^[a-z][a-z0-9+.-]*:[^\s\x00-\x1f]{1,511}$", d["e"]):
+        return "invalid entity id"
+    if not isinstance(d["a"], str) or not re.fullmatch(
+            r"^[a-z][a-z0-9]*(\.[a-z0-9_-]+)+$", d["a"]):
+        return "invalid attribute"
+    if len(canonical_bytes(d["v"])) > 16 * 1024:
+        return "inline value exceeds 16 KiB; register as artifact"
+    prov = d["provenance"]
+    if not isinstance(prov, dict):
+        return "provenance must be an object"
+    for field in ("channel", "harness_id", "session_id", "actor", "source_ref"):
+        if field not in prov:
+            return f"provenance missing {field}"
     text = d["v"] if isinstance(d["v"], str) else canonical_bytes(d["v"]).decode("utf-8")
     if find_secret(text):
         return "secret-shaped content"
@@ -175,6 +189,16 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
             if problem:
                 raise WisdomError(INVALID_REQUEST, f"invalid datom in export: {problem}")
         parsed.append((line, datoms))
+
+    # One log binds one project (C-905): bind if unbound, refuse mismatch.
+    manifest_project = manifest.get("project_id")
+    bound = log.get_meta("project_id")
+    if bound is None:
+        if manifest_project:
+            log.set_meta("project_id", manifest_project)
+    elif manifest_project and bound != manifest_project:
+        raise WisdomError(PROJECT_NOT_FOUND,
+                          f"project {manifest_project!r} is not bound to this log")
 
     imported = skipped = 0
     try:

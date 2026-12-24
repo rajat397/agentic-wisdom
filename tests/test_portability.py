@@ -67,6 +67,7 @@ def test_imported_trust_capped_until_endorsed(project):
     assert item["authority"]["verdict"] == "caution"
     endorse(dst, {"targets": [item["datom_ids"][0]], "role": "owner",
                   "principal": "user:rajat", "session_id": "s2",
+                  "protocol_version": "0.1",
                   "harness": {"id": "opencode", "version": "1.18.35"},
                   "idempotency_key": "endorse-1", "project_id": "project:test"})
     item2 = _recall_item(dst)
@@ -110,7 +111,8 @@ def test_endorse_errors(project):
     dst = TxLog.open(project / "b")
     import_export(dst, out, role="owner", principal="user:rajat", session="s2")
     base = {"targets": ["sha256:" + "0" * 64], "principal": "user:rajat",
-            "session_id": "s2", "harness": {"id": "opencode", "version": "1"},
+            "session_id": "s2", "protocol_version": "0.1",
+            "harness": {"id": "opencode", "version": "1"},
             "idempotency_key": "endorse-x", "project_id": "project:test"}
     with pytest.raises(WisdomError) as err:
         endorse(dst, {**base, "role": "user"})
@@ -146,7 +148,8 @@ def _recall_all(log, text):
 
 def _endorse_req(targets, session="s2"):
     return {"targets": targets, "role": "owner", "principal": "user:rajat",
-            "session_id": session, "harness": {"id": "opencode", "version": "1"},
+            "session_id": session, "protocol_version": "0.1",
+            "harness": {"id": "opencode", "version": "1"},
             "idempotency_key": "endorse-k", "project_id": "project:test"}
 
 

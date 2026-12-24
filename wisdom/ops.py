@@ -7,7 +7,9 @@ import re
 from .canonical import canonical_bytes
 from .channel import endorse_ceiling, trust_for_channel
 from .errors import (
+    AS_OF_FUTURE,
     BLOB_TOO_LARGE,
+    CONFLICT_UNRESOLVED,
     BUDGET_TOO_SMALL,
     CURSOR,
     INVALID_BUDGET,
@@ -58,16 +60,18 @@ def _validate_envelope(req):
         if not req.get(field):
             raise WisdomError(INVALID_REQUEST, f"missing {field}")
     version = req["protocol_version"]
-    m = re.fullmatch(r"(\d+)\.(\d+)", version) if isinstance(version, str) else None
-    if m is None or int(m.group(1)) != 0:
+    if version != "0.1":
         raise WisdomError(PROTOCOL_VERSION, f"unknown protocol version {version!r}")
     key = req["idempotency_key"]
     if (not isinstance(key, str) or not 8 <= len(key) <= 128
             or not re.fullmatch(IDEM_KEY_PATTERN, key)):
         raise WisdomError(INVALID_REQUEST, "idempotency_key must be 8-128 printable characters")
     harness = req["harness"]
-    if not isinstance(harness, dict) or not isinstance(harness.get("id"), str) or not harness["id"]:
-        raise WisdomError(INVALID_REQUEST, "harness must be an object with a non-empty id")
+    if (not isinstance(harness, dict)
+            or not isinstance(harness.get("id"), str) or not harness["id"]
+            or not isinstance(harness.get("version"), str) or not harness["version"]):
+        raise WisdomError(INVALID_REQUEST,
+                          "harness must be an object with non-empty id and version")
 
 
 def _check_project(log, req):
@@ -146,8 +150,11 @@ def checkpoint(log, req, now=None):
     """Validate, derive trust, append one transaction, return the receipt."""
     _validate_envelope(req)
     _check_project(log, req)
-    if req.get("boundary") is not None and req["boundary"] not in _BOUNDARIES:
-        raise WisdomError(INVALID_REQUEST, f"unknown boundary {req['boundary']!r}")
+    boundary = req.get("boundary")
+    if boundary is None:
+        raise WisdomError(INVALID_REQUEST, "boundary is required")
+    if boundary not in _BOUNDARIES:
+        raise WisdomError(INVALID_REQUEST, f"unknown boundary {boundary!r}")
     datoms = _build_datoms(req)  # validation first: a failed write must not poison meta
     if not log.get_meta("project_id"):
         log.set_meta("project_id", req["project_id"])
@@ -279,7 +286,24 @@ def recall(log, req, now=None):
             raise WisdomError(CURSOR, "cursor belongs to a different query")
         offset = int(payload.get("o", 0))
 
-    as_of_seq = (req.get("as_of") or {}).get("tx_seq")
+    as_of = req.get("as_of")
+    if as_of is not None:
+        if not isinstance(as_of, dict):
+            raise WisdomError(INVALID_REQUEST, "as_of must be an object")
+        if set(as_of) - {"valid_time", "tx_seq"}:
+            raise WisdomError(INVALID_REQUEST, "as_of allows only valid_time and tx_seq")
+        as_of_seq = as_of.get("tx_seq")
+        if as_of_seq is not None and (not isinstance(as_of_seq, int)
+                                      or isinstance(as_of_seq, bool) or as_of_seq < 1):
+            raise WisdomError(INVALID_REQUEST, "as_of.tx_seq must be a positive integer")
+        if as_of_seq is not None:
+            max_seq = log.conn.execute(
+                "SELECT COALESCE(MAX(tx_seq), 0) FROM tx").fetchone()[0]
+            if as_of_seq > max_seq:
+                raise WisdomError(AS_OF_FUTURE,
+                                  f"as_of tx_seq {as_of_seq} is beyond log head {max_seq}")
+    else:
+        as_of_seq = None
     imported = imported_ids(log)
     eff = effective_trusts(log, as_of_seq)
     # The projection is a pure function of the log prefix [1..s]: retracts and
@@ -382,9 +406,13 @@ def recall(log, req, now=None):
         deliverable.append((c, rung))
     items = []
     used = dropped = 0
+    consumed = 0
     for c, rung in deliverable[offset:]:
+        if len(items) >= max_items:
+            break
+        consumed += 1
         tokens = item_tokens(c["delivered"])
-        if used + tokens > max_tokens or len(items) >= max_items:
+        if used + tokens > max_tokens:
             dropped += 1
             continue
         used += tokens
@@ -418,7 +446,7 @@ def recall(log, req, now=None):
             "rank_reasons": ["bm25"],
             "text": c["delivered"],
         })
-    next_offset = offset + len(items)
+    next_offset = offset + consumed
     cursor_out = (
         encode_cursor(secret, {"q": text, "o": next_offset})
         if next_offset < len(deliverable) else None
@@ -559,7 +587,7 @@ def _wisdom_gates(log, tid, content, trust, eff):
     if not reasserted:
         return PROMOTION_DENIED, "wisdom requires surviving a correction (W2)"
     if _live_conflict(log, content, exclude_id=tid):  # W3
-        return "WISDOM_E_CONFLICT_UNRESOLVED", "unresolved conflict (W3)"
+        return CONFLICT_UNRESOLVED, "unresolved conflict (W3)"
     fresh = freshness_of(content.get("valid_from"), content.get("valid_to"), _utc_now())
     if fresh["state"] in ("stale", "expired"):  # W5
         return PROMOTION_DENIED, "wisdom requires unexpired content (W5)"
@@ -580,6 +608,9 @@ def commit(log, req, now=None):
     targets = req.get("targets") or []
     if not targets:
         raise WisdomError(INVALID_REQUEST, "targets is empty")
+    rationale = req.get("rationale")
+    if not isinstance(rationale, str) or not rationale:
+        raise WisdomError(INVALID_REQUEST, "rationale is required")
     channel, promoter_trust = _promoter(req)
     eff = effective_trusts(log)
     datoms, committed, denied, resolved = [], [], [], []
@@ -782,12 +813,22 @@ def handoff(log, req, now=None):
 
 
 def forget(log, req, now=None):
-    """Erasure act: expire or redact selected datoms, auditably and idempotently."""
+    # Erasure act (spec 9.7/11.5): expire appends retract meta-datoms
+    # (validity ends now, content stays); redact tombstones. shred needs
+    # key material (WP5/DD-1) and is refused rather than misclaimed.
     _validate_envelope(req)
     _check_project(log, req)
     mode = req.get("mode")
-    if mode not in ("expire", "redact"):
-        raise WisdomError(INVALID_REQUEST, "mode must be expire or redact in the R0 slice")
+    if mode not in ("expire", "redact", "shred"):
+        raise WisdomError(INVALID_REQUEST, "mode must be expire, redact or shred")
+    if mode == "shred":
+        raise WisdomError(INVALID_REQUEST,
+                          "shred requires key material (WP5); refusing to claim erasure")
+    reason_code = req.get("reason_code")
+    if reason_code not in ("ttl", "user_request", "policy", "poison", "legal"):
+        raise WisdomError(INVALID_REQUEST,
+                          "reason_code must be ttl, user_request, policy, poison or legal")
+    dry_run = bool(req.get("dry_run"))
     targets = (req.get("selectors") or {}).get("datom_ids") or []
     if not targets:
         raise WisdomError(INVALID_REQUEST, "selectors.datom_ids is required in the R0 slice")
@@ -802,31 +843,60 @@ def forget(log, req, now=None):
             "SELECT id FROM datom WHERE op='redact' AND json_extract(v_json,'$.original_id') = ?",
             (tid,),
         ).fetchone()
+        if row is None and mode == "expire":
+            row = log.conn.execute(
+                "SELECT id FROM datom WHERE op='retract' AND json_extract(v_json,'$') = ?",
+                (tid,),
+            ).fetchone()
         if row:
             existing[tid] = row[0]
     todo = [tid for tid in targets if tid not in existing]
     if not todo:
-        return {"status": "ok", "redaction_ids": sorted(existing.values()),
+        return {"status": "ok", "mode": mode, "dry_run": dry_run,
+                "redaction_ids": sorted(existing.values()),
                 "affected_datoms": 0, "noop": True, "log_head": log.head()}
+    if dry_run:
+        return {"status": "ok", "mode": mode, "dry_run": True,
+                "redaction_ids": sorted(existing.values()),
+                "affected_datoms": len(todo), "targets": todo,
+                "log_head": log.head()}
 
     datoms = []
     for tid, content, _, _ in _load_datoms(log, todo):
-        datoms.append({
-            "e": content["e"],
-            "a": content["a"],
-            "v": {"redacted": True, "original_id": tid},
-            "valid_from": now,
-            "valid_to": None,
-            "op": "redact",
-            "trust": trust_for_channel(channel),
-            "provenance": {
-                "channel": channel,
-                "harness_id": req["harness"]["id"],
-                "session_id": req["session_id"],
-                "actor": req.get("actor", "agent:unknown"),
-                "source_ref": f"redact:{tid}",
-            },
-        })
+        if mode == "expire":
+            datoms.append({
+                "e": content["e"],
+                "a": content["a"],
+                "v": tid,
+                "valid_from": now,
+                "valid_to": None,
+                "op": "retract",
+                "trust": trust_for_channel(channel),
+                "provenance": {
+                    "channel": channel,
+                    "harness_id": req["harness"]["id"],
+                    "session_id": req["session_id"],
+                    "actor": req.get("actor", "agent:unknown"),
+                    "source_ref": f"expire:{tid}",
+                },
+            })
+        else:
+            datoms.append({
+                "e": content["e"],
+                "a": content["a"],
+                "v": {"redacted": True, "original_id": tid, "reason_code": reason_code},
+                "valid_from": now,
+                "valid_to": None,
+                "op": "redact",
+                "trust": trust_for_channel(channel),
+                "provenance": {
+                    "channel": channel,
+                    "harness_id": req["harness"]["id"],
+                    "session_id": req["session_id"],
+                    "actor": req.get("actor", "agent:unknown"),
+                    "source_ref": f"redact:{tid}",
+                },
+            })
     result = log.append(
         op="forget",
         writer_session_id=req["session_id"],
@@ -836,6 +906,8 @@ def forget(log, req, now=None):
     )
     return {
         "status": "ok",
+        "mode": mode,
+        "dry_run": False,
         "tx_seq": result["tx_seq"],
         "redaction_ids": sorted(result["datom_ids"]),
         "affected_datoms": len(todo),
@@ -854,6 +926,8 @@ def endorse(log, req, now=None):
     """
     from .channel import TRUST_ORDER
 
+    _validate_envelope(req)
+    _check_project(log, req)
     if req.get("role") != "owner":
         raise WisdomError(UNAUTHORIZED, "endorsement requires the owner role")
     cls = req.get("class", True)

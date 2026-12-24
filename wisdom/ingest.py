@@ -8,9 +8,11 @@ verified schema (docs/13) and must be re-checked when opencode is upgraded.
 
 import json
 import sqlite3
+from pathlib import Path
 from datetime import datetime, timezone
 
 from .channel import trust_for_channel
+from .errors import PROJECT_NOT_FOUND, WisdomError
 from .scope import find_secret
 from .txlog import TxLog  # noqa: F401  (type reference for readers)
 
@@ -25,6 +27,9 @@ def _iso(ms):
 
 def ingest(log, db_path, *, project_dir, limit=None):
     """Ingest text parts of one project's sessions; idempotent per session."""
+    if Path(project_dir).resolve() != Path(log.project_dir).resolve():
+        raise WisdomError(PROJECT_NOT_FOUND,
+                          "source project does not match the log's project")
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     conn.execute("PRAGMA busy_timeout=5000")
     conn.row_factory = sqlite3.Row

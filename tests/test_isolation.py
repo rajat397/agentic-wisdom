@@ -79,6 +79,6 @@ def test_import_is_only_cross_project_path(tmp_path):
     report = import_export(log_b, str(out), role="owner",
                            principal="user:rajat", session="session:import")
     assert report["imported"] >= 1
-    page = _recall(log_b, "project:b", "imp-after-00001")
+    page = _recall(log_b, "project:a", "imp-after-00001")
     assert any("canary-secret-value" in item["text"] for item in page["items"])
     log_b.close()
