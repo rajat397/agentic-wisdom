@@ -153,16 +153,6 @@ def test_dry_run_with_entity_selector(project):
     assert log.head() == head
 
 
-def test_dry_run_with_entity_selector(project):
-    log = TxLog.open(project)
-    _seed(log, text="port dry fact", key="dr1", entity="fact:dry")
-    head = log.head()
-    out = forget(log, _forget_req(mode="redact", dry_run=True,
-                                  selectors={"entity": "fact:dry"}), now=NOW)
-    assert out["affected_datoms"] == 1
-    assert log.head() == head
-
-
 # --- Adversarial-review fix tests (WP5 review findings 1-13) ---
 
 def test_scrubbed_export_import_does_not_resurrect(tmp_path):
