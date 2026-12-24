@@ -262,3 +262,18 @@ default 30d), legal holds travel in exports (manifest + import applies),
 `valid_time_range` selector (overlap semantics). One deferred item remains
 by design: WP5b encryption-at-rest — a one-way storage-format door that
 needs explicit user sign-off, not an implementation detail. 216 tests green.
+
+**Adversarial review (same day, commit `893260e`).** Verdict PARTIAL:
+2 P1 (corroboration trusted recorded not effective class — imported datoms
+laundered freshness; any-writer `ok:true` source checks cleared
+`unverified`), 3 P2 (scan ignored as-of/watermark/liveness prefixes;
+negative backup lifetimes passed through; PARTIAL details lacked the
+lifetime field), 3 P3 (holds silently dropped on export/import edges,
+half-open range boundaries, stale comments). All fixed TDD-first:
+effective-trust gates mirroring `_corroborated`, scan extracted to
+`_corroboration_map` bounded by prefix/watermark/liveness, backup bounds
+`>= 0` else 30, holds subset-verified with dropped ids reported, canary
+scoped to non-duplicate residue. Two test oracles were themselves wrong
+(import resets local tx_time; identical-text duplicates make delivery-based
+assertions indirect) — extracted the helper and asserted on the map.
+223 tests green. Remaining by design: WP5b sign-off, re-review round.

@@ -284,6 +284,87 @@ def effective_trusts(log, as_of_seq=None):
             result[did] = endorse_ceiling(recorded, endorsements.get(did, []))
     return result
 
+def _corroboration_map(log, candidates, eff, retracted, superseded,
+                       as_of_seq, watermark, tx_times):
+    # 8.10 corroboration scan (batched, slice scale): last supporting
+    # tx_time per candidate via (a) independent same-value asserts at
+    # class >= system, (b) user rung/owner datoms, (c) source checks.
+    _corr_best, _src_verified = {}, {}
+    if candidates:
+        _sys_rank = trust_rank("system")
+        _ents = sorted({c["content"]["e"] for c in candidates})
+        _ph_e = ",".join("?" * len(_ents))
+        _by_ea = {}
+        for _did2, _e2, _a2, _vtext2, _trust2, _prov2, _tt2, _seq2 in log.conn.execute(
+                "SELECT d.id, d.e, d.a, d.v_json, d.trust, d.provenance, t.tx_time, d.tx_seq"
+                " FROM datom d JOIN tx t ON t.tx_seq = d.tx_seq"
+                f" WHERE d.op='assert' AND d.e IN ({_ph_e})", _ents):
+            _by_ea.setdefault((_e2, _a2), []).append(
+                (_did2, _vtext2, _trust2, json.loads(_prov2), _tt2, _seq2))
+        _checks = {}
+        for _cid, _vtext3, _ctrust, _tt3, _cseq in log.conn.execute(
+                "SELECT d.id, d.v_json, d.trust, t.tx_time, d.tx_seq FROM datom d"
+                " JOIN tx t ON t.tx_seq = d.tx_seq"
+                " WHERE d.a='wisdom.source.check' AND d.op='assert'"):
+            if _cid in retracted or _cid in superseded:
+                continue
+            if as_of_seq is not None and _cseq > as_of_seq:
+                continue
+            if watermark is not None and _cseq > watermark:
+                continue
+            if trust_rank(eff.get(_cid, _ctrust)) < _sys_rank:
+                continue  # below-system check datoms mint nothing (8.10 exclusions)
+            try:
+                _cv = json.loads(_vtext3)
+            except Exception:
+                continue
+            if (isinstance(_cv, dict) and _cv.get("ok") is True
+                    and isinstance(_cv.get("source_ref"), str)):
+                _ref = _cv["source_ref"]
+                if _ref not in _checks or ((_parse_ts(_tt3) or _parse_ts("1970-01-01T00:00:00Z"))
+                        > (_parse_ts(_checks[_ref]) or _parse_ts("1970-01-01T00:00:00Z"))):
+                    _checks[_ref] = _tt3
+        for _c in candidates:
+            _best = tx_times.get(_c["tx_seq"])
+            _best_dt = _parse_ts(_best)
+            _ce, _ca = _c["content"]["e"], _c["content"]["a"]
+            _cvtext = canonical_bytes(_c["content"].get("v")).decode("utf-8")
+            _csr = _c["provenance"].get("source_ref")
+            _groups = [(_ca, _g) for _g in _by_ea.get((_ce, _ca), [])]
+            for _ga in ("wisdom.rung", "wisdom.owner"):
+                _groups += [(_ga, _g) for _g in _by_ea.get((_ce, _ga), [])]
+            for _ga2, (_did2, _vtext2, _trust2, _prov2, _tt2, _seq2) in _groups:
+                if _did2 == _c["did"] or _did2 in retracted or _did2 in superseded:
+                    continue
+                if as_of_seq is not None and _seq2 > as_of_seq:
+                    continue  # corroboration is a pure function of the prefix
+                if watermark is not None and _seq2 > watermark:
+                    continue
+                _tt_dt = _parse_ts(_tt2)
+                if _tt_dt is None or (_best_dt is not None and _tt_dt <= _best_dt):
+                    continue
+                _qual = False
+                if (_vtext2 == _cvtext
+                        and trust_rank(eff.get(_did2, _trust2)) >= _sys_rank
+                        and (_prov2.get("source_ref") != _csr
+                             or _prov2.get("harness_id")
+                             != _c["provenance"].get("harness_id"))):
+                    _qual = True  # (a) mirrors _corroborated: effective >= system
+                if (_ga2 in ("wisdom.rung", "wisdom.owner")
+                        and eff.get(_did2, _trust2) == "user"
+                        and trust_for_channel(_prov2.get("channel", "")) == "user"):
+                    _qual = True  # (b) explicit user confirmation, effective user
+                if _qual:
+                    _best, _best_dt = _tt2, _tt_dt
+            if _csr and _csr in _checks:
+                _src_verified[_c["did"]] = True
+                _ct_dt = _parse_ts(_checks[_csr])
+                if _ct_dt is not None and (_best_dt is None or _ct_dt > _best_dt):
+                    _best, _best_dt = _checks[_csr], _ct_dt
+            _corr_best[_c["did"]] = _best
+    return _corr_best, _src_verified
+
+
 def recall(log, req, now=None):
     """Assemble one page of memory under the tier's token budget."""
     from .txlog import utc_now
@@ -506,69 +587,9 @@ def recall(log, req, now=None):
                 }
 
     # Pass 2: tier rules, cursor window, then the token budget.
-    # 8.10 corroboration scan (batched, slice scale): last supporting
-    # tx_time per candidate via (a) independent same-value asserts at
-    # class >= system, (b) user rung/owner datoms, (c) source checks.
-    _corr_best, _src_verified = {}, {}
-    if candidates:
-        _sys_rank = trust_rank("system")
-        _ents = sorted({c["content"]["e"] for c in candidates})
-        _ph_e = ",".join("?" * len(_ents))
-        _by_ea = {}
-        for _did2, _e2, _a2, _vtext2, _trust2, _prov2, _tt2 in log.conn.execute(
-                "SELECT d.id, d.e, d.a, d.v_json, d.trust, d.provenance, t.tx_time"
-                " FROM datom d JOIN tx t ON t.tx_seq = d.tx_seq"
-                f" WHERE d.op='assert' AND d.e IN ({_ph_e})", _ents):
-            _by_ea.setdefault((_e2, _a2), []).append(
-                (_did2, _vtext2, _trust2, json.loads(_prov2), _tt2))
-        _checks = {}
-        for _vtext3, _tt3 in log.conn.execute(
-                "SELECT d.v_json, t.tx_time FROM datom d"
-                " JOIN tx t ON t.tx_seq = d.tx_seq"
-                " WHERE d.a='wisdom.source.check' AND d.op='assert'"):
-            try:
-                _cv = json.loads(_vtext3)
-            except Exception:
-                continue
-            if (isinstance(_cv, dict) and _cv.get("ok") is True
-                    and isinstance(_cv.get("source_ref"), str)):
-                _ref = _cv["source_ref"]
-                if _ref not in _checks or ((_parse_ts(_tt3) or _parse_ts("1970-01-01T00:00:00Z"))
-                        > (_parse_ts(_checks[_ref]) or _parse_ts("1970-01-01T00:00:00Z"))):
-                    _checks[_ref] = _tt3
-        for _c in candidates:
-            _best = tx_times.get(_c["tx_seq"])
-            _best_dt = _parse_ts(_best)
-            _ce, _ca = _c["content"]["e"], _c["content"]["a"]
-            _cvtext = canonical_bytes(_c["content"].get("v")).decode("utf-8")
-            _csr = _c["provenance"].get("source_ref")
-            _groups = [(_ca, _g) for _g in _by_ea.get((_ce, _ca), [])]
-            for _ga in ("wisdom.rung", "wisdom.owner"):
-                _groups += [(_ga, _g) for _g in _by_ea.get((_ce, _ga), [])]
-            for _ga2, (_did2, _vtext2, _trust2, _prov2, _tt2) in _groups:
-                if _did2 == _c["did"]:
-                    continue
-                _tt_dt = _parse_ts(_tt2)
-                if _tt_dt is None or (_best_dt is not None and _tt_dt <= _best_dt):
-                    continue
-                _qual = False
-                if (_vtext2 == _cvtext and trust_rank(_trust2) >= _sys_rank
-                        and ((_prov2.get("source_ref")
-                              and _prov2["source_ref"] != _csr)
-                             or _prov2.get("harness_id")
-                             != _c["provenance"].get("harness_id"))):
-                    _qual = True  # (a) independent same-value corroboration
-                if (_ga2 in ("wisdom.rung", "wisdom.owner")
-                        and trust_for_channel(_prov2.get("channel", "")) == "user"):
-                    _qual = True  # (b) explicit user confirmation datom
-                if _qual:
-                    _best, _best_dt = _tt2, _tt_dt
-            if _csr and _csr in _checks:
-                _src_verified[_c["did"]] = True
-                _ct_dt = _parse_ts(_checks[_csr])
-                if _ct_dt is not None and (_best_dt is None or _ct_dt > _best_dt):
-                    _best, _best_dt = _checks[_csr], _ct_dt
-            _corr_best[_c["did"]] = _best
+    _corr_best, _src_verified = _corroboration_map(
+        log, candidates, eff, retracted, superseded, as_of_seq, watermark,
+        tx_times)
     _valid_time = (as_of or {}).get("valid_time")
     _trust_min_rank = trust_rank(_trust_min) if _trust_min else None
     deliverable = []
@@ -1018,8 +1039,8 @@ def handoff(log, req, now=None):
 def set_legal_hold(log, datom_ids, hold=True):
     # Retention/legal-hold administration (11.2): held targets block erasure
     # and expiry; release is out-of-band deletion of the hold marker.
-    # Holds are local meta markers: they do not travel in exports yet
-    # (interim limitation, WP8 admin surface).
+    # Holds travel in exports (manifest legal_holds) but remain local
+    # meta markers outside the hash chain (interim limitation).
     _load_datoms(log, list(datom_ids))  # TARGET_NOT_FOUND for bogus ids
     for tid in datom_ids:
         if hold:
@@ -1157,11 +1178,14 @@ def forget(log, req, now=None):
             raise WisdomError(INVALID_REQUEST,
                               "selectors.valid_time_range must be two ISO timestamps")
         _vf_dt, _vt_dt = _parse_ts(_vr[0]), _parse_ts(_vr[1])
+        if _vf_dt > _vt_dt:
+            raise WisdomError(INVALID_REQUEST,
+                              "selectors.valid_time_range is reversed")
         for _did, _vfrom, _vto in log.conn.execute(
                 "SELECT id, valid_from, valid_to FROM datom WHERE op='assert'"):
             _a_dt, _b_dt = _parse_ts(_vfrom), _parse_ts(_vto)
-            if (_a_dt is None or _a_dt <= _vt_dt) and (_b_dt is None or _b_dt >= _vf_dt):
-                _add([_did])  # validity-window overlap
+            if (_a_dt is None or _a_dt <= _vt_dt) and (_b_dt is None or _b_dt > _vf_dt):
+                _add([_did])  # half-open [valid_from, valid_to) overlap
     _hashes = sel.get("blob_hashes") or []
     if not isinstance(_hashes, list) or not all(
             isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h) for h in _hashes):
@@ -1213,9 +1237,10 @@ def forget(log, req, now=None):
 
     def _backup_days():
         try:
-            return int(log.get_meta("retention.backup_lifetime_days", "30"))
+            _v = int(log.get_meta("retention.backup_lifetime_days", "30"))
         except (TypeError, ValueError):
             return 30
+        return _v if _v >= 0 else 30
 
     def _receipt(status, **kw):
         base = {"status": status, "mode": mode, "dry_run": dry_run,
@@ -1251,13 +1276,26 @@ def forget(log, req, now=None):
             _needle = _raw[:40]
             _esc = (_needle.replace("\\", "\\\\")
                     .replace("%", "\\%").replace("_", "\\_"))
-            if log.conn.execute(
-                    "SELECT count(*) FROM fts_doc WHERE text LIKE ? ESCAPE '\\'",
-                    (f"%{_esc}%",)).fetchone()[0]:
-                canary_absent = False
-                if "fts" not in locations:
-                    locations.append("fts")
-                break
+            _hits = [r[0] for r in log.conn.execute(
+                "SELECT datom_id FROM fts_doc WHERE text LIKE ? ESCAPE '\\'",
+                (f"%{_esc}%",))]
+            for _hid in _hits:
+                if _hid in ids:
+                    continue  # the erased rows themselves (fts_absent covers)
+                _hv = log.conn.execute(
+                    "SELECT v_json FROM datom WHERE id = ?", (_hid,)).fetchone()
+                if _hv is None:
+                    continue
+                try:
+                    _same = canonical_bytes(json.loads(_hv[0])) == canonical_bytes(_content.get("v"))
+                except Exception:
+                    _same = False
+                if not _same:
+                    # Residue: erased text survives in a non-duplicate row.
+                    canary_absent = False
+                    if "fts" not in locations:
+                        locations.append("fts")
+                    break
         return ({"chain_ok": chain_ok, "fts_absent": fts_absent,
                  "canary_absent": canary_absent,
                  "decryption": "n/a-no-key-material"},
@@ -1267,7 +1305,8 @@ def forget(log, req, now=None):
         raise WisdomError(PARTIAL, "erasure verification failed", details={
             "remaining_locations": locations, "tx_seq": tx_seq,
             "targets": ids, "redaction_ids": redaction_ids,
-            "held": held, "verified_at": now, "mode": mode})
+            "held": held, "verified_at": now, "mode": mode,
+            "backup_lifetime_days": _backup_days()})
 
     if not todo and not held:
         # Idempotent repeat: re-verify rather than silently reporting success.

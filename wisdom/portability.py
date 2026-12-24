@@ -176,6 +176,7 @@ def verify_export(out_dir):
                 _oid = _d["v"].get("original_id")
                 if _oid:
                     _redact_refs.add(_oid)
+    _all_ids = set()
     prev = GENESIS
     for index, raw in enumerate(lines, start=1):
         try:
@@ -200,11 +201,16 @@ def verify_export(out_dir):
             if not _scrubbed and d.get("id") != recomputed:
                 return {"ok": False, "bad_tx": index, "reason": "inline datom id mismatch", "txs": index}
             ids.append(recomputed)
+            _all_ids.add(recomputed)
         envelope = {k: v for k, v in line.items() if k != "tx_digest"}
         envelope["datoms"] = ids
         if tx_digest(envelope) != line.get("tx_digest"):
             return {"ok": False, "bad_tx": index, "reason": "digest mismatch", "txs": index}
         prev = line["tx_digest"]
+    _lh_all = manifest.get("legal_holds") or []
+    if any(h not in _all_ids for h in _lh_all):
+        return {"ok": False, "bad_tx": None,
+                "reason": "legal_holds references unknown datom", "txs": len(lines)}
     if manifest.get("log_head") != prev:
         return {"ok": False, "bad_tx": None, "reason": "manifest log_head mismatch", "txs": len(lines)}
     on_disk = _blob_names(out)
@@ -283,11 +289,14 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
 
     if bound is None and manifest_project:
         log.set_meta("project_id", manifest_project)
+    _holds_dropped = []
     for _hid in manifest.get("legal_holds") or []:
         if log.conn.execute("SELECT 1 FROM datom WHERE id = ?", (_hid,)).fetchone():
             log.conn.execute(
                 "INSERT INTO meta (key, value) VALUES (?, '1')"
                 " ON CONFLICT(key) DO NOTHING", (f"legal_hold:{_hid}",))
+        else:
+            _holds_dropped.append(_hid)
     log.conn.commit()
 
     # Copy verified blobs into the destination.
@@ -311,6 +320,7 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
         "imported": imported,
         "skipped": skipped,
         "awaiting_endorsement": len(awaiting_ids),
+        "holds_dropped": _holds_dropped,
         "awaiting_ids": awaiting_ids,
         "endorse_hint": ("wisdom endorse --project <dir> --role owner "
                          "--principal <you> --datom <id...>") if awaiting_ids else None,

@@ -1,5 +1,7 @@
 """WP4 S1 RED tests: freshness 5-state (spec 8.10), authority truth table
 (8.7/C-208), mandatory payload (10.7), expired exclusion (10.3/11.1)."""
+import json
+
 from wisdom.ops import checkpoint, commit, recall
 from wisdom.paging import authority_for, freshness_of
 from wisdom.txlog import TxLog
@@ -508,3 +510,123 @@ def test_as_of_valid_excludes_not_yet_valid(project):
                        query={"text": "port"})
     assert [i["text"] for i in page["items"]] == ["port future fact"]
     assert page["items"][0]["freshness"]["state"] == "unknown"
+
+
+# --- Review fixes: effective-trust corroboration, gated checks, liveness ---
+
+def test_imported_corroborator_does_not_defeat_stale(tmp_path):
+    # Local aged belief + corroborator imported from another log: recorded
+    # trust is user but effective is assistant (D12 cap), so it must not
+    # refresh freshness (mirrors _corroborated's effective-trust gate).
+    from wisdom.portability import export_log, import_export
+    old = "2026-08-01T00:00:00.000000Z"
+    dst = TxLog.open(tmp_path / "dst")
+    tid = checkpoint(dst, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-imp-seed-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:imp", "a": "wisdom.fact.claim",
+                          "v": "port imported fact",
+                          "valid_from": "2026-08-01T00:00:00Z"}],
+    }, now=old)["accepted"][0]
+    commit(dst, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-imp-commit-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [tid], "target_rung": "belief",
+        "rationale": "test",
+    }, now=old)
+    src = TxLog.open(tmp_path / "src")
+    checkpoint(src, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-imp-seed-2",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "source_ref": "src:other",
+        "observations": [{"e": "fact:imp", "a": "wisdom.fact.claim",
+                          "v": "port imported fact"}],
+    }, now=NOW)
+    out = tmp_path / "exp"
+    export_log(src, str(out))
+    src.close()
+    import_export(dst, str(out), role="owner", principal="user:rajat",
+                  session="session:imp")
+    from wisdom.ops import _corroboration_map, effective_trusts
+    cand_seq, cand_tt = dst.conn.execute(
+        "SELECT d.tx_seq, t.tx_time FROM datom d JOIN tx t ON t.tx_seq = d.tx_seq"
+        " WHERE d.id = ?", (tid,)).fetchone()
+    cand = {"did": tid,
+            "content": {"e": "fact:imp", "a": "wisdom.fact.claim",
+                        "v": "port imported fact"},
+            "provenance": {"source_ref": None, "harness_id": "opencode",
+                           "channel": "user_message"},
+            "tx_seq": cand_seq}
+    corr, _ = _corroboration_map(dst, [cand], effective_trusts(dst),
+                                 set(), set(), None, None, {cand_seq: cand_tt})
+    assert corr[tid] == cand_tt  # imported corroborator (effective assistant) ignored
+
+
+def test_assistant_source_check_does_not_clear(project):
+    log = TxLog.open(project)
+    tid = _seed_at(log, "port sourced two", "src2", "fact:src2", NOW, NOW,
+                   source_ref="src:y")
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-srccheck-2",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "assistant_output",
+        "observations": [{"e": "source:y", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:y", "ok": True}}],
+    }, now=NOW)
+    item = _recall(log)["items"][0]
+    assert item["freshness"]["state"] == "unverified"
+
+
+def test_retracted_and_future_corroborators_ignored(project):
+    from wisdom.ops import _corroboration_map, effective_trusts
+    from wisdom.ops import forget as _forget
+    log = TxLog.open(project)
+    old = "2026-08-01T00:00:00.000000Z"
+    tid = _seed_at(log, "port retracted corr", "rc01", "fact:rc", NOW, old)
+    commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-commit-rc1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [tid], "target_rung": "belief",
+        "rationale": "test",
+    }, now=old)
+    corr = _seed_at(log, "port retracted corr", "rc02", "fact:rc", NOW, NOW,
+                    source_ref="src:other")
+    cand_seq, cand_tt = log.conn.execute(
+        "SELECT d.tx_seq, t.tx_time FROM datom d JOIN tx t ON t.tx_seq = d.tx_seq"
+        " WHERE d.id = ?", (tid,)).fetchone()
+    cand = {"did": tid,
+            "content": {"e": "fact:rc", "a": "wisdom.fact.claim",
+                        "v": "port retracted corr"},
+            "provenance": {"source_ref": None, "harness_id": "opencode",
+                           "channel": "user_message"},
+            "tx_seq": cand_seq}
+    _txmap = {cand_seq: cand_tt}
+    # Future corroborator (tx after pinned as_of) does not count.
+    got, _ = _corroboration_map(log, [cand], effective_trusts(log),
+                                set(), set(), cand_seq, None, _txmap)
+    assert got[tid] == cand_tt
+    # Live corroborator counts...
+    got, _ = _corroboration_map(log, [cand], effective_trusts(log),
+                                set(), set(), None, None, _txmap)
+    assert got[tid] != cand_tt
+    # ...until retracted.
+    _forget(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-forget-rc1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "mode": "expire", "reason_code": "ttl",
+        "selectors": {"datom_ids": [corr]},
+        "authorization": {"principal": "user:rajat", "role": "owner"},
+    }, now=NOW)
+    _retracted = {json.loads(r[0]) for r in log.conn.execute(
+        "SELECT v_json FROM datom WHERE op='retract'")}
+    got, _ = _corroboration_map(log, [cand], effective_trusts(log),
+                                _retracted, set(), None, None, _txmap)
+    assert got[tid] == cand_tt

@@ -425,3 +425,85 @@ def test_selector_valid_time_range(project):
         " (SELECT id FROM datom WHERE e='fact:w1')").fetchone()
     assert n == 0
     assert _recall_texts(log) == []
+
+
+# --- Review fixes: backup bounds, holds subset/report, C-506 audit, ranges ---
+
+def test_backup_lifetime_invalid_defaults_and_partial_field(project, monkeypatch):
+    import pytest as _pt
+
+    log = TxLog.open(project)
+    log.set_meta("retention.backup_lifetime_days", "-5")
+    tid = _seed(log, text="port backup neg", key="bk9", entity="fact:bk9")
+    out = forget(log, _forget_req(selectors={"datom_ids": [tid]}), now=NOW)
+    assert out["backup_lifetime_days"] == 30
+    tid2 = _seed(log, text="port backup fail", key="bk8", entity="fact:bk8")
+    monkeypatch.setattr(log, "verify_chain", lambda: 1)
+    with _pt.raises(WisdomError) as err:
+        forget(log, _forget_req(idempotency_key="wp5-forget-0303",
+                                 selectors={"datom_ids": [tid2]}), now=NOW)
+    assert err.value.details["backup_lifetime_days"] == 30
+
+
+def test_holds_subset_verify_and_import_dropped_report(tmp_path):
+    from wisdom.portability import import_export
+    src = TxLog.open(tmp_path / "src")
+    a = _seed(src, text="port held a", key="ha", entity="fact:ha")
+    b = _seed(src, text="port scrub b", key="hb", entity="fact:hb")
+    set_legal_hold(src, [a])
+    forget(src, _forget_req(selectors={"datom_ids": [b]}), now=NOW)
+    out = tmp_path / "exp"
+    export_log(src, str(out))
+    src.close()
+    manifest = json.loads((out / "manifest.json").read_text())
+    manifest["legal_holds"] = [a, b, "sha256:" + "0" * 64]
+    (out / "manifest.json").write_text(json.dumps(manifest))
+    assert verify_export(str(out))["ok"] is False  # bogus hold id rejected
+    manifest["legal_holds"] = [a, b]
+    (out / "manifest.json").write_text(json.dumps(manifest))
+    assert verify_export(str(out))["ok"] is True
+    dst = TxLog.open(tmp_path / "dst")
+    report = import_export(dst, str(out), role="owner",
+                           principal="user:rajat", session="session:imp")
+    assert report["holds_dropped"] == [b]  # scrubbed original skipped at import
+
+
+def test_c506_selector_erasure_audit(project):
+    log = TxLog.open(project)
+    ids = [_seed(log, text=f"port audit {i}", key=f"au{i}", entity="fact:au")
+           for i in range(3)]
+    out = forget(log, _forget_req(selectors={"entity": "fact:au"}), now=NOW)
+    assert out["affected_datoms"] == 3
+    (n,) = log.conn.execute("SELECT count(*) FROM datom WHERE op='redact'").fetchone()
+    assert n == 3
+    assert log.verify_chain() is None
+
+
+def test_valid_time_range_boundaries(project):
+    import pytest as _pt
+
+    log = TxLog.open(project)
+    def seedw(text, key, entity, vf, vt):
+        obs = {"e": entity, "a": "wisdom.fact.claim", "v": text}
+        if vf:
+            obs["valid_from"] = vf
+        if vt:
+            obs["valid_to"] = vt
+        return checkpoint(log, {
+            "protocol_version": "0.1", "idempotency_key": f"wp5-seed-{key}",
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1"},
+            "boundary": "stop", "channel": "user_message",
+            "observations": [obs],
+        }, now=NOW)["accepted"][0]
+    seedw("port edge fact", "e1", "fact:edge", "2026-01-01T00:00:00Z",
+          "2026-04-01T00:00:00Z")
+    with _pt.raises(WisdomError) as err:
+        forget(log, _forget_req(selectors={
+            "valid_time_range": ["2026-06-01T00:00:00Z", "2026-04-01T00:00:00Z"]}),
+            now=NOW)
+    assert err.value.code == "WISDOM_E_INVALID_REQUEST"
+    out = forget(log, _forget_req(selectors={
+        "valid_time_range": ["2026-04-01T00:00:00Z", "2026-06-01T00:00:00Z"]}),
+        now=NOW)
+    assert out["affected_datoms"] == 0  # valid_to == range_from: no half-open overlap
