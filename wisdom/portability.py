@@ -83,6 +83,15 @@ def _project_id(log):
 def export_log(log, out_dir):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    _redacted_ids = set()
+    for (_vtext,) in log.conn.execute(
+            "SELECT v_json FROM datom WHERE op='redact'"):
+        try:
+            _oid = json.loads(_vtext).get("original_id")
+        except Exception:
+            continue
+        if _oid:
+            _redacted_ids.add(_oid)
     lines = []
     for (tx_seq, envelope_text, digest) in log.conn.execute(
         "SELECT tx_seq, envelope, tx_digest FROM tx ORDER BY tx_seq"
@@ -95,6 +104,11 @@ def export_log(log, out_dir):
             ).fetchone()
             content = json.loads(ctext)
             content["id"] = did
+            if did in _redacted_ids:
+                # Interim (b): payload scrubbed from exports; the log itself
+                # keeps plaintext until WP5b encryption-at-rest (DD-1).
+                content = {**content,
+                           "v": {"redacted": True, "original_id": did}}
             full.append(content)
         line = {**envelope, "datoms": full, "tx_digest": digest}
         lines.append(canonical_bytes(line).decode("utf-8"))
@@ -153,8 +167,11 @@ def verify_export(out_dir):
             problem = _validate_datom(d)
             if problem:
                 return {"ok": False, "bad_tx": index, "reason": problem, "txs": index}
-            recomputed = datom_id(d)
-            if d.get("id") != recomputed:
+            _scrubbed = (isinstance(d.get("v"), dict)
+                         and d["v"].get("redacted") is True
+                         and d["v"].get("original_id") == d.get("id"))
+            recomputed = d.get("id") if _scrubbed else datom_id(d)
+            if not _scrubbed and d.get("id") != recomputed:
                 return {"ok": False, "bad_tx": index, "reason": "inline datom id mismatch", "txs": index}
             ids.append(recomputed)
         envelope = {k: v for k, v in line.items() if k != "tx_digest"}

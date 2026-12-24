@@ -257,11 +257,16 @@ def test_expire_default_now_sets_valid_from(project):
 
 
 def test_shred_refused_not_claimed(project):
+    # WP5 (b): inline targets have no key material -> reported not shreddable,
+    # never claimed erased; nothing appended (supersedes WP3b refusal).
     log = TxLog.open(project)
     tid = _cp(log)["accepted"][0]
-    e = _code(lambda: forget(log, _forget_req(
-        mode="shred", selectors={"datom_ids": [tid]}), now=NOW))
-    assert e.code == INVALID_REQUEST
+    head = log.head()
+    out = forget(log, _forget_req(mode="shred", selectors={"datom_ids": [tid]}),
+                 now=NOW)
+    assert out["status"] == "partial"
+    assert out["not_shreddable"] == [tid]
+    assert log.head() == head
 
 
 def test_expire_repeat_is_noop(project):

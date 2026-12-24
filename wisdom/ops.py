@@ -14,6 +14,8 @@ from .errors import (
     CURSOR,
     INVALID_BUDGET,
     INVALID_REQUEST,
+    LEGAL_HOLD,
+    PARTIAL,
     NEEDS_CORROBORATION,
     PROJECT_NOT_FOUND,
     PROTOCOL_VERSION,
@@ -948,18 +950,84 @@ def handoff(log, req, now=None):
     }
 
 
+def set_legal_hold(log, datom_ids, hold=True):
+    # Retention/legal-hold administration (11.2): held targets block erasure
+    # and expiry; release is out-of-band deletion of the hold marker.
+    for tid in datom_ids:
+        if hold:
+            log.conn.execute(
+                "INSERT INTO meta (key, value) VALUES (?, '1')"
+                " ON CONFLICT(key) DO NOTHING", (f"legal_hold:{tid}",))
+        else:
+            log.conn.execute("DELETE FROM meta WHERE key = ?",
+                             (f"legal_hold:{tid}",))
+    log.conn.commit()
+    return {"held": list(datom_ids) if hold else [],
+            "released": [] if hold else list(datom_ids)}
+
+
+def ttl_sweep(log, now=None):
+    # Lazy expiry is on-read (freshness); this is the ttl_tick entry point
+    # (11.1): append retracts for assert datoms past valid_to or TTL-by-rung.
+    from .txlog import utc_now
+    now = now or utc_now()
+    now_dt = _parse_ts(now)
+    rungs = {}
+    for ctext, in log.conn.execute(
+            "SELECT content FROM datom WHERE a='wisdom.rung' ORDER BY tx_seq"):
+        c = json.loads(ctext)
+        rungs[c["e"]] = c["v"]
+    dead = set()
+    for (vtext,) in log.conn.execute(
+            "SELECT v_json FROM datom WHERE op IN ('retract','redact')"):
+        try:
+            v = json.loads(vtext)
+        except Exception:
+            continue
+        if isinstance(v, str):
+            dead.add(v)
+        elif isinstance(v, dict) and v.get("original_id"):
+            dead.add(v["original_id"])
+    datoms, swept = [], []
+    for did, e, a, vt, ttime in log.conn.execute(
+            "SELECT d.id, d.e, d.a, d.valid_to, t.tx_time FROM datom d"
+            " JOIN tx t ON t.tx_seq = d.tx_seq WHERE d.op='assert' ORDER BY d.tx_seq"):
+        if did in dead or log.get_meta(f"legal_hold:{did}") == "1":
+            continue
+        vt_dt = _parse_ts(vt)
+        expired_validity = vt_dt is not None and now_dt is not None and vt_dt <= now_dt
+        ttl = _TTL_DAYS.get(rungs.get(e, "observation"))
+        tx_dt = _parse_ts(ttime)
+        aged = (ttl is not None and tx_dt is not None and now_dt is not None
+                and (now_dt - tx_dt).total_seconds() >= ttl * 86400)
+        if expired_validity or aged:
+            swept.append(did)
+            datoms.append({
+                "e": e, "a": a, "v": did, "valid_from": now, "valid_to": None,
+                "op": "retract", "trust": trust_for_channel("harness_config"),
+                "provenance": {
+                    "channel": "harness_config", "harness_id": "wisdom",
+                    "session_id": "session:ttl-sweep",
+                    "actor": "wisdom:ttl-sweep", "source_ref": f"ttl:{did}",
+                },
+            })
+    if datoms:
+        log.append(op="ttl_tick", writer_session_id="session:ttl-sweep",
+                   datoms=datoms, now=now,
+                   idempotency_key=f"ttl-sweep:{now}")
+    return {"swept": len(swept), "ids": swept}
+
+
 def forget(log, req, now=None):
-    # Erasure act (spec 9.7/11.5): expire appends retract meta-datoms
-    # (validity ends now, content stays); redact tombstones. shred needs
-    # key material (WP5/DD-1) and is refused rather than misclaimed.
+    # Erasure act (spec 9.7/11.5, interim path (b) per DD-1): expire appends
+    # retract meta-datoms; redact tombstones and purges views/exports (the
+    # log itself keeps plaintext until WP5b encryption-at-rest, declared in
+    # the receipt); shred without key material reports not-shreddable.
     _validate_envelope(req)
     _check_project(log, req)
     mode = req.get("mode")
     if mode not in ("expire", "redact", "shred"):
         raise WisdomError(INVALID_REQUEST, "mode must be expire, redact or shred")
-    if mode == "shred":
-        raise WisdomError(INVALID_REQUEST,
-                          "shred requires key material (WP5); refusing to claim erasure")
     reason_code = req.get("reason_code")
     if reason_code not in ("ttl", "user_request", "policy", "poison", "legal"):
         raise WisdomError(INVALID_REQUEST,
@@ -967,9 +1035,33 @@ def forget(log, req, now=None):
     if "dry_run" in req and not isinstance(req["dry_run"], bool):
         raise WisdomError(INVALID_REQUEST, "dry_run must be a boolean")
     dry_run = bool(req.get("dry_run"))
-    targets = (req.get("selectors") or {}).get("datom_ids") or []
+    sel = req.get("selectors") or {}
+    if not isinstance(sel, dict):
+        raise WisdomError(INVALID_REQUEST, "selectors must be an object")
+    targets = list(sel.get("datom_ids") or [])
+    _seen = set(targets)
+    def _add(ids):
+        for _i in ids:
+            if _i not in _seen:
+                _seen.add(_i)
+                targets.append(_i)
+    if sel.get("entity"):
+        _add([r[0] for r in log.conn.execute(
+            "SELECT id FROM datom WHERE op='assert' AND e = ?", (sel["entity"],))])
+    if sel.get("attribute"):
+        _add([r[0] for r in log.conn.execute(
+            "SELECT id FROM datom WHERE op='assert' AND a = ?", (sel["attribute"],))])
+    if sel.get("older_than"):
+        _add([r[0] for r in log.conn.execute(
+            "SELECT d.id FROM datom d JOIN tx t ON t.tx_seq = d.tx_seq"
+            " WHERE d.op='assert' AND t.tx_time < ?", (sel["older_than"],))])
+    for _h in sel.get("blob_hashes") or []:
+        _add([r[0] for r in log.conn.execute(
+            "SELECT id FROM datom WHERE op='assert' AND v_json LIKE ?",
+            (f"%{_h}%",))])
     if not targets:
-        raise WisdomError(INVALID_REQUEST, "selectors.datom_ids is required in the R0 slice")
+        raise WisdomError(INVALID_REQUEST,
+                          "selectors need datom_ids, entity, attribute, older_than or blob_hashes")
     auth = req.get("authorization") or {}
     if not auth.get("principal") or auth.get("role") not in ("owner", "user"):
         raise WisdomError(UNAUTHORIZED, "erasure needs an owner or user principal")
@@ -992,15 +1084,29 @@ def forget(log, req, now=None):
         if row:
             existing[tid] = row[0]
     todo = [tid for tid in targets if tid not in existing]
-    if not todo:
+    held = [t for t in todo if log.get_meta(f"legal_hold:{t}") == "1"]
+    if held:
+        todo = [t for t in todo if t not in set(held)]
+        if not todo and not dry_run:
+            raise WisdomError(LEGAL_HOLD,
+                              f"legal hold blocks erasure of: {held}")
+    if not todo and not held:
         return {"status": "ok", "mode": mode, "dry_run": dry_run,
                 "redaction_ids": sorted(existing.values()),
                 "affected_datoms": 0, "noop": True, "log_head": log.head()}
     loaded = _load_datoms(log, todo)  # validate existence even on dry_run
-    if dry_run:
-        return {"status": "ok", "mode": mode, "dry_run": True,
+    if mode == "shred":
+        return {"status": "partial", "mode": mode, "dry_run": dry_run,
                 "redaction_ids": sorted(existing.values()),
-                "affected_datoms": len(todo), "targets": todo,
+                "affected_datoms": 0, "targets": [], "not_shreddable": todo,
+                "held": held, "blobs_shredded": 0, "indexes_purged": [],
+                "remaining_copies": ["log"], "plaintext_limitation": True,
+                "verified_at": now, "log_head": log.head()}
+    if dry_run:
+        return {"status": "partial" if held else "ok", "mode": mode,
+                "dry_run": True,
+                "redaction_ids": sorted(existing.values()),
+                "affected_datoms": len(todo), "targets": todo, "held": held,
                 "log_head": log.head()}
 
     datoms = []
@@ -1046,12 +1152,54 @@ def forget(log, req, now=None):
         now=now,
         idempotency_key=req["idempotency_key"],
     )
+    # 11.4 verification: chain, FTS purge, canary absence. Failure after a
+    # successful append is PARTIAL naming the remaining locations.
+    locations = []
+    chain_ok = log.verify_chain() is None
+    if not chain_ok:
+        locations.append("chain")
+    _ph = ",".join("?" * len(todo)) if todo else "''"
+    _fts_n = log.conn.execute(
+        f"SELECT count(*) FROM fts_doc WHERE datom_id IN ({_ph})",
+        todo).fetchone()[0] if todo else 0
+    fts_absent = _fts_n == 0
+    if not fts_absent:
+        locations.append("fts")
+    canary_absent = True
+    for tid, content, _, _ in loaded:
+        toks = [t for t in word_tokens(value_text(content)) if len(t) >= 4]
+        if not toks:
+            continue
+        n = log.conn.execute(
+            "SELECT count(*) FROM fts_doc WHERE datom_id = ? AND text LIKE ?",
+            (tid, f"%{toks[0]}%")).fetchone()[0]
+        if n:
+            canary_absent = False
+            locations.append("fts")
+            break
+    verification = {"chain_ok": chain_ok, "fts_absent": fts_absent,
+                    "canary_absent": canary_absent,
+                    "decryption": "n/a-no-key-material"}
+    if locations:
+        raise WisdomError(PARTIAL,
+                          "erasure verification failed",
+                          details={"remaining_locations": locations})
     return {
-        "status": "ok",
+        "status": "partial" if held else "ok",
         "mode": mode,
         "dry_run": False,
         "tx_seq": result["tx_seq"],
+        "redaction_id": (sorted(result["datom_ids"])[0]
+                         if mode == "redact" and result["datom_ids"] else None),
         "redaction_ids": sorted(result["datom_ids"]),
+        "targets": todo,
+        "held": held,
+        "blobs_shredded": 0,
+        "indexes_purged": ["fts"],
+        "remaining_copies": ["log"] if mode == "redact" else [],
+        "plaintext_limitation": mode == "redact",
+        "verified_at": now,
+        "verification": verification,
         "affected_datoms": len(todo),
         "log_head": log.head(),
     }

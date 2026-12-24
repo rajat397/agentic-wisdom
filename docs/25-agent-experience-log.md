@@ -202,3 +202,32 @@ unparseable `valid_time` rejected, SQL pushdown + shingle cache, legacy/
 watermark/TTL tests added, checklist ticked. 189 tests green. Root pattern
 again: every new lookup table is a crash surface for values the write path
 never validated — validate at ingest or default in the reader, always both.
+
+## 2026-12-25 — WP5: forget/TTL honesty (interim path (b))
+
+**What happened.** Implemented docs/24 §WP5 under its own recorded decision:
+path (b) now, encryption-at-rest (WP5b) only on explicit sign-off because it
+is a one-way storage door. Landed: selector resolution (entity/attribute/
+older_than/blob_hashes), legal holds (meta markers; partial receipt for
+mixed sets per C-310, `WISDOM_E_LEGAL_HOLD` when everything is held per
+C-504), shred as honest partial (inline targets have no key material to
+destroy — reported `not_shreddable`, never claimed erased), §11.4
+verification computed in the receipt (chain re-verified, FTS absence,
+canary token search; failure raises `WISDOM_E_PARTIAL` naming locations),
+exports scrub redacted payloads with a narrow verify exemption for scrubbed
+originals (ids still bind the chain), rebuild excludes retracted/redacted,
+and `ttl_sweep` as the internal `ttl_tick` entry point. The §11.4 check
+earned its keep immediately: it caught that append-time FTS purge handled
+`redact` but not `retract`, so `expire` left searchable residue — fixed at
+the append site. **198 tests green.**
+
+**Known limits (declared, not hidden).** The log still holds redacted
+plaintext (receipts say `plaintext_limitation: true`, `remaining_copies:
+["log"]`) until WP5b; legal holds are meta markers set by internal callers
+(no admin verb yet — WP8); `ttl_sweep` has no CLI surface yet (WP8 admin);
+shred deletes nothing because no keys exist to destroy.
+
+**Would the ideal state have helped?** Yes: C-502's "payload absent from
+export" forced the scrub-vs-chain-digest design question to be answered from
+§14.6 text instead of vibes, and DD-1 kept a one-way-door decision from
+being made accidentally mid-implementation.

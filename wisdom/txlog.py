@@ -260,8 +260,9 @@ class TxLog:
                         "INSERT INTO fts_doc (datom_id, text) VALUES (?,?)",
                         (did, _search_text(content)),
                     )
-                elif d["op"] == "redact":
-                    target = (d.get("v") or {}).get("original_id")
+                elif d["op"] in ("redact", "retract"):
+                    _v = d.get("v")
+                    target = _v.get("original_id") if isinstance(_v, dict) else _v
                     if target:
                         # Erasure purges the derived view in the same tx; the
                         # tombstone keeps the log verifiable.
@@ -305,10 +306,23 @@ class TxLog:
         """Drop nothing, rebuild every derived view from the log alone."""
         self.conn.executescript(_VIEW_SCHEMA)
         self.conn.execute("DELETE FROM fts_doc")
+        _dead = set()
+        for (_vtext,) in self.conn.execute(
+                "SELECT v_json FROM datom WHERE op IN ('retract','redact')"):
+            try:
+                _v = json.loads(_vtext)
+            except Exception:
+                continue
+            if isinstance(_v, str):
+                _dead.add(_v)
+            elif isinstance(_v, dict) and _v.get("original_id"):
+                _dead.add(_v["original_id"])
         rows = self.conn.execute(
             "SELECT id, content FROM datom WHERE op='assert' ORDER BY id"
         ).fetchall()
         for did, content_text in rows:
+            if did in _dead:
+                continue  # purged views never resurrect erased payloads (11.3)
             self.conn.execute(
                 "INSERT INTO fts_doc (datom_id, text) VALUES (?,?)",
                 (did, _search_text(json.loads(content_text))),

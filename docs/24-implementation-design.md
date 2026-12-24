@@ -386,7 +386,7 @@ Tick per package: RED test seen failing → implementation → full suite green
 - [x] **WP2** Commit whole: 4 actions · per-target denied[] · W1–W7 · basis/owner datoms · demotion · full §8.2 channel map. *C-202b/206/207/207b/212/309/309b.*
 - [x] **WP3** Boundary: schema files · regex/version/idem validation · 24 codes+retriable+exits · C-905 isolation · 16 KiB cap. *C-301/313/905/109.* (WP3b landed the adversarial fixes 2026-12-25.)
 - [x] **WP4** Paging normative: 5-state freshness · C-208 truth table · §10.3 ranking/dedupe · selectors/as_of_valid/trust_min · cursor v2 · mandatory payload incl. `derived_summary`. *C-401–410.* (S1–S3 + review fixes 2026-12-25; corroboration scan/source-check registry deferred.)
-- [ ] **WP5** Forget/TTL: expire≠redact (shred per DD-1) · selectors/dry-run/legal-hold/partial · §11.4 verify · rebuild-resurrection fixed · export excludes redacted. *C-501–507.* ⛔ WP5b encryption needs user sign-off.
+- [x] **WP5** Forget/TTL: expire≠redact (shred per DD-1) · selectors/dry-run/legal-hold/partial · §11.4 verify · rebuild-resurrection fixed · export excludes redacted. *C-501–507.* ⛔ WP5b encryption needs user sign-off. (Interim (b) landed 2026-12-25; WP5b pending sign-off.)
 - [ ] **WP6** Leases+perf: fencing · N=10 concurrent · snapshot reads · p95@10^5/10^6 published · D6 verdict recorded. *C-601/602/603/606.*
 - [ ] **WP7** Second harness: Claude hooks (⛔ consent) · A→B→A demo · opencode spawn+tool-output · brief identity line · fallback resolved (DD-3). *R1 gate evidence.*
 - [ ] **WP8** MCP+admin: stdio server 5 tools/4 resources · CLI parity · serve/rebuild/profile/adapter-install. *C-901–905/103/706.*
