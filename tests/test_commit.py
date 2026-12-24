@@ -9,7 +9,7 @@ from wisdom.txlog import TxLog
 NOW = "2026-12-23T00:00:00.000000Z"
 
 
-def _seed(log, channel, text="SQLite is embedded", source_ref=None, key="seed"):
+def _seed(log, channel, text="SQLite is embedded", source_ref=None, key="seed-testfix"):
     req = {
         "protocol_version": "0.1",
         "idempotency_key": f"{key}-{channel}-{text[:6]}",

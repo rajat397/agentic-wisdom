@@ -1,5 +1,6 @@
 """Conformance guards: durability, atomicity, secret screening, read-only recall."""
 
+import hashlib
 import subprocess
 import sys
 from pathlib import Path
@@ -25,7 +26,7 @@ def _datom(value):
 
 def _request(text):
     return {
-        "protocol_version": "0.1", "idempotency_key": f"g-{text[:10]}",
+        "protocol_version": "0.1", "idempotency_key": f"guardtext-{hashlib.sha256(text.encode()).hexdigest()[:12]}",
         "project_id": "project:test", "session_id": "session:test",
         "harness": {"id": "opencode", "version": "1.18.35"},
         "boundary": "stop", "channel": "user_message",
@@ -42,7 +43,7 @@ from wisdom.txlog import TxLog
 from wisdom.ops import checkpoint
 log = TxLog.open(sys.argv[1])
 receipt = checkpoint(log, {{
-    "protocol_version": "0.1", "idempotency_key": "kill9",
+    "protocol_version": "0.1", "idempotency_key": "kill9-testfix",
     "project_id": "project:test", "session_id": "session:test",
     "harness": {{"id": "opencode", "version": "1.18.35"}},
     "boundary": "stop", "channel": "user_message",
@@ -88,7 +89,7 @@ def test_recall_read_only(project):
     txs = log.conn.execute("SELECT count(*) FROM tx").fetchone()[0]
     for i in range(100):
         recall(log, {
-            "protocol_version": "0.1", "idempotency_key": f"ro-{i}",
+            "protocol_version": "0.1", "idempotency_key": f"readonly-{i}",
             "project_id": "project:test", "session_id": "session:test",
             "harness": {"id": "opencode", "version": "1.18.35"},
             "query": {"text": "memory"}, "tier": "on_demand",

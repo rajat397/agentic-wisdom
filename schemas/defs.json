@@ -1,0 +1,453 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wisdom.dev/schemas/defs.json",
+  "$defs": {
+    "idem_key": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 128,
+      "pattern": "^[\\x21-\\x7e]+$"
+    },
+    "entity": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9+.-]*:[^\\s\\x00-\\x1f]{1,511}$"
+    },
+    "attribute": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(\\.[a-z0-9_-]+)+$"
+    },
+    "blob_ref": {
+      "type": "string",
+      "pattern": "^blob:sha256:[0-9a-f]{64}$"
+    },
+    "datom_input": {
+      "type": "object",
+      "required": [
+        "e",
+        "a",
+        "v"
+      ],
+      "properties": {
+        "e": {
+          "$ref": "#/$defs/entity"
+        },
+        "a": {
+          "$ref": "#/$defs/attribute"
+        },
+        "v": {},
+        "valid_from": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "valid_to": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "source_ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "budget": {
+      "type": "object",
+      "required": [
+        "max_tokens"
+      ],
+      "properties": {
+        "max_tokens": {
+          "type": "integer",
+          "minimum": 32
+        },
+        "max_items": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "per_item_max_tokens": {
+          "type": "integer",
+          "minimum": 16
+        }
+      },
+      "additionalProperties": false
+    },
+    "authority": {
+      "type": "object",
+      "required": [
+        "verdict",
+        "reason_codes"
+      ],
+      "properties": {
+        "verdict": {
+          "enum": [
+            "rely",
+            "caution",
+            "quote_only",
+            "deny"
+          ]
+        },
+        "reason_codes": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "revoked",
+              "conflicted",
+              "untrusted_channel",
+              "observation_only",
+              "stale",
+              "unknown_freshness",
+              "expired",
+              "unverified_source"
+            ]
+          }
+        }
+      }
+    },
+    "freshness": {
+      "type": "object",
+      "required": [
+        "state",
+        "valid_from",
+        "valid_to",
+        "tx_seq",
+        "tx_time",
+        "age_seconds"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "fresh",
+            "unverified",
+            "stale",
+            "expired",
+            "unknown"
+          ]
+        },
+        "valid_from": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "valid_to": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tx_seq": {
+          "type": "integer"
+        },
+        "tx_time": {
+          "type": "string"
+        },
+        "age_seconds": {
+          "type": "integer"
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "required": [
+        "channel",
+        "harness_id",
+        "session_id",
+        "actor",
+        "source_ref"
+      ],
+      "properties": {
+        "channel": {
+          "type": "string"
+        },
+        "harness_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "actor": {
+          "type": "string"
+        },
+        "source_ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent_datoms": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "origin": {
+          "enum": [
+            "local",
+            "imported"
+          ]
+        }
+      }
+    },
+    "item": {
+      "type": "object",
+      "required": [
+        "datom_ids",
+        "rung",
+        "trust",
+        "effective_trust",
+        "authority",
+        "provenance",
+        "freshness",
+        "conflict",
+        "source_refs",
+        "derived_summary",
+        "quote_only",
+        "score",
+        "rank_reasons"
+      ],
+      "properties": {
+        "datom_ids": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "rung": {
+          "enum": [
+            "observation",
+            "belief",
+            "wisdom"
+          ]
+        },
+        "trust": {
+          "enum": [
+            "untrusted",
+            "assistant",
+            "system",
+            "user"
+          ]
+        },
+        "effective_trust": {
+          "enum": [
+            "untrusted",
+            "assistant",
+            "system",
+            "user"
+          ]
+        },
+        "authority": {
+          "$ref": "#/$defs/authority"
+        },
+        "provenance": {
+          "$ref": "#/$defs/provenance"
+        },
+        "freshness": {
+          "$ref": "#/$defs/freshness"
+        },
+        "conflict": {
+          "type": "object",
+          "required": [
+            "conflicted",
+            "conflict_id",
+            "other_datom_ids"
+          ],
+          "properties": {
+            "conflicted": {
+              "type": "boolean"
+            },
+            "conflict_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "other_datom_ids": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "source_refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "text": {
+          "type": "string"
+        },
+        "derived_summary": {
+          "type": "boolean"
+        },
+        "quote_only": {
+          "type": "boolean"
+        },
+        "score": {
+          "type": "number"
+        },
+        "rank_reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "receipt": {
+      "type": "object",
+      "required": [
+        "status",
+        "idempotency_key",
+        "log_head"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "ok",
+            "partial",
+            "denied",
+            "error"
+          ]
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/idem_key"
+        },
+        "tx_seq": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "log_head": {
+          "type": "string"
+        },
+        "accepted": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rejected": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "error": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      }
+    },
+    "page": {
+      "type": "object",
+      "required": [
+        "page_id",
+        "tier",
+        "as_of",
+        "log_head",
+        "index_head",
+        "degraded",
+        "budget",
+        "items",
+        "cursor"
+      ],
+      "properties": {
+        "page_id": {
+          "type": "string"
+        },
+        "tier": {
+          "enum": [
+            "always",
+            "on_demand",
+            "background"
+          ]
+        },
+        "as_of": {
+          "type": "object"
+        },
+        "log_head": {
+          "type": "string"
+        },
+        "index_head": {
+          "type": "string"
+        },
+        "degraded": {
+          "type": "object",
+          "required": [
+            "flag"
+          ],
+          "properties": {
+            "flag": {
+              "type": "boolean"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "budget": {
+          "type": "object",
+          "required": [
+            "unit",
+            "max",
+            "used",
+            "dropped_items",
+            "deduped_items"
+          ],
+          "properties": {
+            "unit": {
+              "type": "string"
+            },
+            "max": {
+              "type": "integer"
+            },
+            "used": {
+              "type": "integer"
+            },
+            "dropped_items": {
+              "type": "integer"
+            },
+            "deduped_items": {
+              "type": "integer"
+            }
+          }
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/item"
+          }
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

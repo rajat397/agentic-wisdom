@@ -19,7 +19,7 @@ _CHECKPOINT_BOUNDARY = {
     "PreCompact": "pre_compact",
     "Stop": "stop",
     "SubagentStop": "subagent_stop",
-    "SessionEnd": "session_end",
+    "SessionEnd": "stop",
 }
 
 
@@ -43,6 +43,8 @@ def handle(harness, event, doc, now=None):
         return ""
     session = doc.get("session_id") or "session:unknown"
     log = TxLog.open(root)
+    # Address the project this log is bound to (C-905); derive only for fresh logs.
+    pid = log.get_meta("project_id") or f"project:{root.name or 'local'}"
     try:
         if event in _INJECT:
             prompt = doc.get("prompt") or ""
@@ -51,14 +53,14 @@ def handle(harness, event, doc, now=None):
             brief = root / ".wisdom" / "briefs" / f"{session}.txt"
             if brief.exists():
                 return ""  # one brief per session: tokens are paid every turn
-            page = recall(log, _request(session, harness, query={"text": prompt},
+            page = recall(log, _request(session, harness, project_id=pid, query={"text": prompt},
                                         tier="always",
                                         budget={"max_tokens": 300, "max_items": 8}), now=now)
             items = page["items"]
             if not items:
                 # Until beliefs are promoted, the mandated tier is empty; fall
                 # back to the most relevant trusted items, never untrusted text.
-                page = recall(log, _request(session, harness, query={"text": prompt},
+                page = recall(log, _request(session, harness, project_id=pid, query={"text": prompt},
                                             tier="on_demand",
                                             budget={"max_tokens": 300, "max_items": 8}), now=now)
                 items = [
@@ -74,7 +76,8 @@ def handle(harness, event, doc, now=None):
         boundary = _CHECKPOINT_BOUNDARY.get(event)
         if boundary:
             checkpoint(log, _request(
-                session, harness, boundary=boundary, channel="assistant_output",
+                session, harness, project_id=pid,
+                boundary=boundary, channel="assistant_output",
                 observations=[{
                     "e": f"task:{session}", "a": "wisdom.task.state",
                     "v": {"boundary": boundary, "event": event},

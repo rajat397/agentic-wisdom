@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wisdom.dev/schemas/recall.json",
+  "type": "object",
+  "required": [
+    "protocol_version",
+    "idempotency_key",
+    "project_id",
+    "session_id",
+    "harness",
+    "query",
+    "tier",
+    "budget"
+  ],
+  "properties": {
+    "protocol_version": {
+      "const": "0.1"
+    },
+    "idempotency_key": {
+      "$ref": "defs.json#/$defs/idem_key"
+    },
+    "project_id": {
+      "type": "string"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "harness": {
+      "type": "object"
+    },
+    "query": {
+      "type": "object",
+      "minProperties": 1,
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "entities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "attributes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rungs": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "observation",
+              "belief",
+              "wisdom"
+            ]
+          }
+        }
+      }
+    },
+    "tier": {
+      "enum": [
+        "always",
+        "on_demand",
+        "background"
+      ]
+    },
+    "budget": {
+      "$ref": "defs.json#/$defs/budget"
+    },
+    "trust_min": {
+      "enum": [
+        "untrusted",
+        "assistant",
+        "system",
+        "user"
+      ]
+    },
+    "as_of": {
+      "type": "object",
+      "properties": {
+        "valid_time": {
+          "type": "string"
+        },
+        "tx_seq": {
+          "type": "integer"
+        }
+      }
+    },
+    "cursor": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "include": {
+      "type": "object",
+      "properties": {
+        "expired": {
+          "type": "boolean"
+        },
+        "summaries": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

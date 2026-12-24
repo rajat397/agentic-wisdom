@@ -70,7 +70,6 @@ def _request(args):
         raise WisdomError(INVALID_REQUEST, "request must be a JSON object")
     if getattr(args, "session", None):
         req["session_id"] = args.session
-    req.setdefault("project_id", "project:local")
     return req
 
 
@@ -115,7 +114,7 @@ def main(argv=None):
                                  principal=args.principal, session=args.session))
             return 0
         if args.command == "endorse":
-            req = {"targets": args.datom, "role": args.role,
+            req = {"protocol_version": "0.1", "targets": args.datom, "role": args.role,
                    "principal": args.principal, "session_id": args.session,
                    "harness": {"id": "cli", "version": "0.1"},
                    "idempotency_key": "endorse:" + hashlib.sha256(
@@ -147,5 +146,8 @@ def main(argv=None):
         _out(result)
         return 0
     except WisdomError as err:
-        _out({"status": "error", "error": {"code": err.code, "message": err.message}})
+        _out({"status": "error", "error": {
+            "code": err.code, "message": err.message,
+            "retriable": err.retriable, "details": err.details,
+        }})
         return _EXIT_CODES.get(err.code, 2)

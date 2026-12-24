@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wisdom.dev/schemas/handoff.json",
+  "type": "object",
+  "required": [
+    "protocol_version",
+    "idempotency_key",
+    "project_id",
+    "session_id",
+    "harness",
+    "parent_session",
+    "child",
+    "task"
+  ],
+  "properties": {
+    "protocol_version": {
+      "const": "0.1"
+    },
+    "idempotency_key": {
+      "$ref": "defs.json#/$defs/idem_key"
+    },
+    "project_id": {
+      "type": "string"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "harness": {
+      "type": "object"
+    },
+    "parent_session": {
+      "type": "string"
+    },
+    "child": {
+      "type": "object",
+      "required": [
+        "agent_role"
+      ],
+      "properties": {
+        "agent_role": {
+          "type": "string"
+        },
+        "context_window_tokens": {
+          "type": "integer"
+        }
+      }
+    },
+    "task": {
+      "type": "string",
+      "minLength": 1
+    },
+    "budget": {
+      "$ref": "defs.json#/$defs/budget"
+    },
+    "include": {
+      "type": "object",
+      "properties": {
+        "decisions": {
+          "type": "boolean"
+        },
+        "evidence": {
+          "type": "boolean"
+        },
+        "open_questions": {
+          "type": "boolean"
+        },
+        "constraints": {
+          "type": "boolean"
+        }
+      }
+    },
+    "focus": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

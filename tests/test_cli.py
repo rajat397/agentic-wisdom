@@ -15,7 +15,7 @@ def run_cli(args, stdin=""):
 def _checkpoint_request():
     return {
         "protocol_version": "0.1",
-        "idempotency_key": "cli-1",
+        "idempotency_key": "cli-1-testfix",
         "project_id": "project:test",
         "session_id": "session:test",
         "harness": {"id": "opencode", "version": "1.18.35"},
@@ -28,7 +28,7 @@ def _checkpoint_request():
 def _recall_request():
     return {
         "protocol_version": "0.1",
-        "idempotency_key": "cli-2",
+        "idempotency_key": "cli-2-testfix",
         "project_id": "project:test",
         "session_id": "session:test",
         "harness": {"id": "opencode", "version": "1.18.35"},

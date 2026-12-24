@@ -18,7 +18,7 @@ SHIPPED = {
     "C-105": "test_duplicate_datom_is_noop",
     "C-106": "test_kill9_durability",
     "C-108": "test_datom_id_matches_spec_vector",
-    "C-109": "test_provenance_required",
+    "C-109": "test_missing_provenance_inputs_rejected",
     "C-110": "test_transaction_atomicity",
     "C-201": "test_untrusted_never_promoted",
     "C-202": "test_assistant_needs_corroboration",
@@ -30,6 +30,7 @@ SHIPPED = {
     "C-207b": "test_additive_merge_refused_for_scalars",
     "C-212": "test_contradiction_demotes_belief",
     "C-209": "test_secret_screening",
+    "C-301": "test_schema_fixtures_accept_reject_exactly",
     "C-302": "test_idempotent_replay",
     "C-302b": "test_receipt_survives_restart",
     "C-303": "test_idempotency_mismatch",
@@ -38,6 +39,7 @@ SHIPPED = {
     "C-307": "test_handoff_six_fields",
     "C-308": "test_handoff_budget_too_small",
     "C-311": "test_forget_idempotent",
+    "C-313": "test_every_appendix_b_code_has_exit_and_retriable",
     "C-401": "test_recall_respects_budget",
     "C-402": "test_recall_mandatory_payload",
     "C-403": "test_tier_always_is_wisdom_only",
@@ -50,6 +52,7 @@ SHIPPED = {
     "C-801": "test_c801_reexport_and_parent_tx",
     "C-802": "test_verify_detects_tamper",
     "C-805": "test_imported_trust_capped_until_endorsed",
+    "C-905": "test_project_isolation_canary",
 }
 
 # Partial coverage: a test exists but does not yet assert the full normative
@@ -58,14 +61,13 @@ PARTIAL = {
     "C-103": ("test_fts_rebuild_digest", "WP8"),        # digest = fts_doc rows, not FTS internals
     "C-107": ("test_as_of_tx_sees_retracted_item", "WP4"),  # as_of_tx only, not as_of_valid/(t,s)
     "C-210": ("test_untrusted_renders_quote_only", "WP4"),  # no page nonce yet
-    "C-301": ("test_cli_invalid_request_exits_2", "WP3"),   # schema fixtures incomplete
     "C-309": ("test_wisdom_requires_owner", "WP2"),     # W1-W7 incomplete
 }
 
 # Deferred to owning work packages (docs/24).
 DEFERRED = {
     "C-101": "WP1", "C-204": "WP10", "C-208": "WP4", "C-211": "WP4", "C-305": "WP3", "C-309b": "WP2", "C-310": "WP5",
-    "C-312": "WP7", "C-313": "WP3", "C-314": "WP5", "C-315": "WP3",
+    "C-312": "WP7", "C-314": "WP5", "C-315": "WP3",
     "C-404": "WP4", "C-405": "WP4", "C-406": "WP4", "C-408": "WP4",
     "C-409": "WP4", "C-410": "WP4",
     "C-501": "WP5", "C-502": "WP5", "C-503": "WP5", "C-504": "WP5",
@@ -73,7 +75,7 @@ DEFERRED = {
     "C-601": "WP6", "C-602": "WP6", "C-603": "WP6", "C-604": "WP6", "C-606": "WP6",
     "C-701": "WP8", "C-702": "WP8", "C-704": "WP7", "C-705": "WP1", "C-706": "WP8",
     "C-803": "WP13", "C-804": "WP1",
-    "C-901": "WP8", "C-902": "WP8", "C-903": "WP8", "C-904": "WP8", "C-905": "WP3",
+    "C-901": "WP8", "C-902": "WP8", "C-903": "WP8", "C-904": "WP8",
 }
 
 CLASSES = {"core": "ABCD", "profile": "G", "extended": "EFH", "wire": "I"}

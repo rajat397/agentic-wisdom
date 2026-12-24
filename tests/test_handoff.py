@@ -48,5 +48,5 @@ def test_handoff_six_fields(project):
 def test_handoff_budget_too_small(project):
     log = TxLog.open(project)
     with pytest.raises(WisdomError) as err:
-        handoff(log, _request(budget={"max_tokens": 5}), now=NOW)
+        handoff(log, _request(budget={"max_tokens": 32}), now=NOW)
     assert err.value.code == "WISDOM_E_BUDGET_TOO_SMALL"

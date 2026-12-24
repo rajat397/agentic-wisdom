@@ -6,13 +6,13 @@ from wisdom.txlog import TxLog
 NOW = "2026-12-23T00:00:00.000000Z"
 
 
-def _seed(log, texts, channel="user_message", session="session:test", source_ref=None, key="seed"):
+def _seed(log, texts, channel="user_message", session="session:test", source_ref=None, key="seed-testfix"):
     for i, text in enumerate(texts):
         checkpoint(
             log,
             {
                 "protocol_version": "0.1",
-                "idempotency_key": f"{key}-{i}-{text[:8]}",
+                "idempotency_key": f"{key}-{i}-obs{i}",
                 "source_ref": source_ref,
                 "project_id": "project:test",
                 "session_id": session,
@@ -32,7 +32,7 @@ def _recall(log, text, max_tokens=2000, max_items=50, cursor=None):
         log,
         {
             "protocol_version": "0.1",
-            "idempotency_key": f"recall-{text}",
+            "idempotency_key": f"recall-{len(text)}-{sum(text.encode()) % 100000}",
             "project_id": "project:test",
             "session_id": "session:test",
             "harness": {"id": "opencode", "version": "1.18.35"},
@@ -97,19 +97,19 @@ def _commit_wisdom(log, target):
             "budget": {"max_tokens": 500, "max_items": 10},
         }, now=NOW)
     corr = checkpoint(log, {
-        "protocol_version": "0.1", "idempotency_key": "w2corr", "project_id": "project:test",
+        "protocol_version": "0.1", "idempotency_key": "w2corr-testfix", "project_id": "project:test",
         "session_id": "session:test", "harness": {"id": "opencode", "version": "1"},
         "boundary": "stop", "channel": "user_message",
         "observations": [{"e": "fact:wise", "a": "wisdom.fact.claim", "v": "memory wisdomish"}],
     }, now=NOW)["accepted"][0]
     checkpoint(log, {
-        "protocol_version": "0.1", "idempotency_key": "w2re", "project_id": "project:test",
+        "protocol_version": "0.1", "idempotency_key": "w2re-testfix", "project_id": "project:test",
         "session_id": "session:other", "harness": {"id": "opencode", "version": "1"},
         "boundary": "stop", "channel": "user_message",
         "observations": [{"e": "fact:wise", "a": "wisdom.fact.claim", "v": "memory wisdom"}],
     }, now=NOW)
     forget(log, {
-        "protocol_version": "0.1", "idempotency_key": "w2ret", "project_id": "project:test",
+        "protocol_version": "0.1", "idempotency_key": "w2ret-testfix", "project_id": "project:test",
         "session_id": "session:test", "harness": {"id": "opencode", "version": "1"},
         "mode": "expire", "selectors": {"datom_ids": [corr]},
         "reason_code": "user_request",
@@ -136,7 +136,7 @@ def test_tier_always_is_wisdom_only(project):
     }, now=NOW)
     _commit_wisdom(log, receipt["accepted"][0])
     page = recall(log, {
-        "protocol_version": "0.1", "idempotency_key": "always", "project_id": "project:test",
+        "protocol_version": "0.1", "idempotency_key": "always-testfix", "project_id": "project:test",
         "session_id": "session:test", "harness": {"id": "opencode", "version": "1.18.35"},
         "query": {"text": "memory"}, "tier": "always",
         "budget": {"max_tokens": 300, "max_items": 8},
@@ -148,7 +148,7 @@ def test_tier_always_is_wisdom_only(project):
 def test_conflict_surfaced(project):
     log = TxLog.open(project)
     _seed(log, ["the port is 8080"])
-    _seed(log, ["the port is 9090"], source_ref="owner:other", key="other")
+    _seed(log, ["the port is 9090"], source_ref="owner:other", key="other-testfix")
     page = _recall(log, "port")
     assert len(page["items"]) == 2
     assert all(i["conflict"]["conflicted"] for i in page["items"])
@@ -175,7 +175,7 @@ def test_as_of_tx_sees_retracted_item(project):
     now_page = _recall(log, "memory")
     assert now_page["items"] == []
     past_page = recall(log, {
-        "protocol_version": "0.1", "idempotency_key": "asof-1", "project_id": "project:test",
+        "protocol_version": "0.1", "idempotency_key": "asof-1-testfix", "project_id": "project:test",
         "session_id": "session:test", "harness": {"id": "opencode", "version": "1.18.35"},
         "query": {"text": "memory"}, "tier": "on_demand",
         "budget": {"max_tokens": 500, "max_items": 10},

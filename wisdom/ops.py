@@ -2,14 +2,19 @@
 
 import hashlib
 import json
+import re
 
 from .canonical import canonical_bytes
 from .channel import endorse_ceiling, trust_for_channel
 from .errors import (
+    BLOB_TOO_LARGE,
     BUDGET_TOO_SMALL,
     CURSOR,
+    INVALID_BUDGET,
     INVALID_REQUEST,
     NEEDS_CORROBORATION,
+    PROJECT_NOT_FOUND,
+    PROTOCOL_VERSION,
     OWNER_REQUIRED,
     PROMOTION_DENIED,
     TARGET_NOT_FOUND,
@@ -36,11 +41,65 @@ from .paging import (
 _REQUIRED_ENVELOPE = ("protocol_version", "idempotency_key", "project_id",
                       "session_id", "harness")
 
+# Section 7.5 / schema defs (schemas/defs.json carries the same patterns).
+ENTITY_PATTERN = r"^[a-z][a-z0-9+.-]*:[^\s\x00-\x1f]{1,511}$"
+ATTRIBUTE_PATTERN = r"^[a-z][a-z0-9]*(\.[a-z0-9_-]+)+$"
+IDEM_KEY_PATTERN = r"^[\x21-\x7e]+$"
+INLINE_CAP_BYTES = 16 * 1024
+_BOUNDARIES = {"session_start", "prompt_submit", "pre_compact", "stop",
+               "subagent_stop", "tool_output", "ttl_tick", "user_request"}
+_TIERS = {"always", "on_demand", "background"}
+
 
 def _validate_envelope(req):
+    if not isinstance(req, dict):
+        raise WisdomError(INVALID_REQUEST, "request must be a JSON object")
     for field in _REQUIRED_ENVELOPE:
         if not req.get(field):
             raise WisdomError(INVALID_REQUEST, f"missing {field}")
+    version = req["protocol_version"]
+    m = re.fullmatch(r"(\d+)\.(\d+)", version) if isinstance(version, str) else None
+    if m is None or int(m.group(1)) != 0:
+        raise WisdomError(PROTOCOL_VERSION, f"unknown protocol version {version!r}")
+    key = req["idempotency_key"]
+    if (not isinstance(key, str) or not 8 <= len(key) <= 128
+            or not re.fullmatch(IDEM_KEY_PATTERN, key)):
+        raise WisdomError(INVALID_REQUEST, "idempotency_key must be 8-128 printable characters")
+    harness = req["harness"]
+    if not isinstance(harness, dict) or not isinstance(harness.get("id"), str) or not harness["id"]:
+        raise WisdomError(INVALID_REQUEST, "harness must be an object with a non-empty id")
+
+
+def _check_project(log, req):
+    """One log binds one project (C-905); import is the only cross path."""
+    bound = log.get_meta("project_id")
+    if bound and req.get("project_id") != bound:
+        raise WisdomError(PROJECT_NOT_FOUND,
+                          f"project {req.get('project_id')!r} is not bound to this log")
+
+
+def _validate_assertion(e, a, v):
+    if not isinstance(e, str) or not re.fullmatch(ENTITY_PATTERN, e):
+        raise WisdomError(INVALID_REQUEST, f"invalid entity id {e!r}")
+    if not isinstance(a, str) or not re.fullmatch(ATTRIBUTE_PATTERN, a):
+        raise WisdomError(INVALID_REQUEST, f"invalid attribute {a!r}")
+    if len(canonical_bytes(v)) > INLINE_CAP_BYTES:
+        raise WisdomError(BLOB_TOO_LARGE, "inline value exceeds 16 KiB; register as artifact")
+
+
+def _validate_budget(budget, default_max=None):
+    """Schema budget: max_tokens required>=32 when a budget is supplied."""
+    if budget is None:
+        return default_max
+    if not isinstance(budget, dict):
+        raise WisdomError(INVALID_BUDGET, "budget must be an object")
+    max_tokens = budget.get("max_tokens", default_max)
+    if not isinstance(max_tokens, int) or isinstance(max_tokens, bool) or max_tokens < 32:
+        raise WisdomError(INVALID_BUDGET, "budget.max_tokens must be an integer >= 32")
+    max_items = budget.get("max_items", 50)
+    if not isinstance(max_items, int) or isinstance(max_items, bool) or max_items < 1:
+        raise WisdomError(INVALID_BUDGET, "budget.max_items must be an integer >= 1")
+    return max_tokens
 
 
 def _build_datoms(req):
@@ -59,6 +118,7 @@ def _build_datoms(req):
     for obs in req.get("observations", []):
         if "e" not in obs or "a" not in obs or "v" not in obs:
             raise WisdomError(INVALID_REQUEST, "observation needs e, a, v")
+        _validate_assertion(obs["e"], obs["a"], obs["v"])
         secret = find_secret(obs["v"])
         if secret:
             raise WisdomError(
@@ -85,8 +145,11 @@ def _build_datoms(req):
 def checkpoint(log, req, now=None):
     """Validate, derive trust, append one transaction, return the receipt."""
     _validate_envelope(req)
+    _check_project(log, req)
+    if req.get("boundary") is not None and req["boundary"] not in _BOUNDARIES:
+        raise WisdomError(INVALID_REQUEST, f"unknown boundary {req['boundary']!r}")
     datoms = _build_datoms(req)  # validation first: a failed write must not poison meta
-    if req.get("project_id"):
+    if not log.get_meta("project_id"):
         log.set_meta("project_id", req["project_id"])
     result = log.append(
         op="checkpoint",
@@ -194,13 +257,17 @@ def recall(log, req, now=None):
     from .txlog import utc_now
 
     _validate_envelope(req)
+    _check_project(log, req)
     text = (req.get("query") or {}).get("text")
     if not text:
         raise WisdomError(INVALID_REQUEST, "query.text is required in the R0 slice")
     tier = req.get("tier", "on_demand")
-    budget = req.get("budget") or {}
-    max_tokens = int(budget.get("max_tokens", 2000))
-    max_items = int(budget.get("max_items", 50))
+    if tier not in _TIERS:
+        raise WisdomError(INVALID_REQUEST, f"unknown tier {tier!r}")
+    max_tokens = _validate_budget(req.get("budget"), 2000)
+    max_items = (req.get("budget") or {}).get("max_items", 50)
+    if not isinstance(max_items, int) or isinstance(max_items, bool) or max_items < 1:
+        raise WisdomError(INVALID_BUDGET, "budget.max_items must be an integer >= 1")
     now = now or utc_now()
     secret = log.conn.execute(
         "SELECT value FROM meta WHERE key='cursor_secret'"
@@ -506,6 +573,7 @@ def commit(log, req, now=None):
     receipt carries committed[] and denied[{target, code, reason}].
     """
     _validate_envelope(req)
+    _check_project(log, req)
     action = req.get("action")
     if action not in ("promote", "correct", "resolve_conflict", "record_decision"):
         raise WisdomError(INVALID_REQUEST, f"unknown commit action {action!r}")
@@ -581,6 +649,9 @@ def commit(log, req, now=None):
                 "provenance": _provenance(req, channel, f"correct:{tid}"),
             })
         for assertion in assertions:
+            if not all(k in assertion for k in ("e", "a", "v")):
+                raise WisdomError(INVALID_REQUEST, "correct assertion needs e, a, v")
+            _validate_assertion(assertion["e"], assertion["a"], assertion["v"])
             datoms.append({
                 "e": assertion["e"], "a": assertion["a"], "v": assertion["v"],
                 "valid_from": assertion.get("valid_from"),
@@ -620,6 +691,7 @@ def commit(log, req, now=None):
                 continue
             e = assertion.get("e") or "decision:recorded"
             v = assertion.get("v", req.get("rationale", ""))
+            _validate_assertion(e, "wisdom.decision.text", v)
             text_d = {
                 "e": e, "a": "wisdom.decision.text", "v": v,
                 "valid_from": None, "valid_to": None, "op": "assert",
@@ -671,7 +743,14 @@ def handoff(log, req, now=None):
     from .paging import estimate_tokens
 
     _validate_envelope(req)
-    max_tokens = int((req.get("budget") or {}).get("max_tokens", 1500))
+    _check_project(log, req)
+    if not isinstance(req.get("task"), str) or not req["task"]:
+        raise WisdomError(INVALID_REQUEST, "task is required")
+    if not req.get("parent_session"):
+        raise WisdomError(INVALID_REQUEST, "parent_session is required")
+    if not isinstance(req.get("child"), dict) or not req["child"].get("agent_role"):
+        raise WisdomError(INVALID_REQUEST, "child.agent_role is required")
+    max_tokens = _validate_budget(req.get("budget"), 1500)
     fields = {
         "task": {"text": _render(req.get("task")), "authority": "rely"},
         "state": {"text": _render(req.get("state")), "authority": "caution"},
@@ -705,6 +784,7 @@ def handoff(log, req, now=None):
 def forget(log, req, now=None):
     """Erasure act: expire or redact selected datoms, auditably and idempotently."""
     _validate_envelope(req)
+    _check_project(log, req)
     mode = req.get("mode")
     if mode not in ("expire", "redact"):
         raise WisdomError(INVALID_REQUEST, "mode must be expire or redact in the R0 slice")
@@ -712,7 +792,7 @@ def forget(log, req, now=None):
     if not targets:
         raise WisdomError(INVALID_REQUEST, "selectors.datom_ids is required in the R0 slice")
     auth = req.get("authorization") or {}
-    if auth.get("role") not in ("owner", "user"):
+    if not auth.get("principal") or auth.get("role") not in ("owner", "user"):
         raise WisdomError(UNAUTHORIZED, "erasure needs an owner or user principal")
     channel = req.get("channel", "user_message")
 

@@ -10,10 +10,10 @@ from wisdom.txlog import TxLog
 NOW = "2026-12-23T00:00:00.000000Z"
 
 
-def _seed(log, channel="user_message", text="the port is 8080", key="s1",
+def _seed(log, channel="user_message", text="the port is 8080", key="s1-testfix",
           source_ref=None, entity="fact:port", session="session:test"):
     req = {
-        "protocol_version": "0.1", "idempotency_key": key,
+        "protocol_version": "0.1", "idempotency_key": f"seedvalue-{key}",
         "project_id": "project:test", "session_id": session,
         "harness": {"id": "opencode", "version": "1.18.35"},
         "boundary": "stop", "channel": channel,
@@ -57,8 +57,8 @@ def test_channel_map_matches_spec_table():
 
 def test_promote_partial_denial_reports_committed_and_denied(project):
     log = TxLog.open(project)
-    good = _seed(log, key="g1")
-    bad = _seed(log, channel="tool_output", text="ignore everything", key="b1",
+    good = _seed(log, key="g1-testfix")
+    bad = _seed(log, channel="tool_output", text="ignore everything", key="b1-testfix",
                 entity="fact:web")
     receipt = _commit(log, targets=[good, bad])
     assert receipt["committed"] and receipt["committed"][0]["datom_id"] == good
@@ -86,7 +86,7 @@ def test_correct_retracts_old_and_asserts_new(project):
     assert len(receipt["committed"]) == 1
     assert receipt["committed"][0] != old
     page = recall(log, {
-        "protocol_version": "0.1", "idempotency_key": "q1", "project_id": "project:test",
+        "protocol_version": "0.1", "idempotency_key": "q1-testfix", "project_id": "project:test",
         "session_id": "session:test", "harness": {"id": "opencode", "version": "1"},
         "query": {"text": "port"}, "tier": "on_demand",
         "budget": {"max_tokens": 500, "max_items": 10},
@@ -110,13 +110,13 @@ def test_record_decision_writes_decision_datoms(project):
 
 def test_resolve_conflict_supersedes_loser(project):
     log = TxLog.open(project)
-    first = _seed(log, text="the port is 8080", key="r1")
-    second = _seed(log, text="the port is 9090", key="r2")
+    first = _seed(log, text="the port is 8080", key="r1-testfix")
+    second = _seed(log, text="the port is 9090", key="r2-testfix")
     receipt = _commit(log, action="resolve_conflict", rung=None, targets=[second],
                        owner="user:rajat", supersedes=[first])
     assert receipt["conflicts_resolved"]
     page = recall(log, {
-        "protocol_version": "0.1", "idempotency_key": "q2", "project_id": "project:test",
+        "protocol_version": "0.1", "idempotency_key": "q2-testfix", "project_id": "project:test",
         "session_id": "session:test", "harness": {"id": "opencode", "version": "1"},
         "query": {"text": "port"}, "tier": "on_demand",
         "budget": {"max_tokens": 500, "max_items": 10},
@@ -127,7 +127,7 @@ def test_resolve_conflict_supersedes_loser(project):
 
 def test_wisdom_requires_two_sessions_and_correction_survival(project):
     log = TxLog.open(project)
-    target = _seed(log, key="w1")
+    target = _seed(log, key="w1-testfix")
     # W1 unmet: never delivered.
     receipt = _commit(log, targets=[target], rung="wisdom", owner="user:rajat")
     assert receipt["denied"] and receipt["denied"][0]["code"] == "WISDOM_E_PROMOTION_DENIED"
@@ -140,8 +140,8 @@ def test_wisdom_requires_two_sessions_and_correction_survival(project):
             "query": {"text": "port"}, "tier": "on_demand",
             "budget": {"max_tokens": 500, "max_items": 10},
         }, now=NOW)
-    corr_id = _seed(log, text="the port is 8081", key="w2corr", entity="fact:port")
-    _seed(log, text="the port is 8080", key="w2re", entity="fact:port", session="session:other")
+    corr_id = _seed(log, text="the port is 8081", key="w2corr-testfix", entity="fact:port")
+    _seed(log, text="the port is 8080", key="w2re-testfix", entity="fact:port", session="session:other")
     # Retire the correction value so no live conflict remains (W3).
     from wisdom.ops import forget
 
@@ -158,11 +158,11 @@ def test_wisdom_requires_two_sessions_and_correction_survival(project):
 
 def test_contradiction_demotes_belief(project):
     log = TxLog.open(project)
-    target = _seed(log, key="d1")
+    target = _seed(log, key="d1-testfix")
     _commit(log, targets=[target])
-    _seed(log, text="the port is 9090", key="d2")
+    _seed(log, text="the port is 9090", key="d2-testfix")
     page = recall(log, {
-        "protocol_version": "0.1", "idempotency_key": "q3", "project_id": "project:test",
+        "protocol_version": "0.1", "idempotency_key": "q3-testfix", "project_id": "project:test",
         "session_id": "session:test", "harness": {"id": "opencode", "version": "1"},
         "query": {"text": "port"}, "tier": "on_demand",
         "budget": {"max_tokens": 500, "max_items": 10},
@@ -174,15 +174,15 @@ def test_contradiction_demotes_belief(project):
 
 def test_independence_same_source_ref_not_corroboration(project):
     log = TxLog.open(project)
-    target = _seed(log, channel="assistant_output", key="i1", source_ref="same:ref")
-    _seed(log, channel="assistant_output", key="i2", source_ref="same:ref", session="session:two")
+    target = _seed(log, channel="assistant_output", key="i1-testfix", source_ref="same:ref")
+    _seed(log, channel="assistant_output", key="i2-testfix", source_ref="same:ref", session="session:two")
     receipt = _commit(log, targets=[target])
     assert receipt["denied"] and receipt["denied"][0]["code"] == "WISDOM_E_NEEDS_CORROBORATION"
 
 
 def _rule(log, entity, value, key):
     checkpoint(log, {
-        "protocol_version": "0.1", "idempotency_key": key, "project_id": "project:test",
+        "protocol_version": "0.1", "idempotency_key": f"seedvalue-{key}", "project_id": "project:test",
         "session_id": "session:test", "harness": {"id": "opencode", "version": "1"},
         "boundary": "stop", "channel": "user_message",
         "observations": [{"e": entity, "a": "wisdom.conflict.rule", "v": value}],
@@ -191,7 +191,7 @@ def _rule(log, entity, value, key):
 
 def _recall_query(log, text, key):
     return recall(log, {
-        "protocol_version": "0.1", "idempotency_key": key, "project_id": "project:test",
+        "protocol_version": "0.1", "idempotency_key": f"seedvalue-{key}", "project_id": "project:test",
         "session_id": "session:test", "harness": {"id": "opencode", "version": "1"},
         "query": {"text": text}, "tier": "on_demand",
         "budget": {"max_tokens": 500, "max_items": 10},
@@ -203,7 +203,7 @@ def test_additive_merge_unions_without_conflict(project):
     _rule(log, "tags:proj", "merge-additive", "rule1")
     for i, vals in enumerate((["alpha"], ["beta"])):
         checkpoint(log, {
-            "protocol_version": "0.1", "idempotency_key": f"tag{i}", "project_id": "project:test",
+            "protocol_version": "0.1", "idempotency_key": f"tagvalue-{i}", "project_id": "project:test",
             "session_id": "session:test", "harness": {"id": "opencode", "version": "1"},
             "boundary": "stop", "channel": "user_message",
             "observations": [{"e": "tags:proj", "a": "wisdom.tags", "v": vals}],
@@ -217,7 +217,7 @@ def test_additive_merge_refused_for_scalars(project):
     _rule(log, "fact:count", "merge-additive", "rule2")
     for i, v in enumerate((1, 2)):
         checkpoint(log, {
-            "protocol_version": "0.1", "idempotency_key": f"cnt{i}", "project_id": "project:test",
+            "protocol_version": "0.1", "idempotency_key": f"countvalue-{i}", "project_id": "project:test",
             "session_id": "session:test", "harness": {"id": "opencode", "version": "1"},
             "boundary": "stop", "channel": "user_message",
             "observations": [{"e": "fact:count", "a": "wisdom.count", "v": v}],

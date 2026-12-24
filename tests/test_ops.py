@@ -10,7 +10,7 @@ from wisdom.txlog import TxLog
 def request(**overrides):
     req = {
         "protocol_version": "0.1",
-        "idempotency_key": "key-1",
+        "idempotency_key": "key-1-testfix",
         "project_id": "project:test",
         "session_id": "session:test",
         "harness": {"id": "opencode", "version": "1.18.35"},

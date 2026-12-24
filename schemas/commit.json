@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wisdom.dev/schemas/commit.json",
+  "type": "object",
+  "required": [
+    "protocol_version",
+    "idempotency_key",
+    "project_id",
+    "session_id",
+    "harness",
+    "action",
+    "targets",
+    "rationale"
+  ],
+  "properties": {
+    "protocol_version": {
+      "const": "0.1"
+    },
+    "idempotency_key": {
+      "$ref": "defs.json#/$defs/idem_key"
+    },
+    "project_id": {
+      "type": "string"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "harness": {
+      "type": "object"
+    },
+    "action": {
+      "enum": [
+        "promote",
+        "correct",
+        "resolve_conflict",
+        "record_decision"
+      ]
+    },
+    "targets": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "$ref": "defs.json#/$defs/datom_input"
+          }
+        ]
+      }
+    },
+    "target_rung": {
+      "enum": [
+        "belief",
+        "wisdom"
+      ]
+    },
+    "owner": {
+      "type": "string"
+    },
+    "conflict_rule": {
+      "enum": [
+        "owner-wins",
+        "manual",
+        "merge-additive"
+      ]
+    },
+    "rationale": {
+      "type": "string",
+      "minLength": 1
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "supersedes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

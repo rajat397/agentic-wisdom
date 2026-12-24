@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wisdom.dev/schemas/checkpoint.json",
+  "type": "object",
+  "required": [
+    "protocol_version",
+    "idempotency_key",
+    "project_id",
+    "session_id",
+    "harness",
+    "boundary",
+    "channel"
+  ],
+  "properties": {
+    "protocol_version": {
+      "const": "0.1"
+    },
+    "idempotency_key": {
+      "$ref": "defs.json#/$defs/idem_key"
+    },
+    "project_id": {
+      "type": "string"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "harness": {
+      "type": "object",
+      "required": [
+        "id",
+        "version"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      }
+    },
+    "boundary": {
+      "enum": [
+        "session_start",
+        "prompt_submit",
+        "pre_compact",
+        "stop",
+        "subagent_stop",
+        "tool_output",
+        "ttl_tick",
+        "user_request"
+      ]
+    },
+    "channel": {
+      "type": "string"
+    },
+    "state": {
+      "type": "object"
+    },
+    "observations": {
+      "type": "array",
+      "items": {
+        "$ref": "defs.json#/$defs/datom_input"
+      }
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "uri",
+          "sha256"
+        ],
+        "properties": {
+          "uri": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "media_type": {
+            "type": "string"
+          },
+          "content_ref": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "metadata": {
+      "type": "object"
+    }
+  }
+}

@@ -2,10 +2,12 @@
 
 
 class WisdomError(Exception):
-    def __init__(self, code, message="", retriable=False):
+    def __init__(self, code, message="", retriable=None, details=None):
         self.code = code
         self.message = message
-        self.retriable = retriable
+        # Appendix B: retriable defaults from the registry by code.
+        self.retriable = RETRIABLE.get(code, False) if retriable is None else retriable
+        self.details = details
         super().__init__(f"{code}: {message}" if message else code)
 
 
@@ -34,6 +36,11 @@ LEGAL_HOLD = "WISDOM_E_LEGAL_HOLD"
 PARTIAL = "WISDOM_E_PARTIAL"
 KEY_UNAVAILABLE = "WISDOM_E_KEY_UNAVAILABLE"
 ARTIFACT_UNAVAILABLE = "WISDOM_E_ARTIFACT_UNAVAILABLE"
+
+# Appendix B retriable flags (yes rows only; everything else is False).
+RETRIABLE = {
+    LEASE_LOST: True, STORAGE: True, PARTIAL: True, ARTIFACT_UNAVAILABLE: True,
+}
 
 # Appendix B exit codes (spec 14.3): 2 invalid, 3 denied, 4 unavailable, 5 partial.
 EXIT_CODES = {

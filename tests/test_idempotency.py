@@ -7,7 +7,7 @@ from wisdom.ops import checkpoint
 from wisdom.txlog import TxLog
 
 
-def _request(text="SQLite is embedded", key="idem-1"):
+def _request(text="SQLite is embedded", key="idem-1-testfix"):
     return {
         "protocol_version": "0.1", "idempotency_key": key,
         "project_id": "project:test", "session_id": "session:test",
