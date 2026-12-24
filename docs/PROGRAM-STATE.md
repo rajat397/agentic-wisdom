@@ -67,4 +67,5 @@ portability demo, counterfactual metric in the bench.
 
 - Spec: [09-protocol-spec.md](09-protocol-spec.md) · Review record: [12-spec-adversarial-review.md](12-spec-adversarial-review.md)
 - Evidence: [04-evidence-from-kodand.md](04-evidence-from-kodand.md) · Source spec: [reference/kodand-agent-feedback.md](reference/kodand-agent-feedback.md)
+- Agent experience log: [25-agent-experience-log.md](25-agent-experience-log.md)
 - Predecessor repo: `/home/rajat/kodand` (untouched, dirty tree as of 2026-12-23)
