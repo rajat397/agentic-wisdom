@@ -13,7 +13,8 @@ from pathlib import Path
 
 from .canonical import canonical_bytes
 from .datom import datom_id
-from .errors import IDEMPOTENCY_MISMATCH, WisdomError
+from .errors import IDEMPOTENCY_MISMATCH, STORAGE, WisdomError
+from .keys import decrypt_value, encrypt_value, load_or_create_master
 
 TX_DOMAIN = b"wisdom-tx-v1\n"
 GENESIS = "GENESIS"
@@ -46,6 +47,10 @@ CREATE TABLE IF NOT EXISTS datom (
     op         TEXT NOT NULL CHECK (op IN ('assert','retract','redact')),
     trust      TEXT NOT NULL CHECK (trust IN ('untrusted','assistant','system','user')),
     provenance TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS datom_keys (
+    datom_id TEXT PRIMARY KEY,
+    wrapped  TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS imported_datoms (
     datom_id  TEXT PRIMARY KEY,
@@ -145,6 +150,43 @@ class TxLog:
         self.conn.execute("PRAGMA synchronous=FULL")
         self.conn.execute("PRAGMA busy_timeout=5000")
 
+    def _master_key(self):
+        if getattr(self, "_master", None) is None:
+            self._master = load_or_create_master(self.project_dir)
+        return self._master
+
+    def plain_v(self, v, did):
+        """Decrypt an encrypted value wrapper; shredded keys yield a marker."""
+        if not (isinstance(v, dict) and set(v) == {"enc"}):
+            return v
+        row = self.conn.execute(
+            "SELECT wrapped FROM datom_keys WHERE datom_id = ?", (did,)
+        ).fetchone()
+        if row is None:
+            return {"shredded": True, "original_id": did}
+        try:
+            plain = decrypt_value(self._master_key(), row[0], v["enc"])
+        except Exception as err:
+            raise WisdomError(STORAGE,
+                            f"datom {did} failed integrity check") from err
+        return json.loads(plain.decode("utf-8"))
+
+    def plain_content(self, content_text, did):
+        """Stored datom content with its value decrypted."""
+        content = json.loads(content_text)
+        content["v"] = self.plain_v(content.get("v"), did)
+        return content
+
+    def destroy_key(self, did):
+        """Destroy one value's wrapped key (shred/redact key material)."""
+        self.conn.execute("DELETE FROM datom_keys WHERE datom_id = ?", (did,))
+        self.conn.commit()
+
+    def has_key(self, did):
+        return self.conn.execute(
+            "SELECT 1 FROM datom_keys WHERE datom_id = ?", (did,)
+        ).fetchone() is not None
+
     @classmethod
     def open(cls, project_dir):
         log = cls(project_dir)
@@ -158,6 +200,8 @@ class TxLog:
                 "INSERT INTO meta (key, value) VALUES ('cursor_secret', ?)",
                 (_secrets.token_hex(32),),
             )
+        if log.get_meta("enc_version") != "1":
+            log._migrate_encrypt()
         if not log.conn.execute("SELECT 1 FROM view_head WHERE view='fts'").fetchone():
             log.rebuild_views()
         log.conn.commit()
@@ -165,6 +209,33 @@ class TxLog:
 
     def close(self):
         self.conn.close()
+
+    def _migrate_encrypt(self):
+        """One-time encryption-at-rest migration (WP5b): encrypt every
+        plaintext value in place; ids and chain digests are untouched
+        because they bind plaintext content hashes, not stored bytes."""
+        master = self._master_key()
+        self.conn.execute("DROP TRIGGER IF EXISTS datom_no_update")
+        for did, ctext in self.conn.execute(
+                "SELECT id, content FROM datom ORDER BY tx_seq").fetchall():
+            content = json.loads(ctext)
+            v = content.get("v")
+            if isinstance(v, dict) and set(v) == {"enc"}:
+                continue
+            wrapper, wrapped = encrypt_value(master, canonical_bytes(v))
+            stored = {**content, "v": {"enc": wrapper}}
+            self.conn.execute(
+                "UPDATE datom SET content = ?, v_json = ? WHERE id = ?",
+                (canonical_bytes(stored).decode("utf-8"),
+                 canonical_bytes({"enc": wrapper}).decode("utf-8"), did))
+            self.conn.execute(
+                "INSERT OR REPLACE INTO datom_keys (datom_id, wrapped)"
+                " VALUES (?,?)", (did, wrapped))
+        self.conn.execute(
+            "CREATE TRIGGER IF NOT EXISTS datom_no_update BEFORE UPDATE ON datom"
+            " BEGIN SELECT RAISE(ABORT,'append-only'); END;")
+        self.set_meta("enc_version", "1")
+        self.conn.commit()
 
     def head(self):
         row = self.conn.execute(
@@ -243,14 +314,20 @@ class TxLog:
             )
             for ordinal, (d, did) in enumerate(zip(datoms, ids)):
                 content = {k: v for k, v in d.items() if k not in ("id", "tx_seq", "tx_time")}
+                _wrapper, _wrapped = encrypt_value(
+                    self._master_key(), canonical_bytes(content.get("v")))
+                _stored = {**content, "v": {"enc": _wrapper}}
                 self.conn.execute(
                     "INSERT INTO datom (id, tx_seq, content, e, a, v_json, valid_from,"
                     " valid_to, op, trust, provenance) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                    (did, tx_seq, canonical_bytes(content).decode("utf-8"),
-                     d["e"], d["a"], canonical_bytes(d.get("v")).decode("utf-8"),
+                    (did, tx_seq, canonical_bytes(_stored).decode("utf-8"),
+                     d["e"], d["a"], canonical_bytes({"enc": _wrapper}).decode("utf-8"),
                      d.get("valid_from"), d.get("valid_to"), d["op"], d["trust"],
                      canonical_bytes(d["provenance"]).decode("utf-8")),
                 )
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO datom_keys (datom_id, wrapped)"
+                    " VALUES (?,?)", (did, _wrapped))
                 self.conn.execute(
                     "INSERT INTO tx_datom (tx_seq, datom_id, ordinal) VALUES (?,?,?)",
                     (tx_seq, did, ordinal),
@@ -307,10 +384,12 @@ class TxLog:
         self.conn.executescript(_VIEW_SCHEMA)
         self.conn.execute("DELETE FROM fts_doc")
         _dead = set()
-        for (_vtext,) in self.conn.execute(
-                "SELECT v_json FROM datom WHERE op IN ('retract','redact')"):
+        for _did2, _vtext in self.conn.execute(
+                "SELECT id, v_json FROM datom WHERE op IN ('retract','redact')"):
             try:
-                _v = json.loads(_vtext)
+                _v = self.plain_v(json.loads(_vtext), _did2)
+            except WisdomError:
+                raise
             except Exception:
                 continue
             if isinstance(_v, str):
@@ -325,7 +404,7 @@ class TxLog:
                 continue  # purged views never resurrect erased payloads (11.3)
             self.conn.execute(
                 "INSERT INTO fts_doc (datom_id, text) VALUES (?,?)",
-                (did, _search_text(json.loads(content_text))),
+                (did, _search_text(self.plain_content(content_text, did))),
             )
         self.conn.execute(
             "INSERT OR REPLACE INTO view_head (view, built_from_head) VALUES ('fts', ?)",

@@ -214,9 +214,21 @@ def test_corroboration_defeats_ttl_stale(project):
     # Independent user assert of the same value, different source_ref (8.10a).
     _seed_at(log, "port corroborated fact", "corr2", "fact:corr", NOW, NOW,
              source_ref="src:independent")
-    item = _recall(log)["items"][0]
-    assert item["freshness"]["state"] == "fresh"
-    assert item["authority"]["verdict"] == "rely"
+    # Delivery-level oracle is indirect (identical text dedupes to one item);
+    # assert on the scan directly: candidate's last corroboration is Dec.
+    from wisdom.ops import _corroboration_map, effective_trusts
+    cand_seq, cand_tt = log.conn.execute(
+        "SELECT d.tx_seq, t.tx_time FROM datom d JOIN tx t ON t.tx_seq = d.tx_seq"
+        " WHERE d.id = ?", (tid,)).fetchone()
+    cand = {"did": tid,
+            "content": {"e": "fact:corr", "a": "wisdom.fact.claim",
+                        "v": "port corroborated fact"},
+            "provenance": {"source_ref": None, "harness_id": "opencode",
+                           "channel": "user_message"},
+            "tx_seq": cand_seq}
+    corr, _ = _corroboration_map(log, [cand], effective_trusts(log),
+                                 set(), set(), None, None, {cand_seq: cand_tt})
+    assert corr[tid] == NOW
 
 
 def test_source_check_clears_unverified(project):
@@ -625,8 +637,8 @@ def test_retracted_and_future_corroborators_ignored(project):
         "selectors": {"datom_ids": [corr]},
         "authorization": {"principal": "user:rajat", "role": "owner"},
     }, now=NOW)
-    _retracted = {json.loads(r[0]) for r in log.conn.execute(
-        "SELECT v_json FROM datom WHERE op='retract'")}
+    _retracted = {log.plain_v(json.loads(r[1]), r[0]) for r in log.conn.execute(
+        "SELECT id, v_json FROM datom WHERE op='retract'")}
     got, _ = _corroboration_map(log, [cand], effective_trusts(log),
                                 _retracted, set(), None, None, _txmap)
     assert got[tid] == cand_tt

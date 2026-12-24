@@ -95,10 +95,11 @@ def export_log(log, out_dir):
     _holds = sorted(k[len("legal_hold:"):] for (k,) in log.conn.execute(
         "SELECT key FROM meta WHERE key LIKE 'legal_hold:%'"))
     _redacted_ids = set()
-    for (_vtext,) in log.conn.execute(
-            "SELECT v_json FROM datom WHERE op='redact'"):
+    for _did9, _vtext in log.conn.execute(
+            "SELECT id, v_json FROM datom WHERE op='redact'"):
         try:
-            _oid = json.loads(_vtext).get("original_id")
+            _pv9 = log.plain_v(json.loads(_vtext), _did9)
+            _oid = _pv9.get("original_id") if isinstance(_pv9, dict) else None
         except Exception:
             continue
         if _oid:
@@ -113,7 +114,7 @@ def export_log(log, out_dir):
             (ctext,) = log.conn.execute(
                 "SELECT content FROM datom WHERE id = ?", (did,)
             ).fetchone()
-            content = json.loads(ctext)
+            content = log.plain_content(ctext, did)
             content["id"] = did
             if did in _redacted_ids:
                 # Interim (b): payload scrubbed from exports; the log itself

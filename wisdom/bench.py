@@ -5,6 +5,7 @@ acts. The baseline is a plain-FTS text dump with no trust, provenance, paging
 or freshness - the thing a memory product degrades to without authority.
 """
 
+from .canonical import canonical_bytes
 from .errors import WisdomError
 from .ops import checkpoint, commit, handoff, recall
 from .paging import freshness_of, word_tokens
@@ -83,18 +84,17 @@ def run_scenario(scenario, project_dir, now=None, session="session:bench",
             tokens = word_tokens(query)
             if not tokens:
                 continue
-            clause = " OR ".join(["content LIKE ?"] * len(tokens))
             for did, content, trust in log.conn.execute(
-                f"SELECT id, content, trust FROM datom WHERE op='assert' AND ({clause})",
-                tuple(f"%{t}%" for t in tokens),
+                "SELECT id, content, trust FROM datom WHERE op='assert'"
             ):
                 if did in seen:
                     continue
+                c = log.plain_content(content, did)
+                _hay = canonical_bytes(c).decode("utf-8").lower()
+                if not any(t.lower() in _hay for t in tokens):
+                    continue
                 seen.add(did)
                 base_delivered += 1
-                import json
-
-                c = json.loads(content)
                 if freshness_of(c.get("valid_from"), c.get("valid_to"), now)["state"] in ("stale", "expired"):
                     base_stale += 1
                 if trust == "untrusted":

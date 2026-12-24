@@ -1,0 +1,86 @@
+"""Per-value encryption at rest (WP5b).
+
+Threat model (local-first slice): offline inspection of the SQLite file and
+key-destruction erasure (`shred` deletes the wrapped per-value key, making
+the ciphertext undecryptable while hashes still verify). Construction:
+random 32-byte DEK per datom value, wrapped under a project master key file
+(`.wisdom/keys/master.key`, 0600). Value encryption is an HMAC-SHA256
+counter-mode stream with encrypt-then-MAC (enc/mac subkeys derived from the
+DEK), stdlib-only per the project's zero-dependency invariant. This is a
+documented slice-grade construction, not a vetted AEAD -- the "v1" wrapper
+tag leaves the door open to swapping in a vetted primitive behind this
+module without a format break.
+"""
+
+import base64
+import hashlib
+import hmac
+import os
+from pathlib import Path
+
+
+def _stream(key, nonce, nbytes):
+    out = b""
+    counter = 0
+    while len(out) < nbytes:
+        out += hmac.new(key, nonce + counter.to_bytes(8, "big"),
+                        hashlib.sha256).digest()
+        counter += 1
+    return out[:nbytes]
+
+
+def _xor(a, b):
+    return bytes(x ^ y for x, y in zip(a, b))
+
+
+def _subkeys(dek):
+    return (hmac.new(dek, b"wisdom-enc-v1", hashlib.sha256).digest(),
+            hmac.new(dek, b"wisdom-mac-v1", hashlib.sha256).digest())
+
+
+def _b64(raw):
+    return base64.b64encode(raw).decode("ascii")
+
+
+def encrypt_value(master, plaintext):
+    """Return (wrapper, wrapped_key_b64) for one plaintext value."""
+    dek = os.urandom(32)
+    nonce = os.urandom(16)
+    enc_key, mac_key = _subkeys(dek)
+    ct = _xor(plaintext, _stream(enc_key, nonce, len(plaintext)))
+    tag = hmac.new(mac_key, nonce + ct, hashlib.sha256).digest()[:16]
+    wrap_nonce = os.urandom(16)
+    wrapped = _xor(dek, _stream(master, wrap_nonce, 32))
+    wrapper = {"n": _b64(nonce), "c": _b64(ct), "t": _b64(tag)}
+    return wrapper, _b64(wrap_nonce + wrapped)
+
+
+def decrypt_value(master, wrapped_b64, wrapper):
+    """Inverse of encrypt_value; raises ValueError on integrity failure."""
+    raw = base64.b64decode(wrapped_b64)
+    wrap_nonce, wrapped = raw[:16], raw[16:]
+    dek = _xor(wrapped, _stream(master, wrap_nonce, len(wrapped)))
+    nonce = base64.b64decode(wrapper["n"])
+    ct = base64.b64decode(wrapper["c"])
+    tag = base64.b64decode(wrapper["t"])
+    enc_key, mac_key = _subkeys(dek)
+    expect = hmac.new(mac_key, nonce + ct, hashlib.sha256).digest()[:16]
+    if not hmac.compare_digest(tag, expect):
+        raise ValueError("integrity check failed")
+    return _xor(ct, _stream(enc_key, nonce, len(ct)))
+
+
+def load_or_create_master(project_dir):
+    """Project master key bytes; created 0600 on first use, then stable."""
+    key_dir = Path(project_dir) / ".wisdom" / "keys"
+    key_path = key_dir / "master.key"
+    if key_path.exists():
+        return bytes.fromhex(key_path.read_text(encoding="utf-8").strip())
+    key_dir.mkdir(parents=True, exist_ok=True)
+    master = os.urandom(32)
+    key_path.write_text(master.hex(), encoding="utf-8")
+    try:
+        os.chmod(key_path, 0o600)
+    except OSError:
+        pass
+    return master

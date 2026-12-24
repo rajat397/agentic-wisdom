@@ -196,11 +196,9 @@ def test_forget_expire_appends_retract_not_redact(project):
                  now=NOW)
     assert out["affected_datoms"] == 1
     rows = log.conn.execute(
-        "SELECT op, v_json FROM datom WHERE op='retract'").fetchall()
+        "SELECT id, op, v_json FROM datom WHERE op='retract'").fetchall()
     assert len(rows) == 1
-    v = rows[0][1]
-    if isinstance(v, str) and v.startswith('"'):
-        v = json.loads(v)
+    v = log.plain_v(json.loads(rows[0][2]), rows[0][0])
     assert v == tid
     # content stays until retention
     assert log.conn.execute(
@@ -257,16 +255,15 @@ def test_expire_default_now_sets_valid_from(project):
 
 
 def test_shred_refused_not_claimed(project):
-    # WP5 (b): inline targets have no key material -> reported not shreddable,
-    # never claimed erased; nothing appended (supersedes WP3b refusal).
+    # WP5b: inline targets carry per-value keys under encryption-at-rest;
+    # shred destroys the key and tombstones (supersedes WP3b/WP5 refusal).
     log = TxLog.open(project)
     tid = _cp(log)["accepted"][0]
-    head = log.head()
     out = forget(log, _forget_req(mode="shred", selectors={"datom_ids": [tid]}),
                  now=NOW)
-    assert out["status"] == "partial"
-    assert out["not_shreddable"] == [tid]
-    assert log.head() == head
+    assert out["status"] == "ok"
+    assert out["blobs_shredded"] == 1
+    assert log.has_key(tid) is False
 
 
 def test_expire_repeat_is_noop(project):

@@ -111,6 +111,7 @@ def test_legal_hold_partial_and_full_block(project):
 def test_shred_reports_not_shreddable(project):
     log = TxLog.open(project)
     tid = _seed(log, text="port inline fact", key="sh1", entity="fact:sh")
+    log.destroy_key(tid)  # simulate keyless legacy target
     head = log.head()
     out = forget(log, _forget_req(mode="shred",
                                   selectors={"datom_ids": [tid]}), now=NOW)
@@ -130,7 +131,7 @@ def test_receipt_verification_fields(project):
     assert out["verification"]["canary_absent"] is True
     assert out["targets"] == [tid]
     assert out["held"] == []
-    assert out["plaintext_limitation"] is True  # interim (b): log still holds plaintext
+    assert out["plaintext_limitation"] is False  # WP5b: redact destroys the key
 
 
 def test_ttl_sweep_expires_old_observation(project):
@@ -223,10 +224,9 @@ def test_receipt_fields_match_independent_inspection(project):
     assert out["targets"] == [tid]
     assert out["held"] == []
     assert out["indexes_purged"] == ["fts"]
-    (n,) = log.conn.execute(
-        "SELECT count(*) FROM datom WHERE op='redact'"
-        " AND json_extract(v_json,'$.original_id') = ?", (tid,)).fetchone()
-    assert n == 1
+    _reds = [log.plain_v(json.loads(r[1]), r[0]) for r in log.conn.execute(
+        "SELECT id, v_json FROM datom WHERE op='redact'")]
+    assert sum(1 for _v in _reds if _v.get("original_id") == tid) == 1
     assert log.conn.execute(
         "SELECT count(*) FROM fts_doc WHERE datom_id = ?", (tid,)).fetchone()[0] == 0
 
@@ -325,16 +325,17 @@ def test_hold_matrix_expire_and_shred(project):
     assert out["status"] == "partial" and out["held"] == [held]
     out = forget(log, _forget_req(idempotency_key="wp5-forget-0088", mode="shred",
                                   selectors={"datom_ids": [held, free]}), now=NOW)
-    assert out["held"] == [held] and out["not_shreddable"] == [free]
+    assert out["held"] == [held] and out["blobs_shredded"] == 1
+    assert out["not_shreddable"] == []
 
 
 def test_tombstone_shape_and_receipt_redaction_id(project):
     log = TxLog.open(project)
     tid = _seed(log, text="port tomb fact", key="tb1", entity="fact:tb")
     out = forget(log, _forget_req(selectors={"datom_ids": [tid]}), now=NOW)
-    (vtext,) = log.conn.execute(
-        "SELECT v_json FROM datom WHERE op='redact'").fetchone()
-    v = json.loads(vtext)
+    _tomb = log.conn.execute(
+        "SELECT id, v_json FROM datom WHERE op='redact'").fetchone()
+    v = log.plain_v(json.loads(_tomb[1]), _tomb[0])
     assert v["redacted"] is True
     assert v["original_id"] == tid
     assert v["reason_class"] == "user_request"
@@ -351,12 +352,12 @@ def test_c506_no_silent_gaps(project):
     forget(log, _forget_req(selectors={"datom_ids": [a]}), now=NOW)
     forget(log, _forget_req(idempotency_key="wp5-forget-0202", mode="expire",
                              selectors={"datom_ids": [b]}), now=NOW)
-    (n1,) = log.conn.execute(
-        "SELECT count(*) FROM datom WHERE op='redact'"
-        " AND json_extract(v_json,'$.original_id') = ?", (a,)).fetchone()
-    (n2,) = log.conn.execute(
-        "SELECT count(*) FROM datom WHERE op='retract'"
-        " AND json_extract(v_json,'$') = ?", (b,)).fetchone()
+    _reds = [log.plain_v(json.loads(r[1]), r[0]) for r in log.conn.execute(
+        "SELECT id, v_json FROM datom WHERE op='redact'")]
+    n1 = sum(1 for _v in _reds if _v.get("original_id") == a)
+    _rets = [log.plain_v(json.loads(r[1]), r[0]) for r in log.conn.execute(
+        "SELECT id, v_json FROM datom WHERE op='retract'")]
+    n2 = sum(1 for _v in _rets if _v == b)
     assert n1 == 1 and n2 == 1  # every erased position has a tombstone
     assert log.verify_chain() is None
 
@@ -366,7 +367,7 @@ def test_c507_receipt_backup_lifetime(project):
     tid = _seed(log, text="port backup fact", key="bk1", entity="fact:bk")
     out = forget(log, _forget_req(selectors={"datom_ids": [tid]}), now=NOW)
     assert out["backup_lifetime_days"] == 30
-    assert out["remaining_copies"] == ["log"]
+    assert out["remaining_copies"] == ["exports"]
     log2_dir = project.parent / "bk2"
     log2 = TxLog.open(log2_dir)
     log2.set_meta("retention.backup_lifetime_days", "7")

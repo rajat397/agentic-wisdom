@@ -277,3 +277,28 @@ scoped to non-duplicate residue. Two test oracles were themselves wrong
 (import resets local tx_time; identical-text duplicates make delivery-based
 assertions indirect) — extracted the helper and asserted on the map.
 223 tests green. Remaining by design: WP5b sign-off, re-review round.
+
+## 2026-12-25 — WP5b: encryption at rest (user-approved)
+
+**What happened.** User approved the DD-1 one-way door. Landed per-value
+encryption: random DEK per datom value wrapped under a project master key
+(`.wisdom/keys/master.key`, 0600), HMAC-SHA256 counter-mode stream +
+encrypt-then-MAC (stdlib-only, zero new dependencies; wrapper tagged "v1"
+so a vetted AEAD can land behind `wisdom/keys.py` later). Stored
+`content`/`v_json` hold ciphertext only; ids and chain digests still bind
+plaintext content hashes, so verification is untouched. One-time migration
+on open rewrites legacy plaintext rows (dropping/recreating the append-only
+trigger around the rewrite). `redact` and `shred` now destroy keys — log
+ciphertext remains but is undecryptable; exports scrub payloads as before
+and verify binds scrubbed ids to real tombstones. Receipts stop claiming
+the interim plaintext limitation for those modes. 228 tests green.
+
+**Honest limits.** Hand-rolled stream construction is slice-grade (unique
+DEK per value makes nonce reuse moot; not a substitute for vetted AEAD at
+scale). Pre-WP5b exports and backups still hold plaintext — deployment's
+responsibility per §11.2, and receipts say `remaining_copies: ["exports"]`.
+Master-key loss = total data loss by design (no escrow in slice).
+
+**Would the ideal state have helped?** Yes: §11.3's hierarchy made the
+key-destruction semantics precise before any code, and C-503's
+"decryption fails; chain verifies" was executable as written.

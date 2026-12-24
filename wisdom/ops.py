@@ -210,10 +210,10 @@ def _demote_contradicted(log, req, new_datoms, now):
         if not _live_conflict(log, d, exclude_id=datom_id(d)):
             continue
         row = log.conn.execute(
-            "SELECT v_json FROM datom WHERE e = ? AND a = 'wisdom.rung'"
+            "SELECT id, v_json FROM datom WHERE e = ? AND a = 'wisdom.rung'"
             " ORDER BY tx_seq DESC LIMIT 1", (d["e"],),
         ).fetchone()
-        if not row or json.loads(row[0]) not in ("belief", "wisdom"):
+        if not row or log.plain_v(json.loads(row[1]), row[0]) not in ("belief", "wisdom"):
             continue
         demoted.add(d["e"])
         log.append(
@@ -247,11 +247,12 @@ def effective_trusts(log, as_of_seq=None):
 
     imported = imported_ids(log)
     retracted = set()
-    for vtext, tseq in log.conn.execute("SELECT v_json, tx_seq FROM datom WHERE op='retract'"):
+    for _did, vtext, tseq in log.conn.execute("SELECT id, v_json, tx_seq FROM datom WHERE op='retract'"):
         if as_of_seq is None or tseq <= as_of_seq:
-            retracted.add(json.loads(vtext))
-    for vtext, tseq in log.conn.execute("SELECT v_json, tx_seq FROM datom WHERE op='redact'"):
-        original = json.loads(vtext).get("original_id")
+            retracted.add(log.plain_v(json.loads(vtext), _did))
+    for _did, vtext, tseq in log.conn.execute("SELECT id, v_json, tx_seq FROM datom WHERE op='redact'"):
+        _pv = log.plain_v(json.loads(vtext), _did)
+        original = _pv.get("original_id") if isinstance(_pv, dict) else None
         if original and (as_of_seq is None or tseq <= as_of_seq):
             retracted.add(original)
     endorsements = {}
@@ -267,7 +268,7 @@ def effective_trusts(log, as_of_seq=None):
         envelope = json.loads(envelope_text)
         if envelope.get("op") != "endorse" or "parent_tx" in envelope:
             continue
-        c = json.loads(ctext)
+        c = log.plain_content(ctext, did_)
         prov = c.get("provenance") or {}
         if prov.get("channel") != "user_message":
             continue
@@ -300,7 +301,8 @@ def _corroboration_map(log, candidates, eff, retracted, superseded,
                 " FROM datom d JOIN tx t ON t.tx_seq = d.tx_seq"
                 f" WHERE d.op='assert' AND d.e IN ({_ph_e})", _ents):
             _by_ea.setdefault((_e2, _a2), []).append(
-                (_did2, _vtext2, _trust2, json.loads(_prov2), _tt2, _seq2))
+                (_did2, canonical_bytes(log.plain_v(json.loads(_vtext2), _did2)).decode("utf-8"),
+                 _trust2, json.loads(_prov2), _tt2, _seq2))
         _checks = {}
         for _cid, _vtext3, _ctrust, _tt3, _cseq in log.conn.execute(
                 "SELECT d.id, d.v_json, d.trust, t.tx_time, d.tx_seq FROM datom d"
@@ -315,7 +317,7 @@ def _corroboration_map(log, candidates, eff, retracted, superseded,
             if trust_rank(eff.get(_cid, _ctrust)) < _sys_rank:
                 continue  # below-system check datoms mint nothing (8.10 exclusions)
             try:
-                _cv = json.loads(_vtext3)
+                _cv = log.plain_v(json.loads(_vtext3), _cid)
             except Exception:
                 continue
             if (isinstance(_cv, dict) and _cv.get("ok") is True
@@ -451,39 +453,44 @@ def recall(log, req, now=None):
     # The projection is a pure function of the log prefix [1..s]: retracts and
     # redactions appended after s must not leak into an as-of answer.
     retracted = set()
-    for vtext, tseq in log.conn.execute("SELECT v_json, tx_seq FROM datom WHERE op='retract'"):
+    for _did, vtext, tseq in log.conn.execute("SELECT id, v_json, tx_seq FROM datom WHERE op='retract'"):
         if as_of_seq is None or tseq <= as_of_seq:
-            retracted.add(json.loads(vtext))
-    for vtext, tseq in log.conn.execute("SELECT v_json, tx_seq FROM datom WHERE op='redact'"):
-        original = json.loads(vtext).get("original_id")
+            retracted.add(log.plain_v(json.loads(vtext), _did))
+    for _did, vtext, tseq in log.conn.execute("SELECT id, v_json, tx_seq FROM datom WHERE op='redact'"):
+        _pv = log.plain_v(json.loads(vtext), _did)
+        original = _pv.get("original_id") if isinstance(_pv, dict) else None
         if original and (as_of_seq is None or tseq <= as_of_seq):
             retracted.add(original)
     rungs = {}
-    for ctext, rung_seq in log.conn.execute(
-        "SELECT content, tx_seq FROM datom WHERE a='wisdom.rung' ORDER BY tx_seq"
+    for _rid, ctext, rung_seq in log.conn.execute(
+        "SELECT id, content, tx_seq FROM datom WHERE a='wisdom.rung' ORDER BY tx_seq"
     ):
         if as_of_seq is not None and rung_seq > as_of_seq:
             continue
-        c = json.loads(ctext)
+        c = log.plain_content(ctext, _rid)
         rungs[c["e"]] = c["v"]  # latest rung datom wins (promotion or demotion)
     superseded = set()
-    for vtext, sup_seq in log.conn.execute(
-        "SELECT v_json, tx_seq FROM datom WHERE a='wisdom.supersedes'"
+    for _did, vtext, sup_seq in log.conn.execute(
+        "SELECT id, v_json, tx_seq FROM datom WHERE a='wisdom.supersedes'"
     ):
         if as_of_seq is None or sup_seq <= as_of_seq:
-            superseded.update(json.loads(vtext))
+            superseded.update(log.plain_v(json.loads(vtext), _did))
     match = fts_query(text) if text else None
     if text and as_of_seq is not None:
         # An as-of answer is a pure function of the log prefix, but the FTS
         # view reflects current erasure - so query the log directly (scan;
         # fine at slice scale).
-        tokens = word_tokens(text)
-        clause = " OR ".join(["content LIKE ?"] * len(tokens))
-        rows = [] if not tokens else log.conn.execute(
-            f"SELECT id, content, trust, provenance, tx_seq, 0 FROM datom"
-            f" WHERE tx_seq <= ? AND ({clause})",
-            (as_of_seq, *[f"%{tok}%" for tok in tokens]),
-        ).fetchall()
+        _toks = [t.lower() for t in word_tokens(text)]
+        rows = []
+        if _toks:
+            # Content is encrypted at rest; decrypt-filter in Python (slice scale).
+            for _did, _ctext, _trust, _prov, _tseq in log.conn.execute(
+                    "SELECT id, content, trust, provenance, tx_seq FROM datom"
+                    " WHERE op='assert' AND tx_seq <= ?", (as_of_seq,)):
+                _plain = canonical_bytes(
+                    log.plain_content(_ctext, _did)).decode("utf-8").lower()
+                if any(t in _plain for t in _toks):
+                    rows.append((_did, _ctext, _trust, _prov, _tseq, 0))
     elif text:
         rows = [] if match is None else log.conn.execute(
             "SELECT d.id, d.content, d.trust, d.provenance, d.tx_seq, bm25(fts)"
@@ -526,7 +533,7 @@ def recall(log, req, now=None):
             continue
         if watermark is not None and tx_seq > watermark:
             continue  # cursor snapshot: newer writes wait for a fresh query
-        content = json.loads(content_text)
+        content = log.plain_content(content_text, did)
         if did in superseded:
             _sup_by_ea.setdefault((content["e"], content["a"]), []).append(did)
             continue  # supersession collapse: attach ids to the winner (10.4.2)
@@ -562,12 +569,12 @@ def recall(log, req, now=None):
                 f"SELECT tx_seq, tx_time FROM tx WHERE tx_seq IN ({_ph})", _seqs):
             tx_times[_seq] = _tt
     rules = {}
-    for ctext, rule_seq in log.conn.execute(
-        "SELECT content, tx_seq FROM datom WHERE a='wisdom.conflict.rule' ORDER BY tx_seq"
+    for _rid, ctext, rule_seq in log.conn.execute(
+        "SELECT id, content, tx_seq FROM datom WHERE a='wisdom.conflict.rule' ORDER BY tx_seq"
     ):
         if as_of_seq is not None and rule_seq > as_of_seq:
             continue
-        rc = json.loads(ctext)
+        rc = log.plain_content(ctext, _rid)
         rules[rc["e"]] = rc["v"]  # latest rule wins
     groups = {}
     for c in candidates:
@@ -708,7 +715,7 @@ def _load_datoms(log, target_ids):
         ).fetchone()
         if row is None:
             raise WisdomError(TARGET_NOT_FOUND, tid)
-        loaded.append((tid, json.loads(row[0]), row[1], json.loads(row[2])))
+        loaded.append((tid, log.plain_content(row[0], tid), row[1], json.loads(row[2])))
     return loaded
 
 
@@ -728,7 +735,7 @@ def _corroborated(log, target_id, content, provenance, eff=None):
     ):
         if did == target_id or trust_rank(eff.get(did, trust)) < trust_rank("system"):
             continue
-        other = json.loads(ctext)
+        other = log.plain_content(ctext, did)
         if other.get("v") != content.get("v"):
             continue
         prov = json.loads(ptext)
@@ -759,17 +766,18 @@ def _provenance(req, channel, source_ref):
 
 def _live_conflict(log, content, exclude_id=None):
     """True when another live datom asserts a different value for (e, a)."""
-    dead = {json.loads(r[0]) for r in log.conn.execute(
-        "SELECT v_json FROM datom WHERE op = 'retract'")}
-    dead |= {json.loads(r[0]).get("original_id") for r in log.conn.execute(
-        "SELECT v_json FROM datom WHERE op = 'redact'")}
+    dead = {log.plain_v(json.loads(r[1]), r[0]) for r in log.conn.execute(
+        "SELECT id, v_json FROM datom WHERE op = 'retract'")}
+    dead |= {(_pv.get("original_id") if isinstance(_pv, dict) else None)
+             for _pv in (log.plain_v(json.loads(r[1]), r[0]) for r in log.conn.execute(
+        "SELECT id, v_json FROM datom WHERE op = 'redact'"))}
     for did, ctext in log.conn.execute(
         "SELECT id, content FROM datom WHERE e = ? AND a = ? AND op = 'assert'",
         (content["e"], content["a"]),
     ):
         if did == exclude_id or did in dead:
             continue
-        other = json.loads(ctext)
+        other = log.plain_content(ctext, did)
         if canonical_bytes(other.get("v")) != canonical_bytes(content.get("v")):
             return True
     return False
@@ -795,12 +803,12 @@ def _wisdom_gates(log, tid, content, trust, eff):
         "SELECT tx_seq FROM datom WHERE id = ?", (tid,)
     ).fetchone()
     correction_tx = reasserted = None
-    for ctext, ctrust, tseq in log.conn.execute(
-        "SELECT content, trust, tx_seq FROM datom WHERE e = ? AND a = ? AND tx_seq > ?"
+    for _cid, ctext, ctrust, tseq in log.conn.execute(
+        "SELECT id, content, trust, tx_seq FROM datom WHERE e = ? AND a = ? AND tx_seq > ?"
         " ORDER BY tx_seq",
         (content["e"], content["a"], target_tx),
     ):
-        c = json.loads(ctext)
+        c = log.plain_content(ctext, _cid)
         same = canonical_bytes(c.get("v")) == canonical_bytes(content.get("v"))
         if ctrust == "user" and not same and correction_tx is None:
             correction_tx = tseq
@@ -1064,10 +1072,10 @@ def ttl_sweep(log, now=None):
     now = now or utc_now()
     now_dt = _parse_ts(now)
     dead = set()
-    for (vtext,) in log.conn.execute(
-            "SELECT v_json FROM datom WHERE op IN ('retract','redact')"):
+    for _did3, vtext in log.conn.execute(
+            "SELECT id, v_json FROM datom WHERE op IN ('retract','redact')"):
         try:
-            v = json.loads(vtext)
+            v = log.plain_v(json.loads(vtext), _did3)
         except Exception:
             continue
         if isinstance(v, str):
@@ -1079,7 +1087,7 @@ def ttl_sweep(log, now=None):
             "SELECT id, content, tx_seq FROM datom WHERE a='wisdom.rung' ORDER BY tx_seq"):
         if rid in dead:
             continue
-        c = json.loads(ctext)
+        c = log.plain_content(ctext, rid)
         rungs[c["e"]] = c["v"]
     datoms, swept = [], []
     for did, e, a, vt, ttime in log.conn.execute(
@@ -1204,7 +1212,7 @@ def forget(log, req, now=None):
         for _did, _vtext in log.conn.execute(
                 "SELECT id, v_json FROM datom WHERE op='assert'"):
             try:
-                _vals = list(_strings(json.loads(_vtext)))
+                _vals = list(_strings(log.plain_v(json.loads(_vtext), _did)))
             except Exception:
                 continue
             if any(h in _vals or f"blob:sha256:{h}" in _vals for h in _hashes):
@@ -1214,19 +1222,23 @@ def forget(log, req, now=None):
         from .txlog import utc_now
         now = utc_now()
 
+    _redact_by, _retract_by = {}, {}
+    for _did, _vtext in log.conn.execute(
+            "SELECT id, v_json FROM datom WHERE op='redact'"):
+        _pv = log.plain_v(json.loads(_vtext), _did)
+        if isinstance(_pv, dict) and _pv.get("original_id"):
+            _redact_by[_pv["original_id"]] = _did
+    for _did, _vtext in log.conn.execute(
+            "SELECT id, v_json FROM datom WHERE op='retract'"):
+        _pv = log.plain_v(json.loads(_vtext), _did)
+        if isinstance(_pv, str):
+            _retract_by[_pv] = _did
     existing = {}
     for tid in targets:
-        row = log.conn.execute(
-            "SELECT id FROM datom WHERE op='redact' AND json_extract(v_json,'$.original_id') = ?",
-            (tid,),
-        ).fetchone()
-        if row is None and mode == "expire":
-            row = log.conn.execute(
-                "SELECT id FROM datom WHERE op='retract' AND json_extract(v_json,'$') = ?",
-                (tid,),
-            ).fetchone()
-        if row:
-            existing[tid] = row[0]
+        if tid in _redact_by:
+            existing[tid] = _redact_by[tid]
+        elif mode == "expire" and tid in _retract_by:
+            existing[tid] = _retract_by[tid]
     todo = [tid for tid in targets if tid not in existing]
     held = [t for t in todo if log.get_meta(f"legal_hold:{t}") == "1"]
     if held:
@@ -1287,7 +1299,7 @@ def forget(log, req, now=None):
                 if _hv is None:
                     continue
                 try:
-                    _same = canonical_bytes(json.loads(_hv[0])) == canonical_bytes(_content.get("v"))
+                    _same = canonical_bytes(log.plain_v(json.loads(_hv[0]), _hid)) == canonical_bytes(_content.get("v"))
                 except Exception:
                     _same = False
                 if not _same:
@@ -1325,8 +1337,57 @@ def forget(log, req, now=None):
             raise WisdomError(INVALID_REQUEST,
                               f"target {_tid} is not a live assert datom")
     if mode == "shred":
-        return _receipt("partial", not_shreddable=todo,
-                        indexes_purged=[])
+        _shredded = [_t for _t in todo if log.has_key(_t)]
+        _not = [_t for _t in todo if _t not in set(_shredded)]
+        if not _shredded:
+            return _receipt("partial", not_shreddable=todo,
+                            indexes_purged=[])
+        _loaded_s = [x for x in loaded if x[0] in set(_shredded)]
+        _sdatoms, _first_rid_s = [], None
+        for _tid, _content, _, _ in _loaded_s:
+            _rid = "redaction:" + hashlib.sha256(
+                f"{req['idempotency_key']}|{_tid}".encode()).hexdigest()[:16]
+            if _first_rid_s is None:
+                _first_rid_s = _rid
+            _sdatoms.append({
+                "e": _content["e"], "a": _content["a"],
+                "v": {"redacted": True, "redaction_id": _rid,
+                      "original_id": _tid, "reason_class": reason_code,
+                      "shredded": True},
+                "valid_from": now, "valid_to": None, "op": "redact",
+                "trust": trust_for_channel(channel),
+                "provenance": {
+                    "channel": channel,
+                    "harness_id": req["harness"]["id"],
+                    "session_id": req["session_id"],
+                    "actor": req.get("actor", "agent:unknown"),
+                    "source_ref": f"shred:{_tid}",
+                },
+            })
+        _ph_s = ",".join("?" * len(_shredded))
+        _fts_pre_s = log.conn.execute(
+            f"SELECT count(*) FROM fts_doc WHERE datom_id IN ({_ph_s})",
+            _shredded).fetchone()[0]
+        _sres = log.append(op="forget", writer_session_id=req["session_id"],
+                           datoms=_sdatoms, now=now,
+                           idempotency_key=req["idempotency_key"])
+        for _tid in _shredded:
+            log.destroy_key(_tid)
+        _ver_s, _locs_s = _verify(_loaded_s, _shredded)
+        if _locs_s:
+            _partial(_locs_s, _sres["tx_seq"], sorted(_sres["datom_ids"]),
+                     _shredded)
+        return _receipt("partial" if (_not or held) else "ok",
+                        tx_seq=_sres["tx_seq"], redaction_id=_first_rid_s,
+                        redaction_ids=sorted(set(_sres["datom_ids"])
+                                           | set(existing.values())),
+                        targets=_shredded, not_shreddable=_not,
+                        blobs_shredded=len(_shredded),
+                        indexes_purged=["fts"] if _fts_pre_s else [],
+                        remaining_copies=["exports"],
+                        plaintext_limitation=bool(_not),
+                        verified_at=now, verification=_ver_s,
+                        affected_datoms=len(_shredded))
     if dry_run:
         return _receipt("partial" if held else "ok", dry_run=True,
                         targets=todo, affected_datoms=len(todo),
@@ -1386,6 +1447,9 @@ def forget(log, req, now=None):
         now=now,
         idempotency_key=req["idempotency_key"],
     )
+    if mode == "redact":
+        for _tid in todo:
+            log.destroy_key(_tid)  # content keys destroyed with the tombstone
     verification, locations = _verify(loaded, todo)
     if locations:
         _partial(locations, result["tx_seq"],
@@ -1397,8 +1461,9 @@ def forget(log, req, now=None):
                                          | set(existing.values())),
                     targets=todo,
                     indexes_purged=["fts"] if _fts_pre else [],
-                    remaining_copies=(["log"] if mode == "redact"
+                    remaining_copies=(["exports"] if mode == "redact"
                                       else ["log", "exports"]),
+                    plaintext_limitation=(mode == "expire"),
                     verified_at=now, verification=verification,
                     affected_datoms=len(todo))
 

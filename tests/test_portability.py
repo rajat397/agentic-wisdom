@@ -5,6 +5,7 @@ import shutil
 
 import pytest
 
+from wisdom.canonical import canonical_bytes
 from wisdom.errors import WisdomError
 from wisdom.ops import checkpoint, endorse, recall
 from wisdom.portability import export_log, import_export, verify_export
@@ -50,8 +51,10 @@ def test_round_trip(project):
     dst = TxLog.open(dst_dir)
     report = import_export(dst, out, role="owner", principal="user:rajat", session="s2")
     assert report["imported"] == 2
-    a_contents = sorted(r[0] for r in src.conn.execute("SELECT content FROM datom"))
-    b_contents = sorted(r[0] for r in dst.conn.execute("SELECT content FROM datom"))
+    a_contents = sorted(canonical_bytes(src.plain_content(r[1], r[0]))
+                        for r in src.conn.execute("SELECT id, content FROM datom"))
+    b_contents = sorted(canonical_bytes(dst.plain_content(r[1], r[0]))
+                        for r in dst.conn.execute("SELECT id, content FROM datom"))
     assert a_contents == b_contents  # ids and content survive; tx coordinates don't
     item = _recall_item(dst)
     assert item is not None and item["text"] == "SQLite is embedded"
@@ -295,8 +298,10 @@ def test_c801_reexport_and_parent_tx(project):
     import_export(dst, out, role="owner", principal="user:rajat", session="s2")
     out2 = project / "exp2"
     export_log(dst, out2)
-    a = sorted(r[0] for r in src.conn.execute("SELECT content FROM datom"))
-    b = sorted(r[0] for r in dst.conn.execute("SELECT content FROM datom"))
+    a = sorted(canonical_bytes(src.plain_content(r[1], r[0]))
+               for r in src.conn.execute("SELECT id, content FROM datom"))
+    b = sorted(canonical_bytes(dst.plain_content(r[1], r[0]))
+               for r in dst.conn.execute("SELECT id, content FROM datom"))
     assert a == b
     manifest_a = json.loads((out / "manifest.json").read_text())
     env_b = json.loads(dst.conn.execute("SELECT envelope FROM tx ORDER BY tx_seq LIMIT 1").fetchone()[0])

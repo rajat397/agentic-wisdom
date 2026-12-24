@@ -44,8 +44,9 @@ def test_forget_redact_purges_fts(project):
     assert after == before - 1
     assert receipt["affected_datoms"] == 1
     tomb = log.conn.execute(
-        "SELECT v_json FROM datom WHERE op='redact'").fetchone()
-    assert target in tomb[0]
+        "SELECT id, v_json FROM datom WHERE op='redact'").fetchone()
+    import json as _json
+    assert log.plain_v(_json.loads(tomb[1]), tomb[0])["original_id"] == target
 
 
 def test_forget_idempotent(project):
