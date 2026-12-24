@@ -53,3 +53,45 @@ test, and it currently fails.
   (WP3 schemas), so agent feedback is structured, not ad-hoc datoms.
 - Freshness markers apply to briefs assembled from docs too, or the
   protocol should say explicitly that docs are out of scope.
+
+## 2026-12-25 — WP3 boundary validation shipped (a1cd6b9)
+
+**What happened.** WP3 (docs/24 §WP3) landed with RED-first tests:
+`tests/test_schemas.py` (version/pattern/idempotency/harness/C-109/
+16 KiB cap/schema fixtures + mini-validator) and `tests/test_isolation.py`
+(C-905). Implementation: `schemas/` extracted verbatim from spec §14.4
+(defs + 5 op schemas); envelope hardening (MAJOR reject ->
+`PROTOCOL_VERSION`, idempotency_key 8–128 printable, harness must carry
+non-empty id); section-7.5 entity/attribute regexes on all write paths;
+16 KiB inline cap -> `BLOB_TOO_LARGE`; Appendix B retriable registry
+(LEASE_LOST/STORAGE/PARTIAL/ARTIFACT_UNAVAILABLE) serialized by the CLI
+with retriable+details; one-log-one-project binding (`PROJECT_NOT_FOUND`
+on mismatch, incl. as-of reads; checkpoint set-if-unset). Registry
+updated: C-301/313/905 shipped, C-109 repointed; `docs/PROGRAM-STATE.md`
+updated; **130 tests green**; pushed as `a1cd6b9`.
+
+**What didn't happen.**
+1. The existing suite violated its own new idem-key rule in dozens of
+   places (short literal keys, keys built from raw text containing
+   spaces). Mechanically padded to 8–128 printable, uniqueness preserved
+   where uniqueness was load-bearing (kill9, idempotency replay tests).
+2. Full JSON-Schema semantics (additionalProperties, minItems,
+   $ref/$defs) are schema-file+test-only, not enforced by ops. The
+   mini-validator in tests is hand-rolled; not a vendored engine (stdlib
+   invariant).
+3. Runtime accepts `0.x` while the schema files say const `0.1` — the
+   discrepancy is recorded in intent-work/wp3.md, not hidden.
+
+**Would the ideal state have helped?** No direct new evidence here: WP3
+is an internal boundary fix; its value is indirect (WP4/WP8 consume
+schemas/errors; hooks no longer write to wrong-project logs). Already
+demonstrated the ideal-state test from the previous entry remains the
+crash-resume incident.
+
+**Suggestions.**
+- Add a test rule: every request the suite builds must pass the shipped
+  schema files (dogfood the validator).
+- Hooks/adapters must read the project bound in the log (done in WP3:
+  hook now uses log meta), never guess from cwd.
+- Record the 0.x deviation and schema-only enforcement in the spec or
+  ADR so future implementers don't re-litigate.
