@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+from pathlib import Path
 
 from .canonical import canonical_bytes
 from .channel import TRUST_ORDER, endorse_ceiling, trust_for_channel, trust_rank
@@ -1126,10 +1127,10 @@ def ttl_sweep(log, now=None):
 
 
 def forget(log, req, now=None):
-    # Erasure act (spec 9.7/11.5, interim path (b) per DD-1): expire appends
-    # retract meta-datoms; redact tombstones and purges views/exports (the
-    # log itself keeps plaintext until WP5b encryption-at-rest, declared in
-    # the receipt); shred without key material reports not-shreddable.
+    # Erasure act (spec 9.7/11.5, WP5b encryption-at-rest): expire appends
+    # retract meta-datoms; redact tombstones, destroys the value key and
+    # purges views/exports; shred destroys key material (and unreferenced
+    # blob files), reporting keyless targets as not shreddable.
     _validate_envelope(req)
     _check_project(log, req)
     mode = req.get("mode")
@@ -1254,6 +1255,21 @@ def forget(log, req, now=None):
             return 30
         return _v if _v >= 0 else 30
 
+    def _blob_refs(_v):
+        _out = set()
+        _stack = [_v]
+        while _stack:
+            _o = _stack.pop()
+            if isinstance(_o, str):
+                _m = re.fullmatch(r"blob:sha256:([0-9a-f]{64})", _o)
+                if _m:
+                    _out.add(_m.group(1))
+            elif isinstance(_o, dict):
+                _stack.extend(_o.values())
+            elif isinstance(_o, list):
+                _stack.extend(_o)
+        return _out
+
     def _receipt(status, **kw):
         base = {"status": status, "mode": mode, "dry_run": dry_run,
                 "tx_seq": None, "redaction_id": None, "redaction_ids": [],
@@ -1267,7 +1283,7 @@ def forget(log, req, now=None):
         base.update(kw)
         return base
 
-    def _verify(loaded_list, ids):
+    def _verify(loaded_list, ids, _mode=None):
         locations = []
         chain_ok = log.verify_chain() is None
         if not chain_ok:
@@ -1308,9 +1324,12 @@ def forget(log, req, now=None):
                     if "fts" not in locations:
                         locations.append("fts")
                     break
+        _dec = ("undecryptable" if _mode in ("redact", "shred") and ids
+                and all(not log.has_key(_i) for _i in ids)
+                else "n/a-no-key-material")
         return ({"chain_ok": chain_ok, "fts_absent": fts_absent,
                  "canary_absent": canary_absent,
-                 "decryption": "n/a-no-key-material"},
+                 "decryption": _dec},
                 list(dict.fromkeys(locations)))
 
     def _partial(locations, tx_seq, redaction_ids, ids):
@@ -1321,14 +1340,20 @@ def forget(log, req, now=None):
             "backup_lifetime_days": _backup_days()})
 
     if not todo and not held:
-        # Idempotent repeat: re-verify rather than silently reporting success.
+        # Idempotent repeat: heal any surviving keys (crash-window), then
+        # re-verify rather than silently reporting success.
+        if mode in ("redact", "shred"):
+            for _tid in existing:
+                if log.has_key(_tid):
+                    log.destroy_key(_tid)
         _loaded_existing = _load_datoms(log, list(existing)) if existing else []
-        _ver, _locs = _verify(_loaded_existing, list(existing))
+        _ver, _locs = _verify(_loaded_existing, list(existing), mode)
         if _locs:
             _partial(_locs, None, sorted(existing.values()), list(existing))
         return _receipt("ok", redaction_ids=sorted(existing.values()),
                         noop=True, verification=_ver, verified_at=now,
-                        remaining_copies=(["log"] if mode == "redact"
+                        plaintext_limitation=(mode == "expire"),
+                        remaining_copies=(["exports"] if mode in ("redact", "shred")
                                           else ["log", "exports"]),
                         targets=list(existing))
     loaded = _load_datoms(log, todo)  # validate existence even on dry_run
@@ -1337,12 +1362,16 @@ def forget(log, req, now=None):
             raise WisdomError(INVALID_REQUEST,
                               f"target {_tid} is not a live assert datom")
     if mode == "shred":
-        _shredded = [_t for _t in todo if log.has_key(_t)]
-        _not = [_t for _t in todo if _t not in set(_shredded)]
-        if not _shredded:
+        _shredded_all = [_t for _t in todo if log.has_key(_t)]
+        _not = [_t for _t in todo if _t not in set(_shredded_all)]
+        if dry_run:
+            return _receipt("partial" if (_not or held) else "ok",
+                            dry_run=True, targets=_shredded_all,
+                            not_shreddable=_not, affected_datoms=0)
+        if not _shredded_all:
             return _receipt("partial", not_shreddable=todo,
                             indexes_purged=[])
-        _loaded_s = [x for x in loaded if x[0] in set(_shredded)]
+        _loaded_s = [x for x in loaded if x[0] in set(_shredded_all)]
         _sdatoms, _first_rid_s = [], None
         for _tid, _content, _, _ in _loaded_s:
             _rid = "redaction:" + hashlib.sha256(
@@ -1364,30 +1393,45 @@ def forget(log, req, now=None):
                     "source_ref": f"shred:{_tid}",
                 },
             })
-        _ph_s = ",".join("?" * len(_shredded))
+        _ph_s = ",".join("?" * len(_shredded_all))
         _fts_pre_s = log.conn.execute(
             f"SELECT count(*) FROM fts_doc WHERE datom_id IN ({_ph_s})",
-            _shredded).fetchone()[0]
+            _shredded_all).fetchone()[0]
         _sres = log.append(op="forget", writer_session_id=req["session_id"],
                            datoms=_sdatoms, now=now,
-                           idempotency_key=req["idempotency_key"])
-        for _tid in _shredded:
-            log.destroy_key(_tid)
-        _ver_s, _locs_s = _verify(_loaded_s, _shredded)
+                           idempotency_key=req["idempotency_key"],
+                           destroy_keys=_shredded_all)
+        # Unlink blob files whose only references were shredded.
+        _refs_s = set()
+        for _tid, _content, _, _ in _loaded_s:
+            _refs_s |= _blob_refs(_content.get("v"))
+        _remaining_refs = set()
+        for _oid, _ovtext in log.conn.execute(
+                "SELECT id, v_json FROM datom WHERE op='assert'"):
+            if _oid in set(_shredded_all) or _oid in _redact_by or _oid in _retract_by:
+                continue
+            _remaining_refs |= _blob_refs(log.plain_v(json.loads(_ovtext), _oid))
+        _deleted_files = 0
+        for _h in sorted(_refs_s - _remaining_refs):
+            _fp = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256" / _h
+            if _fp.exists():
+                _fp.unlink()
+                _deleted_files += 1
+        _ver_s, _locs_s = _verify(_loaded_s, _shredded_all, mode)
         if _locs_s:
             _partial(_locs_s, _sres["tx_seq"], sorted(_sres["datom_ids"]),
-                     _shredded)
+                     _shredded_all)
         return _receipt("partial" if (_not or held) else "ok",
                         tx_seq=_sres["tx_seq"], redaction_id=_first_rid_s,
                         redaction_ids=sorted(set(_sres["datom_ids"])
                                            | set(existing.values())),
-                        targets=_shredded, not_shreddable=_not,
-                        blobs_shredded=len(_shredded),
+                        targets=_shredded_all, not_shreddable=_not,
+                        blobs_shredded=len(_shredded_all) + _deleted_files,
                         indexes_purged=["fts"] if _fts_pre_s else [],
                         remaining_copies=["exports"],
                         plaintext_limitation=bool(_not),
                         verified_at=now, verification=_ver_s,
-                        affected_datoms=len(_shredded))
+                        affected_datoms=len(_shredded_all))
     if dry_run:
         return _receipt("partial" if held else "ok", dry_run=True,
                         targets=todo, affected_datoms=len(todo),
@@ -1446,11 +1490,9 @@ def forget(log, req, now=None):
         datoms=datoms,
         now=now,
         idempotency_key=req["idempotency_key"],
+        destroy_keys=(todo if mode == "redact" else ()),
     )
-    if mode == "redact":
-        for _tid in todo:
-            log.destroy_key(_tid)  # content keys destroyed with the tombstone
-    verification, locations = _verify(loaded, todo)
+    verification, locations = _verify(loaded, todo, mode)
     if locations:
         _partial(locations, result["tx_seq"],
                  sorted(result["datom_ids"]), todo)

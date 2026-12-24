@@ -42,20 +42,22 @@ def _b64(raw):
     return base64.b64encode(raw).decode("ascii")
 
 
-def encrypt_value(master, plaintext):
-    """Return (wrapper, wrapped_key_b64) for one plaintext value."""
+def encrypt_value(master, plaintext, context=b""):
+    """Return (wrapper, wrapped_key_b64) for one plaintext value.
+    `context` binds the ciphertext to its owner (datom id): the MAC
+    covers it, so transplanted wrappers fail integrity checks."""
     dek = os.urandom(32)
     nonce = os.urandom(16)
     enc_key, mac_key = _subkeys(dek)
     ct = _xor(plaintext, _stream(enc_key, nonce, len(plaintext)))
-    tag = hmac.new(mac_key, nonce + ct, hashlib.sha256).digest()[:16]
+    tag = hmac.new(mac_key, context + nonce + ct, hashlib.sha256).digest()[:16]
     wrap_nonce = os.urandom(16)
     wrapped = _xor(dek, _stream(master, wrap_nonce, 32))
     wrapper = {"n": _b64(nonce), "c": _b64(ct), "t": _b64(tag)}
     return wrapper, _b64(wrap_nonce + wrapped)
 
 
-def decrypt_value(master, wrapped_b64, wrapper):
+def decrypt_value(master, wrapped_b64, wrapper, context=b""):
     """Inverse of encrypt_value; raises ValueError on integrity failure."""
     raw = base64.b64decode(wrapped_b64)
     wrap_nonce, wrapped = raw[:16], raw[16:]
@@ -64,23 +66,38 @@ def decrypt_value(master, wrapped_b64, wrapper):
     ct = base64.b64decode(wrapper["c"])
     tag = base64.b64decode(wrapper["t"])
     enc_key, mac_key = _subkeys(dek)
-    expect = hmac.new(mac_key, nonce + ct, hashlib.sha256).digest()[:16]
+    expect = hmac.new(mac_key, context + nonce + ct, hashlib.sha256).digest()[:16]
     if not hmac.compare_digest(tag, expect):
         raise ValueError("integrity check failed")
     return _xor(ct, _stream(enc_key, nonce, len(ct)))
 
 
+def _read_master(key_path):
+    raw = bytes.fromhex(key_path.read_text(encoding="utf-8").strip())
+    if len(raw) != 32:
+        raise ValueError("corrupt master key (expected 32 bytes)")
+    try:
+        if key_path.stat().st_mode & 0o077:
+            os.chmod(key_path, 0o600)
+    except OSError:
+        pass
+    return raw
+
+
 def load_or_create_master(project_dir):
-    """Project master key bytes; created 0600 on first use, then stable."""
+    """Project master key bytes; created atomically 0600 on first use."""
     key_dir = Path(project_dir) / ".wisdom" / "keys"
     key_path = key_dir / "master.key"
     if key_path.exists():
-        return bytes.fromhex(key_path.read_text(encoding="utf-8").strip())
+        return _read_master(key_path)
     key_dir.mkdir(parents=True, exist_ok=True)
     master = os.urandom(32)
-    key_path.write_text(master.hex(), encoding="utf-8")
     try:
-        os.chmod(key_path, 0o600)
-    except OSError:
-        pass
+        fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return _read_master(key_path)  # lost the creation race; winner's key rules
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(master.hex())
+        fh.flush()
+        os.fsync(fh.fileno())
     return master

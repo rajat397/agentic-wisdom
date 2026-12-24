@@ -95,6 +95,7 @@ def export_log(log, out_dir):
     _holds = sorted(k[len("legal_hold:"):] for (k,) in log.conn.execute(
         "SELECT key FROM meta WHERE key LIKE 'legal_hold:%'"))
     _redacted_ids = set()
+    _ref_all = set()
     for _did9, _vtext in log.conn.execute(
             "SELECT id, v_json FROM datom WHERE op='redact'"):
         try:
@@ -115,6 +116,17 @@ def export_log(log, out_dir):
                 "SELECT content FROM datom WHERE id = ?", (did,)
             ).fetchone()
             content = log.plain_content(ctext, did)
+            _stack = [content.get("v")]
+            while _stack:
+                _o = _stack.pop()
+                if isinstance(_o, str):
+                    _m = re.fullmatch(r"blob:sha256:([0-9a-f]{64})", _o)
+                    if _m:
+                        _ref_all.add(_m.group(1))
+                elif isinstance(_o, dict):
+                    _stack.extend(_o.values())
+                elif isinstance(_o, list):
+                    _stack.extend(_o)
             content["id"] = did
             if did in _redacted_ids:
                 # Interim (b): payload scrubbed from exports; the log itself
@@ -125,12 +137,28 @@ def export_log(log, out_dir):
         line = {**envelope, "datoms": full, "tx_digest": digest}
         lines.append(canonical_bytes(line).decode("utf-8"))
     (out / "log.jsonl").write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    _keep_blobs = set()
+    for _ln in lines:
+        for _d in json.loads(_ln)["datoms"]:
+            _stack = [_d.get("v")]
+            while _stack:
+                _o = _stack.pop()
+                if isinstance(_o, str):
+                    _m = re.fullmatch(r"blob:sha256:([0-9a-f]{64})", _o)
+                    if _m:
+                        _keep_blobs.add(_m.group(1))
+                elif isinstance(_o, dict):
+                    _stack.extend(_o.values())
+                elif isinstance(_o, list):
+                    _stack.extend(_o)
     blobs = []
     blob_src = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256"
     if blob_src.exists():
         dest = out / "blobs" / "sha256"
         dest.mkdir(parents=True, exist_ok=True)
         for name in sorted(p.name for p in blob_src.iterdir() if p.is_file()):
+            if name in _ref_all and name not in _keep_blobs:
+                continue  # referenced only by erased datoms: stays out (11.3)
             shutil.copy2(blob_src / name, dest / name)
             blobs.append(name)
     (out / "manifest.json").write_text(json.dumps({

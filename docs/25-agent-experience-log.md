@@ -298,6 +298,22 @@ DEK per value makes nonce reuse moot; not a substitute for vetted AEAD at
 scale). Pre-WP5b exports and backups still hold plaintext — deployment's
 responsibility per §11.2, and receipts say `remaining_copies: ["exports"]`.
 Master-key loss = total data loss by design (no escrow in slice).
+Live FTS rows hold plaintext by design (derived view, purged on erasure;
+the at-rest claim covers datom payloads, not the search index); physical
+residue is reduced with `secure_delete` + post-migration VACUUM, not
+eliminated. **Adversarial review (same day, commit `73ad694`).** Verdict
+FAIL: 1 P0 (dry-run shred destroyed keys — dry-run return sat after the
+shred branch), 4 P1 (FTS plaintext overclaim, blobs exported verbatim after
+shred, non-atomic tombstone→key-destruction crash window with retry
+masking, racy master-key creation), 4 P2 (measure missed the sweep,
+transplantable ciphertext, slack residue, repeat receipts contradicting
+first-run), 3 P3 (stale docs, swallowed decrypt failures, implicit migration
+transaction). All fixed TDD-first in the follow-up commit: dry-run guard,
+did-bound MAC v2, O_EXCL master creation with validation, explicit
+migration transaction, keys destroyed inside the tombstone transaction +
+retry heal, blob export exclusion + unlink on shred, measure decrypt,
+unified receipts. 228 tests green at time of writing (see PROGRAM-STATE
+for current count).
 
 **Would the ideal state have helped?** Yes: §11.3's hierarchy made the
 key-destruction semantics precise before any code, and C-503's

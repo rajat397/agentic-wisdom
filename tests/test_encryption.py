@@ -122,3 +122,133 @@ def test_tampered_ciphertext_fails_loudly(project):
     with pytest.raises(WisdomError) as err:
         _recall_texts(log)
     assert err.value.code == STORAGE
+
+
+# --- Adversarial-review fix tests (WP5b findings) ---
+
+def test_dry_run_shred_destroys_nothing(project):
+    log = TxLog.open(project)
+    tid = _seed(log)
+    head = log.head()
+    out = forget(log, _forget_req(mode="shred", dry_run=True,
+                                  selectors={"datom_ids": [tid]}), now=NOW)
+    assert out["dry_run"] is True
+    assert log.head() == head
+    assert log.has_key(tid) is True
+
+
+def test_ciphertext_transplant_detected(project):
+    log = TxLog.open(project)
+    a = _seed(log, text="zebra alpha fact", key="tp1", entity="fact:tpa")
+    b = _seed(log, text="zebra beta fact", key="tp2", entity="fact:tpb")
+    rows = {}
+    for did in (a, b):
+        rows[did] = log.conn.execute(
+            "SELECT content, v_json FROM datom WHERE id = ?", (did,)).fetchone()
+        wrap = log.conn.execute(
+            "SELECT wrapped FROM datom_keys WHERE datom_id = ?", (did,)).fetchone()[0]
+        rows[did] = (rows[did][0], rows[did][1], wrap)
+    log.conn.execute("DROP TRIGGER IF EXISTS datom_no_update")
+    for src_id, dst_id in ((a, b), (b, a)):
+        log.conn.execute(
+            "UPDATE datom SET content = ?, v_json = ? WHERE id = ?",
+            (rows[src_id][0], rows[src_id][1], dst_id))
+        log.conn.execute(
+            "UPDATE datom_keys SET wrapped = ? WHERE datom_id = ?",
+            (rows[src_id][2], dst_id))
+    log.conn.commit()
+    with pytest.raises(WisdomError) as err:
+        _recall_texts(log)
+    assert err.value.code == STORAGE
+
+
+def test_measure_rungs_decrypted(project):
+    from wisdom.measure import measure
+    from wisdom.ops import commit
+    log = TxLog.open(project)
+    tid = _seed(log)
+    commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp5b-commit-001",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [tid], "target_rung": "belief",
+        "rationale": "test",
+    }, now=NOW)
+    rungs = measure(log)["rungs"]
+    assert set(rungs) <= {"observation", "belief", "wisdom"}
+    assert rungs.get("belief", 0) >= 1
+
+
+def test_shred_blob_file_removed_and_export_excludes(project, tmp_path):
+    import hashlib as _hl
+
+    blob_bytes = b"zebra-blob-canary-999"
+    h = _hl.sha256(blob_bytes).hexdigest()
+    blob_dir = project / ".wisdom" / "blobs" / "sha256"
+    blob_dir.mkdir(parents=True, exist_ok=True)
+    (blob_dir / h).write_bytes(blob_bytes)
+    log = TxLog.open(project)
+    tid = checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp5b-seed-blob1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:blobx", "a": "wisdom.fact.claim",
+                          "v": {"blob_ref": f"blob:sha256:{h}"}}],
+    }, now=NOW)["accepted"][0]
+    out = forget(log, _forget_req(mode="shred",
+                                  selectors={"datom_ids": [tid]}), now=NOW)
+    assert out["blobs_shredded"] >= 2  # key + blob file
+    assert not (blob_dir / h).exists()
+    exp = tmp_path / "exp-blob"
+    export_log(log, str(exp))
+    assert verify_export(str(exp))["ok"] is True
+    shipped = b"".join(p.read_bytes() for p in exp.rglob("*") if p.is_file())
+    assert b"zebra-blob-canary-999" not in shipped
+
+
+def test_repeat_redact_receipt_matches_first(project):
+    log = TxLog.open(project)
+    tid = _seed(log)
+    first = forget(log, _forget_req(selectors={"datom_ids": [tid]}), now=NOW)
+    again = forget(log, _forget_req(idempotency_key="wp5b-forget-0002",
+                                    selectors={"datom_ids": [tid]}), now=NOW)
+    assert again["plaintext_limitation"] == first["plaintext_limitation"] is False
+    assert again["remaining_copies"] == first["remaining_copies"] == ["exports"]
+    assert again["verification"]["decryption"] == "undecryptable"
+
+
+def test_migration_crash_recovers(project, monkeypatch):
+    import wisdom.txlog as _tx
+
+    log = TxLog.open(project)
+    tid = _seed(log)
+    plain = log.plain_content(
+        log.conn.execute("SELECT content FROM datom WHERE id = ?",
+                         (tid,)).fetchone()[0], tid)
+    log.conn.execute("DROP TRIGGER IF EXISTS datom_no_update")
+    log.conn.execute(
+        "UPDATE datom SET content = ?, v_json = ? WHERE id = ?",
+        (json.dumps(plain), json.dumps(plain.get("v")), tid))
+    log.conn.execute("DELETE FROM datom_keys")
+    log.conn.execute("DELETE FROM meta WHERE key = 'enc_version'")
+    log.conn.commit()
+    log.close()
+    calls = {"n": 0}
+    real = _tx.encrypt_value
+
+    def flaky(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("crash mid-migration")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(_tx, "encrypt_value", flaky)
+    with pytest.raises(Exception):
+        TxLog.open(project)
+    monkeypatch.setattr(_tx, "encrypt_value", real)
+    log2 = TxLog.open(project)
+    assert _recall_texts(log2) == ["zebra-atrest-6789 fact"]
+    with pytest.raises(Exception):
+        log2.conn.execute("UPDATE datom SET v_json = v_json WHERE id = ?", (tid,))
+        log2.conn.commit()

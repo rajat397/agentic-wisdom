@@ -1,5 +1,6 @@
 """Aggregate the evidence the R0 gate reads, straight from the log."""
 
+import json
 from collections import Counter
 
 
@@ -15,9 +16,9 @@ def measure(log, since=None):
     by_trust = Counter(t for t, _ in datoms)
     by_channel = Counter(c or "unknown" for _, c in datoms)
     rungs = Counter(
-        v for (v,) in conn.execute(
-            "SELECT json_extract(v_json, '$') FROM datom WHERE a='wisdom.rung'"
-        )
+        log.plain_v(json.loads(vtext), did)
+        for did, vtext in conn.execute(
+            "SELECT id, v_json FROM datom WHERE a='wisdom.rung'")
     )
     redactions = conn.execute("SELECT count(*) FROM datom WHERE op='redact'").fetchone()[0]
     deliveries = conn.execute("SELECT count(*) FROM delivery_audit").fetchone()[0]

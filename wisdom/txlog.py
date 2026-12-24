@@ -149,10 +149,14 @@ class TxLog:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA synchronous=FULL")
         self.conn.execute("PRAGMA busy_timeout=5000")
+        self.conn.execute("PRAGMA secure_delete=ON")
 
     def _master_key(self):
         if getattr(self, "_master", None) is None:
-            self._master = load_or_create_master(self.project_dir)
+            try:
+                self._master = load_or_create_master(self.project_dir)
+            except ValueError as err:
+                raise WisdomError(STORAGE, f"master key unusable: {err}") from err
         return self._master
 
     def plain_v(self, v, did):
@@ -165,7 +169,8 @@ class TxLog:
         if row is None:
             return {"shredded": True, "original_id": did}
         try:
-            plain = decrypt_value(self._master_key(), row[0], v["enc"])
+            plain = decrypt_value(self._master_key(), row[0], v["enc"],
+                                  context=str(did).encode("utf-8"))
         except Exception as err:
             raise WisdomError(STORAGE,
                             f"datom {did} failed integrity check") from err
@@ -211,31 +216,42 @@ class TxLog:
         self.conn.close()
 
     def _migrate_encrypt(self):
-        """One-time encryption-at-rest migration (WP5b): encrypt every
-        plaintext value in place; ids and chain digests are untouched
-        because they bind plaintext content hashes, not stored bytes."""
+        """One-time encryption-at-rest migration (WP5b), explicit tx:
+        BEGIN IMMEDIATE, rewrite plaintext values, restore the append-only
+        trigger, set enc_version, COMMIT; any failure rolls back whole.
+        Ids/digests are untouched (they bind plaintext content hashes)."""
         master = self._master_key()
-        self.conn.execute("DROP TRIGGER IF EXISTS datom_no_update")
-        for did, ctext in self.conn.execute(
-                "SELECT id, content FROM datom ORDER BY tx_seq").fetchall():
-            content = json.loads(ctext)
-            v = content.get("v")
-            if isinstance(v, dict) and set(v) == {"enc"}:
-                continue
-            wrapper, wrapped = encrypt_value(master, canonical_bytes(v))
-            stored = {**content, "v": {"enc": wrapper}}
+        self.conn.commit()  # flush schema/secret implicit tx before explicit BEGIN
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            self.conn.execute("DROP TRIGGER IF EXISTS datom_no_update")
+            for did, ctext in self.conn.execute(
+                    "SELECT id, content FROM datom ORDER BY tx_seq").fetchall():
+                content = json.loads(ctext)
+                v = content.get("v")
+                if isinstance(v, dict) and set(v) == {"enc"}:
+                    continue
+                wrapper, wrapped = encrypt_value(
+                    master, canonical_bytes(v), context=str(did).encode("utf-8"))
+                stored = {**content, "v": {"enc": wrapper}}
+                self.conn.execute(
+                    "UPDATE datom SET content = ?, v_json = ? WHERE id = ?",
+                    (canonical_bytes(stored).decode("utf-8"),
+                     canonical_bytes({"enc": wrapper}).decode("utf-8"), did))
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO datom_keys (datom_id, wrapped)"
+                    " VALUES (?,?)", (did, wrapped))
             self.conn.execute(
-                "UPDATE datom SET content = ?, v_json = ? WHERE id = ?",
-                (canonical_bytes(stored).decode("utf-8"),
-                 canonical_bytes({"enc": wrapper}).decode("utf-8"), did))
+                "CREATE TRIGGER IF NOT EXISTS datom_no_update BEFORE UPDATE ON datom"
+                " BEGIN SELECT RAISE(ABORT,'append-only'); END;")
             self.conn.execute(
-                "INSERT OR REPLACE INTO datom_keys (datom_id, wrapped)"
-                " VALUES (?,?)", (did, wrapped))
-        self.conn.execute(
-            "CREATE TRIGGER IF NOT EXISTS datom_no_update BEFORE UPDATE ON datom"
-            " BEGIN SELECT RAISE(ABORT,'append-only'); END;")
-        self.set_meta("enc_version", "1")
-        self.conn.commit()
+                "INSERT OR REPLACE INTO meta (key, value)"
+                " VALUES ('enc_version', '1')")
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        self.conn.execute("VACUUM")
 
     def head(self):
         row = self.conn.execute(
@@ -244,7 +260,8 @@ class TxLog:
         return row[0] if row else GENESIS
 
     def append(self, *, op, writer_session_id, datoms, now=None, lease_token=None,
-               idempotency_key=None, parent_tx=None, mark_imported=False):
+               idempotency_key=None, parent_tx=None, mark_imported=False,
+               destroy_keys=()):
         """Append one transaction atomically and durably; return its receipt."""
         tx_time = now or utc_now()
         self.conn.execute("BEGIN IMMEDIATE")
@@ -315,7 +332,8 @@ class TxLog:
             for ordinal, (d, did) in enumerate(zip(datoms, ids)):
                 content = {k: v for k, v in d.items() if k not in ("id", "tx_seq", "tx_time")}
                 _wrapper, _wrapped = encrypt_value(
-                    self._master_key(), canonical_bytes(content.get("v")))
+                    self._master_key(), canonical_bytes(content.get("v")),
+                    context=str(did).encode("utf-8"))
                 _stored = {**content, "v": {"enc": _wrapper}}
                 self.conn.execute(
                     "INSERT INTO datom (id, tx_seq, content, e, a, v_json, valid_from,"
@@ -344,6 +362,11 @@ class TxLog:
                         # Erasure purges the derived view in the same tx; the
                         # tombstone keeps the log verifiable.
                         self.conn.execute("DELETE FROM fts_doc WHERE datom_id = ?", (target,))
+            for _dk in destroy_keys:
+                # Key destruction rides the tombstone transaction: crash
+                # before commit rolls both back (WP5b review F4).
+                self.conn.execute(
+                    "DELETE FROM datom_keys WHERE datom_id = ?", (_dk,))
             self.conn.execute(
                 "INSERT OR REPLACE INTO view_head (view, built_from_head) VALUES ('fts', ?)",
                 (digest,),
