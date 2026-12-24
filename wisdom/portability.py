@@ -48,6 +48,8 @@ def _validate_datom(d):
     if not isinstance(d["a"], str) or not re.fullmatch(
             r"^[a-z][a-z0-9]*(\.[a-z0-9_-]+)+$", d["a"]):
         return "invalid attribute"
+    if d["a"] == "wisdom.rung" and d["v"] not in ("observation", "belief", "wisdom"):
+        return "invalid rung value"
     if len(canonical_bytes(d["v"])) > 16 * 1024:
         return "inline value exceeds 16 KiB; register as artifact"
     prov = d["provenance"]

@@ -83,12 +83,15 @@ def rank_candidates(deliverable, eff, conflicts):
     def rel(c):
         return 1.0 if hi == lo else (c["score"] - lo) / (hi - lo)
     remaining = list(deliverable)
+    _sh_cache = {}
     selected = []  # (did, shingles, other_datom_ids)
     ranked, deduped, flagged = [], 0, set()
     while remaining:
         best = None
         for i, (c, rung) in enumerate(remaining):
-            sh = shingles(c["delivered"])
+            if c["did"] not in _sh_cache:
+                _sh_cache[c["did"]] = shingles(c["delivered"])
+            sh = _sh_cache[c["did"]]
             redundancy, hit = 0.0, False
             for s_did, s_sh, s_others in selected:
                 j = jaccard(sh, s_sh)
@@ -102,9 +105,9 @@ def rank_candidates(deliverable, eff, conflicts):
                     flagged.add(c["did"])
                     deduped += 1
                 continue
-            final = (rel(c) * _W_RUNG[rung]
-                     * _W_TRUST[eff.get(c["did"], c["trust"])]
-                     * _W_FRESH[c["fresh"]["state"]] - _W_DUP * redundancy)
+            final = (rel(c) * _W_RUNG.get(rung, 0.4)
+                     * _W_TRUST.get(eff.get(c["did"], c["trust"]), 0.5)
+                     * _W_FRESH.get(c["fresh"]["state"], 0.5) - _W_DUP * redundancy)
             key = (-final, c["did"])
             if best is None or key < best[0]:
                 best = (key, i, final, redundancy, sh)
@@ -143,11 +146,11 @@ def freshness_of(valid_from, valid_to, now, *, tx_time=None, source_ref=None,
     t_eval = _parse_ts(now) or datetime.now(timezone.utc)
     vf, vt = _parse_ts(valid_from), _parse_ts(valid_to)
     tx_dt = _parse_ts(tx_time)
-    age_seconds = int((t_eval - tx_dt).total_seconds()) if tx_dt else None
+    lc = _parse_ts(last_corroboration) or tx_dt
+    age_seconds = int((t_eval - lc).total_seconds() // 1) if lc else None
     if vt is not None and vt <= t_eval:
         state = "expired"
     else:
-        lc = _parse_ts(last_corroboration) or tx_dt
         if (ttl_days is not None and lc is not None
                 and (t_eval - lc).total_seconds() >= ttl_days * 86400):
             state = "stale"
@@ -173,7 +176,7 @@ def authority_for(trust, freshness_state, *, rung=None, conflicted=False,
         return {"verdict": "quote_only", "reason_codes": ["untrusted_channel"],
                 "may_rely": False}
     if trust not in ("assistant", "system", "user"):
-        return {"verdict": "quote_only", "reason_codes": ["unknown_channel"],
+        return {"verdict": "quote_only", "reason_codes": ["untrusted_channel"],
                 "may_rely": False}
     if rung == "observation":
         return {"verdict": "caution", "reason_codes": ["observation_only"],

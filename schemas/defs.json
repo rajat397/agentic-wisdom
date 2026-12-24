@@ -108,6 +108,9 @@
               "unverified_source"
             ]
           }
+        },
+        "may_rely": {
+          "type": "boolean"
         }
       }
     },

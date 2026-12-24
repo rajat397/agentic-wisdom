@@ -183,6 +183,167 @@ def test_conflict_sides_never_collapse(project):
     assert all(i["authority"]["verdict"] == "deny" for i in page["items"])
 
 
+# --- WP4 review fixes (adversarial findings 1-10) ---
+
+def test_cursor_expiry_from_request_clock(project):
+    # exp must derive from request now, not a pinned past valid_time.
+    log = TxLog.open(project)
+    for i in range(2):
+        _seed(log, text=f"port item {i}", key=f"ce{i}", entity=f"fact:ce{i}",
+              valid_from="2025-01-01T00:00:00Z")
+    page1 = _recall_raw(log, query={"text": "port"},
+                        as_of={"valid_time": "2026-01-01T00:00:00Z"},
+                        budget={"max_tokens": 2000, "max_items": 1})
+    assert page1["cursor"]
+    page2 = _recall_raw(log, idempotency_key="wp4-recall-9101",
+                        query={"text": "port"},
+                        as_of={"valid_time": "2026-01-01T00:00:00Z"},
+                        budget={"max_tokens": 2000, "max_items": 1},
+                        cursor=page1["cursor"])
+    assert len(page2["items"]) == 1
+
+
+def test_bogus_rung_rejected_at_write_and_ranker_safe(project):
+    import pytest as _pt
+
+    from wisdom.errors import WisdomError
+    from wisdom.paging import rank_candidates
+    log = TxLog.open(project)
+    with _pt.raises(WisdomError):
+        checkpoint(log, {
+            "protocol_version": "0.1", "idempotency_key": "wp4-bogus-rung-1",
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1"},
+            "boundary": "stop", "channel": "user_message",
+            "observations": [{"e": "fact:x", "a": "wisdom.rung", "v": "bogus"}],
+        }, now=NOW)
+    cand = {"did": "sha256:" + "0" * 64, "score": 1.0, "delivered": "x",
+            "trust": "user", "fresh": {"state": "fresh"}}
+    ranked, _ = rank_candidates([(cand, "bogus")], {}, {})
+    assert ranked[0][0]["did"] == cand["did"]
+
+
+def test_reserve_boundary_budget(project):
+    import pytest as _pt
+
+    from wisdom.errors import WisdomError
+    log = TxLog.open(project)
+    _seed(log)
+    with _pt.raises(WisdomError) as err:
+        _recall_raw(log, query={"text": "port"},
+                    budget={"max_tokens": 32, "max_items": 5})
+    assert err.value.code == "WISDOM_E_INVALID_BUDGET"
+    page = _recall_raw(log, idempotency_key="wp4-recall-9103",
+                       query={"text": "port"},
+                       budget={"max_tokens": 500, "max_items": 5})
+    assert page["budget"]["reserve"] == 64
+
+
+def test_exact_dedupe_after_hard_filters(project):
+    # assistant copy seeds first; trust_min=user must still deliver user copy.
+    log = TxLog.open(project)
+    _seed(log, text="port identical text", key="dd1", entity="fact:d1",
+          channel="assistant_output")
+    _seed(log, text="port identical text", key="dd2", entity="fact:d2",
+          channel="user_message")
+    page = _recall_raw(log, trust_min="user", query={"text": "port"})
+    assert [i["provenance"]["channel"] for i in page["items"]] == ["user_message"]
+
+
+def test_age_seconds_from_last_corroboration():
+    f = freshness_of(None, None, NOW, tx_time="2026-01-01T00:00:00Z",
+                     last_corroboration="2026-12-20T00:00:00Z", ttl_days=90)
+    assert f["age_seconds"] == 5 * 86400
+
+
+def test_superseded_ids_attached_to_winner(project):
+    log = TxLog.open(project)
+    first = _seed(log, text="the port is 8080", key="sup1", entity="fact:sp")
+    second = _seed(log, text="the port is 9090", key="sup2", entity="fact:sp")
+    commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-commit-9100",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "resolve_conflict", "targets": [second],
+        "owner": "user:rajat", "supersedes": [first], "rationale": "test",
+    }, now=NOW)
+    item = _recall(log, text="port")["items"][0]
+    assert item["text"] == "the port is 9090"
+    assert first in item["datom_ids"]
+
+
+def test_unknown_trust_uses_normative_code():
+    got = authority_for("bogus", "fresh", rung="belief")
+    assert got["reason_codes"] == ["untrusted_channel"]
+
+
+def test_valid_time_unparseable_rejected(project):
+    import pytest as _pt
+
+    from wisdom.errors import WisdomError
+    log = TxLog.open(project)
+    _seed(log)
+    with _pt.raises(WisdomError) as err:
+        _recall_raw(log, query={"text": "port"},
+                    as_of={"valid_time": "not-a-date"})
+    assert err.value.code == "WISDOM_E_INVALID_REQUEST"
+
+
+def test_cursor_legacy_and_watermark(project):
+    from wisdom.paging import encode_cursor
+    log = TxLog.open(project)
+    for i in range(3):
+        _seed(log, text=f"port legacy {i}", key=f"lg{i}", entity=f"fact:lg{i}")
+    secret = log.conn.execute(
+        "SELECT value FROM meta WHERE key='cursor_secret'").fetchone()[0]
+    legacy = encode_cursor(secret, {"q": "port", "o": 1})
+    page = _recall_raw(log, query={"text": "port"}, cursor=legacy)
+    assert len(page["items"]) >= 1
+    page1 = _recall_raw(log, idempotency_key="wp4-recall-9105",
+                        query={"text": "port"},
+                        budget={"max_tokens": 2000, "max_items": 1})
+    _seed(log, text="port legacy new", key="lgnew", entity="fact:lgnew")
+    page2 = _recall_raw(log, idempotency_key="wp4-recall-9106",
+                        query={"text": "port"},
+                        budget={"max_tokens": 2000, "max_items": 50},
+                        cursor=page1["cursor"])
+    assert all(i["text"] != "port legacy new" for i in page2["items"])
+
+
+def test_attributes_and_kinds_selectors(project):
+    log = TxLog.open(project)
+    _seed(log, text="port attr item", key="ak1", entity="fact:ak")
+    page = _recall_raw(log, query={"attributes": ["wisdom.fact.claim"]})
+    assert [i["text"] for i in page["items"]] == ["port attr item"]
+    page = _recall_raw(log, idempotency_key="wp4-recall-9108",
+                       query={"kinds": ["session"]})
+    assert page["items"] == []
+
+
+def test_ttl_stale_end_to_end(project):
+    log = TxLog.open(project)
+    old = "2026-08-01T00:00:00.000000Z"
+    tid = checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-ttl-seed-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:ttl", "a": "wisdom.fact.claim",
+                          "v": "port ageing fact",
+                          "valid_from": "2026-08-01T00:00:00Z"}],
+    }, now=old)["accepted"][0]
+    commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-commit-9101",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [tid], "target_rung": "belief",
+        "rationale": "test",
+    }, now=old)
+    item = [i for i in _recall(log)["items"] if i["text"] == "port ageing fact"][0]
+    assert item["freshness"]["state"] == "stale"
+    assert item["authority"]["reason_codes"] == ["stale"]
+
+
 # --- WP4 S3: selectors, trust_min, caps, cursor v2, as_of_valid ---
 
 def _recall_raw(log, **over):

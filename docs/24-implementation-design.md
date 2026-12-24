@@ -381,11 +381,11 @@ Tick per package: RED test seen failing → implementation → full suite green
 → PROGRAM-STATE updated → commit. Baseline: **69 passed, 15.05s** [measured
 2026-12-24, HEAD 0f2260d]. **Count only grows; a falling count is a stop.**
 
-- [ ] **WP0** Round-2 closure: CLI endorse key+hint+test · exit table = App.B · project_id post-validation · harness-canonical endorse · ingest secret-skip · `effective_trusts` batched · import-atomicity documented · README/PROGRAM-STATE honesty. *Tests: 8 named in WP0.*
-- [ ] **WP1** Conformance skeleton: C-ID map meta-test · simulator · core/profile classes live, pendings visible. ⛔ never render pending as pass.
-- [ ] **WP2** Commit whole: 4 actions · per-target denied[] · W1–W7 · basis/owner datoms · demotion · full §8.2 channel map. *C-202b/206/207/207b/212/309/309b.*
-- [ ] **WP3** Boundary: schema files · regex/version/idem validation · 24 codes+retriable+exits · C-905 isolation · 16 KiB cap. *C-301/313/905/109.*
-- [ ] **WP4** Paging normative: 5-state freshness · C-208 truth table · §10.3 ranking/dedupe · selectors/as_of_valid/trust_min · cursor v2 · mandatory payload incl. `derived_summary`. *C-401–410.*
+- [x] **WP0** Round-2 closure: CLI endorse key+hint+test · exit table = App.B · project_id post-validation · harness-canonical endorse · ingest secret-skip · `effective_trusts` batched · import-atomicity documented · README/PROGRAM-STATE honesty. *Tests: 8 named in WP0.*
+- [x] **WP1** Conformance skeleton: C-ID map meta-test · simulator · core/profile classes live, pendings visible. ⛔ never render pending as pass.
+- [x] **WP2** Commit whole: 4 actions · per-target denied[] · W1–W7 · basis/owner datoms · demotion · full §8.2 channel map. *C-202b/206/207/207b/212/309/309b.*
+- [x] **WP3** Boundary: schema files · regex/version/idem validation · 24 codes+retriable+exits · C-905 isolation · 16 KiB cap. *C-301/313/905/109.* (WP3b landed the adversarial fixes 2026-12-25.)
+- [x] **WP4** Paging normative: 5-state freshness · C-208 truth table · §10.3 ranking/dedupe · selectors/as_of_valid/trust_min · cursor v2 · mandatory payload incl. `derived_summary`. *C-401–410.* (S1–S3 + review fixes 2026-12-25; corroboration scan/source-check registry deferred.)
 - [ ] **WP5** Forget/TTL: expire≠redact (shred per DD-1) · selectors/dry-run/legal-hold/partial · §11.4 verify · rebuild-resurrection fixed · export excludes redacted. *C-501–507.* ⛔ WP5b encryption needs user sign-off.
 - [ ] **WP6** Leases+perf: fencing · N=10 concurrent · snapshot reads · p95@10^5/10^6 published · D6 verdict recorded. *C-601/602/603/606.*
 - [ ] **WP7** Second harness: Claude hooks (⛔ consent) · A→B→A demo · opencode spawn+tool-output · brief identity line · fallback resolved (DD-3). *R1 gate evidence.*

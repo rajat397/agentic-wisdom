@@ -48,8 +48,8 @@ def _recall(log, text, max_tokens=2000, max_items=50, cursor=None):
 def test_recall_respects_budget(project):
     log = TxLog.open(project)
     _seed(log, [f"SQLite is embedded database {i} " + "x" * 80 for i in range(10)])
-    page = _recall(log, "SQLite", max_tokens=64)
-    assert page["budget"]["used"] <= 64
+    page = _recall(log, "SQLite", max_tokens=128)  # >64 envelope reserve (9.9)
+    assert page["budget"]["used"] <= 128
     assert page["budget"]["dropped_items"] > 0
 
 

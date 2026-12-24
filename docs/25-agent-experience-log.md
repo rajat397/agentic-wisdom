@@ -185,3 +185,20 @@ stale post-WP2/WP3 before any code was written against them.
   before WP5 forget/TTL reads them.
 - Cursor watermark currently filters by issuance-time head; C-407's
   erased-mid-pagination counting (`skipped`) is still implicit in drops.
+
+**Adversarial review (same day, commit `dbba611`).** Verdict PARTIAL:
+2 P1 (cursor `exp` derived from `t_eval` — past `valid_time` broke
+pagination, future broke expiry; bogus `wisdom.rung` values crashed the
+ranker), 5 P2 (reserve ≥ budget silently empty, exact dedupe before hard
+filters, `age_seconds` from wrong clock, `deny/revoked` unreachable +
+non-normative `unknown_channel`, string-compared timestamps), 3 P3
+(unbounded selector scan/shingle recompute, untested legacy cursor, stale
+state lines). All fixed TDD-first in the follow-up commit: `exp` from the
+request clock, rung enum validated at write + ranker defaults, reserve
+floor `INVALID_BUDGET` with the reserve reported, exact dedupe subsumed by
+post-filter shingle dedupe, age floored from `last_corroboration`,
+superseded ids attached to the winner, parsed-instant comparisons with
+unparseable `valid_time` rejected, SQL pushdown + shingle cache, legacy/
+watermark/TTL tests added, checklist ticked. 189 tests green. Root pattern
+again: every new lookup table is a crash surface for values the write path
+never validated — validate at ingest or default in the reader, always both.

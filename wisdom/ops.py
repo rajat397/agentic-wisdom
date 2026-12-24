@@ -32,6 +32,7 @@ from .paging import (
     RUNG_ORDER,
     authority_for,
     freshness_of,
+    _parse_ts,
     rank_candidates,
     decode_cursor,
     encode_cursor,
@@ -60,6 +61,10 @@ _META_ATTRS = {"wisdom.rung", "wisdom.promotion.basis", "wisdom.owner",
                "wisdom.supersedes", "wisdom.trust.endorse", "wisdom.conflict.rule"}
 # Spec 9.9 envelope reserve (tokens), spent before item budget.
 _RESERVE = {"always": 32, "on_demand": 64, "background": 64}
+
+def _ph_list(values):
+    return ",".join("?" * len(values))
+
 
 def _epoch_seconds(ts):
     from datetime import datetime, timezone
@@ -139,6 +144,8 @@ def _build_datoms(req):
         if "e" not in obs or "a" not in obs or "v" not in obs:
             raise WisdomError(INVALID_REQUEST, "observation needs e, a, v")
         _validate_assertion(obs["e"], obs["a"], obs["v"])
+        if obs["a"] == "wisdom.rung" and obs["v"] not in ("observation", "belief", "wisdom"):
+            raise WisdomError(INVALID_REQUEST, f"invalid rung {obs['v']!r}")
         secret = find_secret(obs["v"])
         if secret:
             raise WisdomError(
@@ -301,6 +308,9 @@ def recall(log, req, now=None):
         raise WisdomError(INVALID_BUDGET,
                           "budget.per_item_max_tokens must be an integer >= 16")
     eff_max_tokens = max(0, max_tokens - _RESERVE[tier])  # 9.9 reserve spent first
+    if max_tokens <= _RESERVE[tier]:
+        raise WisdomError(INVALID_BUDGET,
+                          "budget.max_tokens must exceed the tier envelope reserve")
     _trust_min = req.get("trust_min")
     if _trust_min is not None and _trust_min not in TRUST_ORDER:
         raise WisdomError(INVALID_REQUEST, f"unknown trust_min {_trust_min!r}")
@@ -337,6 +347,8 @@ def recall(log, req, now=None):
         # input fails loudly instead of being silently treated as current.
         if "valid_time" in as_of and not isinstance(as_of["valid_time"], str):
             raise WisdomError(INVALID_REQUEST, "as_of.valid_time must be a string")
+        if "valid_time" in as_of and _parse_ts(as_of["valid_time"]) is None:
+            raise WisdomError(INVALID_REQUEST, "as_of.valid_time must be an ISO timestamp")
         as_of_seq = as_of.get("tx_seq")
         if as_of_seq is not None and (not isinstance(as_of_seq, int)
                                       or isinstance(as_of_seq, bool) or as_of_seq < 1):
@@ -398,27 +410,43 @@ def recall(log, req, now=None):
             (match,),
         ).fetchall()
     else:
-        # Selector-only query: exact matching over live asserts (10.3).
+        # Selector-only query: exact matching over live asserts (10.3);
+        # entity/attribute filters pushed into SQL, tx_seq order = stable.
+        _conds = ["op='assert'"]
+        _params = []
+        if query.get("entities"):
+            _conds.append(f"e IN ({_ph_list(query['entities'])})")
+            _params += list(query["entities"])
+        if query.get("attributes"):
+            _conds.append(f"a IN ({_ph_list(query['attributes'])})")
+            _params += list(query["attributes"])
+        if as_of_seq is not None:
+            _conds.append("tx_seq <= ?")
+            _params.append(as_of_seq)
         rows = log.conn.execute(
             "SELECT id, content, trust, provenance, tx_seq, 0 FROM datom"
-            " WHERE op='assert'" + (" AND tx_seq <= ?" if as_of_seq is not None else ""),
-            ((as_of_seq,) if as_of_seq is not None else ()),
+            " WHERE " + " AND ".join(_conds) + " ORDER BY tx_seq",
+            _params,
         ).fetchall()
 
     # Pass 1: live, deduplicated candidates (conflict sides differ in v, so
     # they never collapse), with conflicts computed over the whole set.
-    candidates, seen = [], set()
+    candidates = []
+    _sup_by_ea = {}
     deduped = 0
     _sel_e = set(query.get("entities") or [])
     _sel_a = set(query.get("attributes") or [])
     _sel_k = set(query.get("kinds") or [])
     _sel_r = set(query.get("rungs") or [])
     for did, content_text, trust, prov_text, tx_seq, bm25 in rows:
-        if did in retracted or did in superseded or (as_of_seq is not None and tx_seq > as_of_seq):
+        if did in retracted or (as_of_seq is not None and tx_seq > as_of_seq):
             continue
         if watermark is not None and tx_seq > watermark:
             continue  # cursor snapshot: newer writes wait for a fresh query
         content = json.loads(content_text)
+        if did in superseded:
+            _sup_by_ea.setdefault((content["e"], content["a"]), []).append(did)
+            continue  # supersession collapse: attach ids to the winner (10.4.2)
         if content["a"] in _META_ATTRS:
             continue
         if _sel_e and content["e"] not in _sel_e:
@@ -430,16 +458,19 @@ def recall(log, req, now=None):
         if _sel_r and rungs.get(content["e"], "observation") not in _sel_r:
             continue
         raw = value_text(content)
-        if raw in seen:
-            deduped += 1
-            continue
-        seen.add(raw)
         candidates.append({
             "did": did, "content": content, "trust": trust,
             "provenance": json.loads(prov_text), "tx_seq": tx_seq,
             "score": round(-bm25, 6),
             "delivered": (QUOTE_PREFIX + raw) if trust == "untrusted" else raw,
         })
+    _ea_live = {}
+    for _c in candidates:
+        _ea_live.setdefault((_c["content"]["e"], _c["content"]["a"]), []).append(_c)
+    for _ea, _sup in _sup_by_ea.items():
+        _live = _ea_live.get(_ea, [])
+        if len(_live) == 1:
+            _live[0]["superseded_ids"] = _sup
     tx_times = {}
     if candidates:
         _seqs = sorted({c["tx_seq"] for c in candidates})
@@ -484,8 +515,8 @@ def recall(log, req, now=None):
             source_ref=c["provenance"].get("source_ref"),
             ttl_days=_TTL_DAYS.get(rung))
         if _valid_time is not None:
-            _vf = c["content"].get("valid_from")
-            if _vf and _vf > t_eval:
+            _vf_dt = _parse_ts(c["content"].get("valid_from"))
+            if _vf_dt is not None and _vf_dt > _parse_ts(t_eval):
                 continue  # not yet valid at t_eval (as_of_valid)
         if _trust_min_rank is not None and trust_rank(
                 eff.get(c["did"], c["trust"])) < _trust_min_rank:
@@ -526,7 +557,7 @@ def recall(log, req, now=None):
             (c["did"], req["session_id"], tier, tokens, log.head(), now),
         )
         items.append({
-            "datom_ids": [c["did"]],
+            "datom_ids": [c["did"]] + c.get("superseded_ids", []),
             "rung": rung,
             "trust": c["trust"],
             "effective_trust": effective,
@@ -561,7 +592,7 @@ def recall(log, req, now=None):
     cursor_out = (
         encode_cursor(secret, {"query_hash": query_hash, "watermark": _head_seq,
                                "offset": next_offset, "page_id": page_id,
-                               "exp": _epoch_seconds(t_eval) + 900})
+                               "exp": _epoch_seconds(now) + 900})
         if next_offset < len(deliverable) else None
     )
     return {
@@ -574,6 +605,7 @@ def recall(log, req, now=None):
         "degraded": {"flag": index_head != log_head,
                      "reason": "view behind log" if index_head != log_head else None},
         "budget": {"unit": "approx:chars/4", "max": max_tokens, "used": used,
+                   "reserve": _RESERVE[tier],
                    "dropped_items": dropped, "deduped_items": deduped},
         "items": items,
         "cursor": cursor_out,
