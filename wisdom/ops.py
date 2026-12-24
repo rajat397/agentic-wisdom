@@ -153,7 +153,7 @@ def checkpoint(log, req, now=None):
     boundary = req.get("boundary")
     if boundary is None:
         raise WisdomError(INVALID_REQUEST, "boundary is required")
-    if boundary not in _BOUNDARIES:
+    if not isinstance(boundary, str) or boundary not in _BOUNDARIES:
         raise WisdomError(INVALID_REQUEST, f"unknown boundary {boundary!r}")
     datoms = _build_datoms(req)  # validation first: a failed write must not poison meta
     if not log.get_meta("project_id"):
@@ -269,7 +269,7 @@ def recall(log, req, now=None):
     if not text:
         raise WisdomError(INVALID_REQUEST, "query.text is required in the R0 slice")
     tier = req.get("tier", "on_demand")
-    if tier not in _TIERS:
+    if not isinstance(tier, str) or tier not in _TIERS:
         raise WisdomError(INVALID_REQUEST, f"unknown tier {tier!r}")
     max_tokens = _validate_budget(req.get("budget"), 2000)
     max_items = (req.get("budget") or {}).get("max_items", 50)
@@ -292,6 +292,10 @@ def recall(log, req, now=None):
             raise WisdomError(INVALID_REQUEST, "as_of must be an object")
         if set(as_of) - {"valid_time", "tx_seq"}:
             raise WisdomError(INVALID_REQUEST, "as_of allows only valid_time and tx_seq")
+        # valid_time semantics land in WP4; type-checked here so malformed
+        # input fails loudly instead of being silently treated as current.
+        if "valid_time" in as_of and not isinstance(as_of["valid_time"], str):
+            raise WisdomError(INVALID_REQUEST, "as_of.valid_time must be a string")
         as_of_seq = as_of.get("tx_seq")
         if as_of_seq is not None and (not isinstance(as_of_seq, int)
                                       or isinstance(as_of_seq, bool) or as_of_seq < 1):
@@ -738,6 +742,8 @@ def commit(log, req, now=None):
             })
             committed.append({"datom_id": datom_id(text_d), "rung": "observation"})
 
+    for _d in datoms:
+        _validate_assertion(_d["e"], _d["a"], _d["v"])
     result = {"tx_seq": None, "tx_digest": None, "datom_ids": []}
     if datoms:
         result = log.append(
@@ -828,6 +834,8 @@ def forget(log, req, now=None):
     if reason_code not in ("ttl", "user_request", "policy", "poison", "legal"):
         raise WisdomError(INVALID_REQUEST,
                           "reason_code must be ttl, user_request, policy, poison or legal")
+    if "dry_run" in req and not isinstance(req["dry_run"], bool):
+        raise WisdomError(INVALID_REQUEST, "dry_run must be a boolean")
     dry_run = bool(req.get("dry_run"))
     targets = (req.get("selectors") or {}).get("datom_ids") or []
     if not targets:
@@ -836,6 +844,9 @@ def forget(log, req, now=None):
     if not auth.get("principal") or auth.get("role") not in ("owner", "user"):
         raise WisdomError(UNAUTHORIZED, "erasure needs an owner or user principal")
     channel = req.get("channel", "user_message")
+    if now is None:
+        from .txlog import utc_now
+        now = utc_now()
 
     existing = {}
     for tid in targets:
@@ -855,6 +866,7 @@ def forget(log, req, now=None):
         return {"status": "ok", "mode": mode, "dry_run": dry_run,
                 "redaction_ids": sorted(existing.values()),
                 "affected_datoms": 0, "noop": True, "log_head": log.head()}
+    loaded = _load_datoms(log, todo)  # validate existence even on dry_run
     if dry_run:
         return {"status": "ok", "mode": mode, "dry_run": True,
                 "redaction_ids": sorted(existing.values()),
@@ -862,7 +874,7 @@ def forget(log, req, now=None):
                 "log_head": log.head()}
 
     datoms = []
-    for tid, content, _, _ in _load_datoms(log, todo):
+    for tid, content, _, _ in loaded:
         if mode == "expire":
             datoms.append({
                 "e": content["e"],

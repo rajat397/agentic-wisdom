@@ -242,3 +242,184 @@ def test_ingest_cross_project_refused(tmp_path):
     db = other / "opencode.db"
     db.touch()
     assert _code(lambda: ingest(log, str(db), project_dir=other)).code == PROJECT_NOT_FOUND
+
+
+# --- Adversarial-review fix tests (findings 1-8) ---
+
+def test_expire_default_now_sets_valid_from(project):
+    # CLI path passes no `now`; retract must still carry valid_from (spec 11.5).
+    log = TxLog.open(project)
+    tid = _cp(log)["accepted"][0]
+    forget(log, _forget_req(mode="expire", selectors={"datom_ids": [tid]}))
+    (vf,) = log.conn.execute(
+        "SELECT valid_from FROM datom WHERE op='retract'").fetchone()
+    assert vf
+
+
+def test_shred_refused_not_claimed(project):
+    log = TxLog.open(project)
+    tid = _cp(log)["accepted"][0]
+    e = _code(lambda: forget(log, _forget_req(
+        mode="shred", selectors={"datom_ids": [tid]}), now=NOW))
+    assert e.code == INVALID_REQUEST
+
+
+def test_expire_repeat_is_noop(project):
+    log = TxLog.open(project)
+    tid = _cp(log)["accepted"][0]
+    forget(log, _forget_req(mode="expire", selectors={"datom_ids": [tid]}), now=NOW)
+    head = log.head()
+    out = forget(log, _forget_req(
+        idempotency_key="wp3b-forget-0007", mode="expire",
+        selectors={"datom_ids": [tid]}), now=NOW)
+    assert out["affected_datoms"] == 0
+    assert log.head() == head
+
+
+def test_boundary_and_tier_type_guards(project):
+    log = TxLog.open(project)
+    assert _code(lambda: _cp(log, boundary=[])).code == INVALID_REQUEST
+    assert _code(lambda: recall(log, _recall_req(tier=[]), now=NOW)).code == INVALID_REQUEST
+
+
+def test_as_of_bool_and_valid_time_type(project):
+    log = TxLog.open(project)
+    _cp(log)
+    log.close()
+    log = TxLog.open(project)
+    assert _code(lambda: recall(log, _recall_req(as_of={"tx_seq": True}),
+                                 now=NOW)).code == INVALID_REQUEST
+    assert _code(lambda: recall(log, _recall_req(
+        idempotency_key="wp3b-recall-0010", as_of={"valid_time": 123}),
+        now=NOW)).code == INVALID_REQUEST
+
+
+def test_empty_harness_version_and_rationale(project):
+    log = TxLog.open(project)
+    assert _code(lambda: _cp(log, harness={"id": "x", "version": ""})).code == INVALID_REQUEST
+    tid = _cp(log, idempotency_key="wp3b-seed-900")["accepted"][0]
+    req = _req(idempotency_key="wp3b-commit-002", action="promote",
+               targets=[tid], target_rung="belief", rationale="")
+    assert _code(lambda: commit(log, req, now=NOW)).code == INVALID_REQUEST
+
+
+def test_dry_run_validates_targets_and_bool_type(project):
+    log = TxLog.open(project)
+    tid = _cp(log)["accepted"][0]
+    e = _code(lambda: forget(log, _forget_req(
+        mode="redact", dry_run=True,
+        selectors={"datom_ids": ["sha256:" + "0" * 64]}), now=NOW))
+    assert e.code == "WISDOM_E_TARGET_NOT_FOUND"
+    e = _code(lambda: forget(log, _forget_req(
+        idempotency_key="wp3b-forget-0009", mode="redact", dry_run="false",
+        selectors={"datom_ids": [tid]}), now=NOW))
+    assert e.code == INVALID_REQUEST
+
+
+def test_ingest_oversize_part_skipped_and_export_verifies(project):
+    import sqlite3 as _sq
+
+    from wisdom.ingest import ingest
+    from wisdom.portability import verify_export
+    db = project.parent / "opencode-big.db"
+    conn = _sq.connect(db)
+    conn.executescript(
+        "CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT NOT NULL,"
+        " title TEXT NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL);"
+        "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL,"
+        " time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL);"
+        "CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT NOT NULL,"
+        " session_id TEXT NOT NULL, time_created INTEGER NOT NULL,"
+        " time_updated INTEGER NOT NULL, data TEXT NOT NULL);")
+    conn.execute("INSERT INTO session VALUES ('ses_1', ?, 't', 1000, 2000)",
+                 (str(project),))
+    conn.execute("INSERT INTO message VALUES ('msg_1','ses_1',1100,1100,?)",
+                 (json.dumps({"role": "user"}),))
+    conn.execute("INSERT INTO part VALUES ('prt_big','msg_1','ses_1',1100,1100,?)",
+                 (json.dumps({"type": "text", "text": "y" * (17 * 1024)}),))
+    conn.execute("INSERT INTO part VALUES ('prt_small','msg_1','ses_1',1200,1200,?)",
+                 (json.dumps({"type": "text", "text": "small note"}),))
+    conn.commit()
+    conn.close()
+    log = TxLog.open(project)
+    report = ingest(log, str(db), project_dir=str(project))
+    assert report["parts"] == 1
+    assert report["skipped_oversize"] == 1
+    out = project.parent / "exp-big"
+    export_log(log, str(out))
+    assert verify_export(str(out))["ok"] is True
+
+
+def test_commit_oversize_rationale_rejected(project):
+    from wisdom.errors import BLOB_TOO_LARGE
+    log = TxLog.open(project)
+    tid = _cp(log)["accepted"][0]
+    req = _req(idempotency_key="wp3b-commit-003", action="promote",
+               targets=[tid], target_rung="belief", rationale="z" * (17 * 1024))
+    assert _code(lambda: commit(log, req, now=NOW)).code == BLOB_TOO_LARGE
+
+
+def test_import_manifest_without_project_id_rejected(tmp_path):
+    pa = tmp_path / "a"
+    log_a = TxLog.open(pa)
+    _cp(log_a)
+    out = tmp_path / "export"
+    export_log(log_a, str(out))
+    log_a.close()
+    manifest = json.loads((out / "manifest.json").read_text())
+    manifest.pop("project_id", None)
+    (out / "manifest.json").write_text(json.dumps(manifest))
+    log_b = TxLog.open(tmp_path / "b")
+    assert _code(lambda: import_export(
+        log_b, str(out), role="owner", principal="user:rajat",
+        session="session:imp")).code == INVALID_REQUEST
+
+
+def test_import_failure_does_not_bind(tmp_path, monkeypatch):
+    from wisdom.errors import STORAGE
+    pa = tmp_path / "a"
+    log_a = TxLog.open(pa)
+    _cp(log_a)
+    _cp(log_a, idempotency_key="wp3b-seed-901",
+        observations=[{"e": "fact:y", "a": "wisdom.fact.claim", "v": "2"}])
+    out = tmp_path / "export"
+    export_log(log_a, str(out))
+    log_a.close()
+    log_b = TxLog.open(tmp_path / "b")
+    real_append = log_b.append
+    calls = {"n": 0}
+
+    def flaky(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise WisdomError(STORAGE, "boom")
+        return real_append(*args, **kwargs)
+
+    monkeypatch.setattr(log_b, "append", flaky)
+    with pytest.raises(WisdomError):
+        import_export(log_b, str(out), role="owner", principal="user:rajat",
+                      session="session:imp")
+    assert log_b.get_meta("project_id") is None
+
+
+def test_w3_denied_carries_conflict_code(project):
+    log = TxLog.open(project)
+    target = _cp(log)["accepted"][0]
+    for sess in ("session:a", "session:b"):
+        recall(log, _recall_req(idempotency_key=f"wp3b-del-{sess[-1]}",
+                                query={"text": "1"}, session_id=sess), now=NOW)
+    _cp(log, idempotency_key="wp3b-seed-902",
+        observations=[{"e": "fact:x", "a": "wisdom.fact.claim", "v": "other"}])
+    _cp(log, idempotency_key="wp3b-seed-903", session_id="session:other",
+        observations=[{"e": "fact:x", "a": "wisdom.fact.claim", "v": "1"}])
+    req = _req(idempotency_key="wp3b-commit-004", action="promote",
+               targets=[target], target_rung="wisdom", owner="user:rajat",
+               rationale="test")
+    receipt = commit(log, req, now=NOW)
+    assert receipt["denied"][0]["code"] == "WISDOM_E_CONFLICT_UNRESOLVED"
+
+
+def test_provenance_values_type_checked():
+    d = {"e": "fact:x", "a": "wisdom.fact.claim", "v": "1", "op": "assert",
+         "trust": "user", "provenance": {**_GOOD_PROV, "harness_id": 123}}
+    assert _validate_datom(d) is not None

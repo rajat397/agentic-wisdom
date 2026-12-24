@@ -56,6 +56,11 @@ def _validate_datom(d):
     for field in ("channel", "harness_id", "session_id", "actor", "source_ref"):
         if field not in prov:
             return f"provenance missing {field}"
+    for field in ("channel", "harness_id", "session_id", "actor"):
+        if not isinstance(prov[field], str) or not prov[field]:
+            return f"provenance {field} must be a non-empty string"
+    if prov["source_ref"] is not None and not isinstance(prov["source_ref"], str):
+        return "provenance source_ref must be a string or null"
     text = d["v"] if isinstance(d["v"], str) else canonical_bytes(d["v"]).decode("utf-8")
     if find_secret(text):
         return "secret-shaped content"
@@ -124,6 +129,8 @@ def verify_export(out_dir):
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except Exception as err:
         return {"ok": False, "bad_tx": None, "reason": f"manifest unreadable: {err}", "txs": 0}
+    if not isinstance(manifest.get("project_id"), str) or not manifest["project_id"]:
+        return {"ok": False, "bad_tx": None, "reason": "manifest missing project_id", "txs": 0}
     lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
     if manifest.get("tx_count") != len(lines):
         return {"ok": False, "bad_tx": None, "reason": "manifest tx_count mismatch", "txs": len(lines)}
@@ -177,7 +184,9 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
     now = now or utc_now()
 
     # Up-front validation of every datom before anything is appended, so a
-    # malformed export leaves the destination untouched.
+    # malformed export leaves the destination untouched. Appends are per-tx
+    # atomic: a mid-loop failure can leave earlier txs imported, but the
+    # destination is bound to the manifest project only on full success.
     parsed = []
     for raw in (out / "log.jsonl").read_text(encoding="utf-8").splitlines():
         if not raw.strip():
@@ -190,13 +199,11 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
                 raise WisdomError(INVALID_REQUEST, f"invalid datom in export: {problem}")
         parsed.append((line, datoms))
 
-    # One log binds one project (C-905): bind if unbound, refuse mismatch.
+    # One log binds one project (C-905): refuse mismatch up front; bind
+    # only after all appends succeed, so a failed import never binds.
     manifest_project = manifest.get("project_id")
     bound = log.get_meta("project_id")
-    if bound is None:
-        if manifest_project:
-            log.set_meta("project_id", manifest_project)
-    elif manifest_project and bound != manifest_project:
+    if bound is not None and manifest_project and bound != manifest_project:
         raise WisdomError(PROJECT_NOT_FOUND,
                           f"project {manifest_project!r} is not bound to this log")
 
@@ -225,6 +232,9 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
         raise
     except Exception as err:
         raise WisdomError(INVALID_REQUEST, f"import failed: {err}") from err
+
+    if bound is None and manifest_project:
+        log.set_meta("project_id", manifest_project)
 
     # Copy verified blobs into the destination.
     blob_src = out / "blobs" / "sha256"

@@ -137,3 +137,16 @@ dependency order (WP4 depends on WP3 envelope) identified the true next point.
   markers before building on prior work.
 - When notes and spec disagree, spec wins and the note gets corrected in the
   same commit (done above).
+
+**Adversarial review (same day, commit `8e685d5`).** Verdict PARTIAL:
+2 P1 (expire `valid_from` null on the CLI path; the new 16 KiB import cap
+broke ingest→export round-trips for oversize parts), 3 P2 (import binds
+before success, unhashable boundary/tier `TypeError`, unverifiable quoted
+evidence), 3 P3 (dry_run skipped validation, untested shred/W3/expire-repeat
+branches, `valid_time` silently ignored). All fixed TDD-first in the
+follow-up commit; producers now enforce the same 16 KiB contract ingest-side
+(skip+count) and commit-side (`_validate_assertion` pre-append); import binds
+only after successful appends and `verify_export` requires a string manifest
+`project_id`; `valid_time` is type-checked, semantics still WP4. 160 tests
+green. Lesson repeated: a boundary fix in one layer is a contract change in
+every producer — grep all callers before declaring done.

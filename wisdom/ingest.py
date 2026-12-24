@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 
 from .channel import trust_for_channel
 from .errors import PROJECT_NOT_FOUND, WisdomError
+from .ops import _validate_assertion
 from .scope import find_secret
 from .txlog import TxLog  # noqa: F401  (type reference for readers)
 
@@ -33,7 +34,7 @@ def ingest(log, db_path, *, project_dir, limit=None):
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     conn.execute("PRAGMA busy_timeout=5000")
     conn.row_factory = sqlite3.Row
-    sessions = parts = skipped_secrets = 0
+    sessions = parts = skipped_secrets = skipped_oversize = 0
     try:
         rows = conn.execute(
             "SELECT id FROM session WHERE directory = ? ORDER BY time_updated",
@@ -59,6 +60,11 @@ def ingest(log, db_path, *, project_dir, limit=None):
                     continue
                 if find_secret(text):
                     skipped_secrets += 1
+                    continue
+                try:
+                    _validate_assertion(f"session:{sid}", "wisdom.episode.message", text)
+                except WisdomError:
+                    skipped_oversize += 1
                     continue
                 role = json.loads(p["message_data"]).get("role")
                 channel = _ROLE_CHANNEL.get(role)
@@ -93,4 +99,5 @@ def ingest(log, db_path, *, project_dir, limit=None):
                 break
     finally:
         conn.close()
-    return {"sessions": sessions, "parts": parts, "skipped_secrets": skipped_secrets}
+    return {"sessions": sessions, "parts": parts, "skipped_secrets": skipped_secrets,
+            "skipped_oversize": skipped_oversize}
