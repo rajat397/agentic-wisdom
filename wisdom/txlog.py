@@ -286,24 +286,37 @@ class TxLog:
             "SELECT lease_id, holder, expires_at, fencing_token"
             " FROM leases WHERE id = 1").fetchone()
 
-    def acquire_lease(self, holder, ttl_seconds=30, now=None):
+    def acquire_lease(self, holder, ttl_seconds=30, now=None, lease=None):
         """Take the singleton writer lease (12.3). Token increases
-        monotonically per acquisition; a live lease held by another
-        holder raises LEASE_LOST. Returns the lease dict."""
+        monotonically per acquisition. A live lease is only re-acquired by
+        presenting the current lease dict (treated as renewal, same token);
+        any other acquisition while live raises LEASE_LOST. Expiry is
+        store-side wall clock, never caller-supplied envelope time."""
         from datetime import timedelta
         now = now or utc_now()
         self.conn.commit()
         self.conn.execute("BEGIN IMMEDIATE")
         try:
             row = self._lease_row()
-            if row and _parse_ts(row[2]) and _parse_ts(row[2]) > _parse_ts(now) \
-                    and row[1] != holder:
-                raise WisdomError(LEASE_LOST,
-                                  f"lease held by {row[1]} until {row[2]}")
+            _live = row and _parse_ts(row[2]) and _parse_ts(row[2]) > _parse_ts(now)
+            if _live:
+                _presented = (lease is not None
+                              and lease.get("lease_id") == row[0]
+                              and lease.get("fencing_token") == row[3])
+                if not _presented:
+                    raise WisdomError(LEASE_LOST,
+                                      f"lease held by {row[1]} until {row[2]}")
+                expires_at = (_parse_ts(now) + timedelta(seconds=ttl_seconds)) \
+                    .strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+                self.conn.execute(
+                    "UPDATE leases SET expires_at = ? WHERE id = 1", (expires_at,))
+                self.conn.commit()
+                return {"lease_id": row[0], "holder": row[1],
+                        "expires_at": expires_at, "fencing_token": row[3]}
             _hw = int(self.get_meta("lease_token_highwater", "0") or 0)
             token = max(_hw, row[3] if row else 0) + 1
-            expires = (_parse_ts(now) + timedelta(seconds=ttl_seconds))
-            expires_at = expires.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            expires_at = (_parse_ts(now) + timedelta(seconds=ttl_seconds)) \
+                .strftime("%Y-%m-%dT%H:%M:%S.%fZ")
             lease_id = uuid.uuid4().hex
             self.conn.execute(
                 "INSERT OR REPLACE INTO leases (id, lease_id, holder, expires_at,"
@@ -360,18 +373,11 @@ class TxLog:
                idempotency_key=None, parent_tx=None, mark_imported=False,
                destroy_keys=()):
         """Append one transaction atomically and durably; return its receipt."""
+        if isinstance(lease_token, dict):
+            lease_token = lease_token["fencing_token"]
         tx_time = now or utc_now()
         self.conn.execute("BEGIN IMMEDIATE")
         try:
-            if lease_token is not None:
-                _tok = (lease_token["fencing_token"]
-                        if isinstance(lease_token, dict) else lease_token)
-                _lrow = self._lease_row()
-                _exp = _parse_ts(_lrow[2]) if _lrow else None
-                if (not _lrow or _lrow[3] != _tok or _exp is None
-                        or _exp <= _parse_ts(tx_time)):
-                    raise WisdomError(LEASE_LOST,
-                                      "stale or expired lease token")
             ids = [datom_id(d) for d in datoms]
             request_digest = hashlib.sha256(
                 b"wisdom-idem-v1\n" + canonical_bytes({"op": op, "datoms": ids})
@@ -410,6 +416,15 @@ class TxLog:
                 pairs = [(d, did) for d, did in zip(datoms, ids) if did not in existing]
                 datoms = [d for d, _ in pairs]
                 ids = [did for _, did in pairs]
+            # Fencing after dedupe: a replayed/no-op write mutates nothing,
+            # so it returns its receipt even under a superseded token.
+            if lease_token is not None:
+                _lrow = self._lease_row()
+                _exp = _parse_ts(_lrow[2]) if _lrow else None
+                if (not _lrow or _lrow[3] != lease_token or _exp is None
+                        or _exp <= _parse_ts(utc_now())):
+                    raise WisdomError(LEASE_LOST,
+                                      "stale or expired lease token")
             (last,) = self.conn.execute(
                 "SELECT COALESCE(MAX(tx_seq),0) FROM tx"
             ).fetchone()

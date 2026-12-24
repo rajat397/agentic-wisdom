@@ -11,3 +11,4 @@ def test_perf_p95_structure(tmp_path):
     # be well inside them (headroom for the 100k run recorded in bench/).
     assert out["recall_p95_ms"] <= 200
     assert out["append_p95_ms"] <= 50
+    assert out["brief_p95_ms"] <= 100

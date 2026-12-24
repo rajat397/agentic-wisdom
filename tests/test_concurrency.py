@@ -31,9 +31,11 @@ _CHILD = textwrap.dedent("""
 
 
 def test_concurrent_appends_no_gaps(project):
+    import pathlib as _pl
+    _root = str(_pl.Path(__file__).resolve().parents[1])
     procs = []
-    for wid in range(5):
-        code = _CHILD.format(root=str(project.parent), wid=wid)
+    for wid in range(10):
+        code = _CHILD.format(root=_root, wid=wid)
         procs.append(subprocess.Popen(
             [sys.executable, "-c", code, str(project), str(wid), "10"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
@@ -43,7 +45,7 @@ def test_concurrent_appends_no_gaps(project):
     log = TxLog.open(project)
     assert log.verify_chain() is None
     (n,) = log.conn.execute("SELECT count(*) FROM tx").fetchone()
-    assert n == 50  # 5 writers x 10 appends, all acknowledged, unique sequence
+    assert n == 100  # 10 writers x 10 appends, all acknowledged, unique sequence
 
 
 def test_overlapping_facts_both_acknowledged(project):

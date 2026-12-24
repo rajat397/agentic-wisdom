@@ -1119,8 +1119,11 @@ def ttl_sweep(log, now=None):
         return {"swept": 0, "ids": []}
     _key = "ttl-sweep:" + hashlib.sha256(
         ",".join(sorted(swept)).encode()).hexdigest()[:16]
+    _lease_t = log.acquire_lease("ttl-sweep", ttl_seconds=30)
     result = log.append(op="ttl_tick", writer_session_id="session:ttl-sweep",
-                        datoms=datoms, now=now, idempotency_key=_key)
+                        datoms=datoms, now=now, idempotency_key=_key,
+                        lease_token=_lease_t)
+    log.release_lease(_lease_t)
     _new = set(result.get("datom_ids") or [])
     swept_done = [tid for tid, d in zip(swept, datoms) if datom_id(d) in _new]
     return {"swept": len(swept_done), "ids": swept_done}
@@ -1397,10 +1400,12 @@ def forget(log, req, now=None):
         _fts_pre_s = log.conn.execute(
             f"SELECT count(*) FROM fts_doc WHERE datom_id IN ({_ph_s})",
             _shredded_all).fetchone()[0]
+        _lease_s = log.acquire_lease(f"forget:{req['session_id']}", ttl_seconds=30)
         _sres = log.append(op="forget", writer_session_id=req["session_id"],
                            datoms=_sdatoms, now=now,
                            idempotency_key=req["idempotency_key"],
-                           destroy_keys=_shredded_all)
+                           destroy_keys=_shredded_all, lease_token=_lease_s)
+        log.release_lease(_lease_s)
         # Unlink blob files whose only references were shredded.
         _refs_s = set()
         for _tid, _content, _, _ in _loaded_s:
@@ -1484,6 +1489,7 @@ def forget(log, req, now=None):
                     "source_ref": f"redact:{tid}",
                 },
             })
+    _lease = log.acquire_lease(f"forget:{req['session_id']}", ttl_seconds=30)
     result = log.append(
         op="forget",
         writer_session_id=req["session_id"],
@@ -1491,7 +1497,9 @@ def forget(log, req, now=None):
         now=now,
         idempotency_key=req["idempotency_key"],
         destroy_keys=(todo if mode == "redact" else ()),
+        lease_token=_lease,
     )
+    log.release_lease(_lease)
     verification, locations = _verify(loaded, todo, mode)
     if locations:
         _partial(locations, result["tx_seq"],

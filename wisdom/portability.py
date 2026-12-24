@@ -290,13 +290,14 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
         raise WisdomError(PROJECT_NOT_FOUND,
                           f"project {manifest_project!r} is not bound to this log")
 
+    _lease = log.acquire_lease(f"import:{session}", ttl_seconds=30)
     imported = skipped = 0
     try:
         for line, datoms, _raw_n in parsed:
             if not datoms:
                 continue
             result = log.append(
-                op=line.get("op", "import"),
+                op=line.get("op", "import"), lease_token=_lease,
                 writer_session_id=session,
                 datoms=datoms,
                 now=now,
@@ -328,6 +329,7 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
             _holds_dropped.append(_hid)
     log.conn.commit()
 
+    log.release_lease(_lease)
     # Copy verified blobs into the destination.
     blob_src = out / "blobs" / "sha256"
     if blob_src.exists():

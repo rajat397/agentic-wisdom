@@ -9,6 +9,8 @@ of the greedy algorithm and is a known slice limit, not measured here).
 import platform
 import time
 
+from pathlib import Path
+
 from .ops import recall
 from .txlog import TxLog, utc_now
 
@@ -41,22 +43,38 @@ def seed_log(project_dir, n, batch=1000):
     return log
 
 
+def _machine():
+    cpu = ""
+    try:
+        for line in Path("/proc/cpuinfo").read_text().splitlines():
+            if line.startswith("model name"):
+                cpu = line.split(":", 1)[1].strip()
+                break
+    except OSError:
+        pass
+    return f"{platform.platform()} {cpu}".strip()
+
 def run_perf(project_dir, n=100_000, recall_queries=50, appends=50):
     log = seed_log(project_dir, n)
-    recall_ms = []
+    recall_ms, brief_ms = [], []
     for qi in range(recall_queries):
-        req = {
-            "protocol_version": "0.1",
-            "idempotency_key": f"perf-recall-{qi:04d}",
-            "project_id": "project:perf", "session_id": "session:perf",
-            "harness": {"id": "perf", "version": "1"},
-            "query": {"text": f"token{(n - 1) % 5000}"}, "tier": "on_demand",
-            "budget": {"max_tokens": 2000, "max_items": 50},
-        }
-        t0 = time.perf_counter()
-        page = recall(log, req, now=utc_now())
-        recall_ms.append((time.perf_counter() - t0) * 1000)
-        assert page["items"], "perf query matched nothing (seed bug?)"
+        _tok = f"token{((n - 1 - qi) % 5000)}"
+        for _tier, _budget, _sink in (
+                ("on_demand", {"max_tokens": 2000, "max_items": 50}, recall_ms),
+                ("always", {"max_tokens": 300, "max_items": 8}, brief_ms)):
+            req = {
+                "protocol_version": "0.1",
+                "idempotency_key": f"perf-{_tier[:4]}-{qi:04d}",
+                "project_id": "project:perf", "session_id": "session:perf",
+                "harness": {"id": "perf", "version": "1"},
+                "query": {"text": _tok}, "tier": _tier,
+                "budget": _budget,
+            }
+            t0 = time.perf_counter()
+            page = recall(log, req, now=utc_now())
+            _sink.append((time.perf_counter() - t0) * 1000)
+            if _tier == "on_demand":
+                assert page["items"], "perf query matched nothing (seed bug?)"
     append_ms = []
     for ai in range(appends):
         t0 = time.perf_counter()
@@ -72,11 +90,12 @@ def run_perf(project_dir, n=100_000, recall_queries=50, appends=50):
         "datoms_seeded": n,
         "recall_p50_ms": round(_pct(recall_ms, 50), 2),
         "recall_p95_ms": round(_pct(recall_ms, 95), 2),
+        "brief_p95_ms": round(_pct(brief_ms, 95), 2),
         "append_p50_ms": round(_pct(append_ms, 50), 2),
         "append_p95_ms": round(_pct(append_ms, 95), 2),
         "recall_queries": recall_queries,
         "appends": appends,
-        "machine": platform.platform(),
+        "machine": _machine(),
         "python": platform.python_version(),
         "date": utc_now(),
     }

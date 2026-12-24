@@ -336,3 +336,18 @@ constraint was missing indexes, not the language. 240 tests green.
 **Would the ideal state have helped?** Yes: C-601's "N=10 sessions" bar made
 the first-open race visible on first run; §3.2's numeric targets turned
 "is Python fast enough?" from an opinion into three measurements.
+
+**Adversarial review (same day, commit `fa99ee0`).** Verdict PARTIAL:
+3 P1 (tick claimed N=10/10^6/NFR-2 unmet; ops-level writes bypassed leases
+entirely; C-606 asserted head() only, never recall), 5 P2 (dict lease_token
+crashed on bind; fencing-before-idempotency broke replay-after-expiry;
+expiry trusted caller clock + unauthenticated same-holder takeover;
+warm-cache single-token perf; upgrade/lock paths untested), 1 P3 (expired
+renew untested, child sys.path fragile, stale count). All fixed TDD-first:
+leases wired through import/forget/ttl_sweep (ops-level C-602 test),
+dedupe-before-fencing ordering decided and pinned, wall-clock expiry with
+lease presentation for same-holder reacquire, real recall-during-write
+snapshot test, N=10 writers, varied-token perf with brief timing, upgrade
+via index rebuild on open. Honest residue: brief p95 158.6 ms still misses
+NFR-2 at 10^5 (recorded in bench/ + D14, not optimized away); 10^6 not run.
+244 tests green.
