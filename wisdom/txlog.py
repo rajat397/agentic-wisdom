@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS datom (
     e          TEXT NOT NULL,
     a          TEXT NOT NULL,
     v_json     TEXT NOT NULL,
+    v_hash     TEXT,
     valid_from TEXT,
     valid_to   TEXT,
     op         TEXT NOT NULL CHECK (op IN ('assert','retract','redact')),
@@ -55,6 +56,7 @@ CREATE TABLE IF NOT EXISTS datom_keys (
 );
 CREATE INDEX IF NOT EXISTS idx_datom_ea ON datom(e, a, tx_seq);
 CREATE INDEX IF NOT EXISTS idx_datom_op ON datom(op, tx_seq);
+CREATE INDEX IF NOT EXISTS idx_datom_vhash ON datom(v_hash);
 CREATE INDEX IF NOT EXISTS idx_datom_a ON datom(a, tx_seq);
 CREATE TABLE IF NOT EXISTS imported_datoms (
     datom_id  TEXT PRIMARY KEY,
@@ -188,9 +190,17 @@ class TxLog:
         """Decrypt an encrypted value wrapper; shredded keys yield a marker."""
         if not (isinstance(v, dict) and set(v) == {"enc"}):
             return v
-        row = self.conn.execute(
-            "SELECT wrapped FROM datom_keys WHERE datom_id = ?", (did,)
-        ).fetchone()
+        _cache = getattr(self, "_key_cache", None)
+        if _cache is None:
+            _cache = self._key_cache = {}
+        if did in _cache:
+            row = (_cache[did],)
+        else:
+            row = self.conn.execute(
+                "SELECT wrapped FROM datom_keys WHERE datom_id = ?", (did,)
+            ).fetchone()
+            if row is not None:
+                _cache[did] = row[0]
         if row is None:
             return {"shredded": True, "original_id": did}
         try:
@@ -211,6 +221,8 @@ class TxLog:
         """Destroy one value's wrapped key (shred/redact key material)."""
         self.conn.execute("DELETE FROM datom_keys WHERE datom_id = ?", (did,))
         self.conn.commit()
+        if hasattr(self, "_key_cache"):
+            self._key_cache.pop(did, None)
 
     def has_key(self, did):
         return self.conn.execute(
@@ -230,7 +242,13 @@ class TxLog:
                 "INSERT OR IGNORE INTO meta (key, value) VALUES ('cursor_secret', ?)",
                 (_secrets.token_hex(32),),
             )  # concurrent first-open: loser ignores the winner's secret
-        if log.get_meta("enc_version") != "1":
+        _cols = {r[1] for r in log.conn.execute("PRAGMA table_info(datom)")}
+        if "v_hash" not in _cols:
+            log.conn.execute("ALTER TABLE datom ADD COLUMN v_hash TEXT")
+            log.conn.commit()
+        _needs_mig = log.get_meta("enc_version") != "1" or log.conn.execute(
+            "SELECT 1 FROM datom WHERE v_hash IS NULL LIMIT 1").fetchone()
+        if _needs_mig:
             log._migrate_encrypt()
         if not log.conn.execute("SELECT 1 FROM view_head WHERE view='fts'").fetchone():
             log.rebuild_views()
@@ -258,14 +276,19 @@ class TxLog:
                 content = json.loads(ctext)
                 v = content.get("v")
                 if isinstance(v, dict) and set(v) == {"enc"}:
+                    _vh = hashlib.sha256(canonical_bytes(
+                        self.plain_v(v, did))).hexdigest()
+                    self.conn.execute(
+                        "UPDATE datom SET v_hash = ? WHERE id = ?", (_vh, did))
                     continue
+                _vh = hashlib.sha256(canonical_bytes(v)).hexdigest()
                 wrapper, wrapped = encrypt_value(
                     master, canonical_bytes(v), context=str(did).encode("utf-8"))
                 stored = {**content, "v": {"enc": wrapper}}
                 self.conn.execute(
-                    "UPDATE datom SET content = ?, v_json = ? WHERE id = ?",
+                    "UPDATE datom SET content = ?, v_json = ?, v_hash = ? WHERE id = ?",
                     (canonical_bytes(stored).decode("utf-8"),
-                     canonical_bytes({"enc": wrapper}).decode("utf-8"), did))
+                     canonical_bytes({"enc": wrapper}).decode("utf-8"), _vh, did))
                 self.conn.execute(
                     "INSERT OR REPLACE INTO datom_keys (datom_id, wrapped)"
                     " VALUES (?,?)", (did, wrapped))
@@ -286,14 +309,14 @@ class TxLog:
             "SELECT lease_id, holder, expires_at, fencing_token"
             " FROM leases WHERE id = 1").fetchone()
 
-    def acquire_lease(self, holder, ttl_seconds=30, now=None, lease=None):
+    def acquire_lease(self, holder, ttl_seconds=30, lease=None):
         """Take the singleton writer lease (12.3). Token increases
         monotonically per acquisition. A live lease is only re-acquired by
         presenting the current lease dict (treated as renewal, same token);
         any other acquisition while live raises LEASE_LOST. Expiry is
         store-side wall clock, never caller-supplied envelope time."""
         from datetime import timedelta
-        now = now or utc_now()
+        now = utc_now()
         self.conn.commit()
         self.conn.execute("BEGIN IMMEDIATE")
         try:
@@ -332,10 +355,10 @@ class TxLog:
         return {"lease_id": lease_id, "holder": holder,
                 "expires_at": expires_at, "fencing_token": token}
 
-    def renew_lease(self, lease, ttl_seconds=30, now=None):
+    def renew_lease(self, lease, ttl_seconds=30):
         """Extend a held lease; stale/expired leases raise LEASE_LOST."""
         from datetime import timedelta
-        now = now or utc_now()
+        now = utc_now()
         lid, tok = lease["lease_id"], lease["fencing_token"]
         self.conn.commit()
         self.conn.execute("BEGIN IMMEDIATE")
@@ -457,10 +480,12 @@ class TxLog:
                     context=str(did).encode("utf-8"))
                 _stored = {**content, "v": {"enc": _wrapper}}
                 self.conn.execute(
-                    "INSERT INTO datom (id, tx_seq, content, e, a, v_json, valid_from,"
-                    " valid_to, op, trust, provenance) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO datom (id, tx_seq, content, e, a, v_json, v_hash,"
+                    " valid_from, valid_to, op, trust, provenance)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                     (did, tx_seq, canonical_bytes(_stored).decode("utf-8"),
                      d["e"], d["a"], canonical_bytes({"enc": _wrapper}).decode("utf-8"),
+                     hashlib.sha256(canonical_bytes(content.get("v"))).hexdigest(),
                      d.get("valid_from"), d.get("valid_to"), d["op"], d["trust"],
                      canonical_bytes(d["provenance"]).decode("utf-8")),
                 )

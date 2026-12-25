@@ -202,7 +202,7 @@ def checkpoint(log, req, now=None):
     }
 
 
-def _demote_contradicted(log, req, new_datoms, now):
+def _demote_contradicted(log, req, new_datoms, now, lease_token=None):
     """8.5: a live incompatible value demotes the entity's rung to observation."""
     demoted = set()
     for d in new_datoms:
@@ -226,6 +226,7 @@ def _demote_contradicted(log, req, new_datoms, now):
                 "provenance": {**d["provenance"], "source_ref": f"demote:{d['e']}"},
             }],
             now=now,
+            lease_token=lease_token,
         )
 
 
@@ -286,6 +287,34 @@ def effective_trusts(log, as_of_seq=None):
             result[did] = endorse_ceiling(recorded, endorsements.get(did, []))
     return result
 
+def _source_checks(log, eff, retracted, superseded, as_of_seq, watermark):
+    _sys_rank = trust_rank("system")
+    _checks = {}
+    for _cid, _vtext3, _ctrust, _tt3, _cseq in log.conn.execute(
+            "SELECT d.id, d.v_json, d.trust, t.tx_time, d.tx_seq FROM datom d"
+            " JOIN tx t ON t.tx_seq = d.tx_seq"
+            " WHERE d.a='wisdom.source.check' AND d.op='assert'"):
+        if _cid in retracted or _cid in superseded:
+            continue
+        if as_of_seq is not None and _cseq > as_of_seq:
+            continue
+        if watermark is not None and _cseq > watermark:
+            continue
+        if trust_rank(eff.get(_cid, _ctrust)) < _sys_rank:
+            continue  # below-system check datoms mint nothing (8.10 exclusions)
+        try:
+            _cv = log.plain_v(json.loads(_vtext3), _cid)
+        except Exception:
+            continue
+        if (isinstance(_cv, dict) and _cv.get("ok") is True
+                and isinstance(_cv.get("source_ref"), str)):
+            _ref = _cv["source_ref"]
+            if _ref not in _checks or ((_parse_ts(_tt3) or _parse_ts("1970-01-01T00:00:00Z"))
+                    > (_parse_ts(_checks[_ref]) or _parse_ts("1970-01-01T00:00:00Z"))):
+                _checks[_ref] = _tt3
+    return _checks
+
+
 def _corroboration_map(log, candidates, eff, retracted, superseded,
                        as_of_seq, watermark, tx_times):
     # 8.10 corroboration scan (batched, slice scale): last supporting
@@ -296,37 +325,30 @@ def _corroboration_map(log, candidates, eff, retracted, superseded,
         _sys_rank = trust_rank("system")
         _ents = sorted({c["content"]["e"] for c in candidates})
         _ph_e = ",".join("?" * len(_ents))
+        _vhashes = sorted({hashlib.sha256(canonical_bytes(
+            _c["content"].get("v"))).hexdigest() for _c in candidates})
+        _ph_v = ",".join("?" * len(_vhashes))
         _by_ea = {}
+        # Two indexed probes instead of one entity sweep: same-value rows via
+        # v_hash, rung/owner rows via the (e, a) index. Decrypt only hits.
         for _did2, _e2, _a2, _vtext2, _trust2, _prov2, _tt2, _seq2 in log.conn.execute(
                 "SELECT d.id, d.e, d.a, d.v_json, d.trust, d.provenance, t.tx_time, d.tx_seq"
-                " FROM datom d JOIN tx t ON t.tx_seq = d.tx_seq"
-                f" WHERE d.op='assert' AND d.e IN ({_ph_e})", _ents):
+                " FROM datom d INDEXED BY idx_datom_vhash"
+                " JOIN tx t ON t.tx_seq = d.tx_seq"
+                f" WHERE d.op='assert' AND d.v_hash IN ({_ph_v})", _vhashes):
             _by_ea.setdefault((_e2, _a2), []).append(
                 (_did2, canonical_bytes(log.plain_v(json.loads(_vtext2), _did2)).decode("utf-8"),
                  _trust2, json.loads(_prov2), _tt2, _seq2))
-        _checks = {}
-        for _cid, _vtext3, _ctrust, _tt3, _cseq in log.conn.execute(
-                "SELECT d.id, d.v_json, d.trust, t.tx_time, d.tx_seq FROM datom d"
+        for _did2, _e2, _a2, _vtext2, _trust2, _prov2, _tt2, _seq2 in log.conn.execute(
+                "SELECT d.id, d.e, d.a, d.v_json, d.trust, d.provenance, t.tx_time, d.tx_seq"
+                " FROM datom d INDEXED BY idx_datom_a"
                 " JOIN tx t ON t.tx_seq = d.tx_seq"
-                " WHERE d.a='wisdom.source.check' AND d.op='assert'"):
-            if _cid in retracted or _cid in superseded:
-                continue
-            if as_of_seq is not None and _cseq > as_of_seq:
-                continue
-            if watermark is not None and _cseq > watermark:
-                continue
-            if trust_rank(eff.get(_cid, _ctrust)) < _sys_rank:
-                continue  # below-system check datoms mint nothing (8.10 exclusions)
-            try:
-                _cv = log.plain_v(json.loads(_vtext3), _cid)
-            except Exception:
-                continue
-            if (isinstance(_cv, dict) and _cv.get("ok") is True
-                    and isinstance(_cv.get("source_ref"), str)):
-                _ref = _cv["source_ref"]
-                if _ref not in _checks or ((_parse_ts(_tt3) or _parse_ts("1970-01-01T00:00:00Z"))
-                        > (_parse_ts(_checks[_ref]) or _parse_ts("1970-01-01T00:00:00Z"))):
-                    _checks[_ref] = _tt3
+                f" WHERE d.op='assert' AND d.e IN ({_ph_e})"
+                " AND d.a IN ('wisdom.rung', 'wisdom.owner')", _ents):
+            _by_ea.setdefault((_e2, _a2), []).append(
+                (_did2, canonical_bytes(log.plain_v(json.loads(_vtext2), _did2)).decode("utf-8"),
+                 _trust2, json.loads(_prov2), _tt2, _seq2))
+        _checks = _source_checks(log, eff, retracted, superseded, as_of_seq, watermark)
         for _c in candidates:
             _best = tx_times.get(_c["tx_seq"])
             _best_dt = _parse_ts(_best)
@@ -607,7 +629,11 @@ def recall(log, req, now=None):
             log, candidates, eff, retracted, superseded, as_of_seq, watermark,
             tx_times)
     else:
-        _corr_best, _src_verified = {}, {}
+        _corr_best = {}
+        _checks_s = _source_checks(log, eff, retracted, superseded,
+                                   as_of_seq, watermark) if candidates else {}
+        _src_verified = {c["did"]: True for c in candidates
+                         if c["provenance"].get("source_ref") in _checks_s}
     _valid_time = (as_of or {}).get("valid_time")
     _trust_min_rank = trust_rank(_trust_min) if _trust_min else None
     deliverable = []
@@ -635,7 +661,7 @@ def recall(log, req, now=None):
         if tier == "background" and rung not in ("belief", "wisdom"):
             continue
         deliverable.append((c, rung))
-    deliverable, _dd = rank_candidates(deliverable, eff, conflicts)
+    deliverable, _dd = rank_candidates(deliverable, eff, conflicts, limit=max_items)
     deduped += _dd
     items = []
     used = dropped = 0
@@ -1130,10 +1156,12 @@ def ttl_sweep(log, now=None):
     _key = "ttl-sweep:" + hashlib.sha256(
         ",".join(sorted(swept)).encode()).hexdigest()[:16]
     _lease_t = log.acquire_lease("ttl-sweep", ttl_seconds=30)
-    result = log.append(op="ttl_tick", writer_session_id="session:ttl-sweep",
-                        datoms=datoms, now=now, idempotency_key=_key,
-                        lease_token=_lease_t)
-    log.release_lease(_lease_t)
+    try:
+        result = log.append(op="ttl_tick", writer_session_id="session:ttl-sweep",
+                            datoms=datoms, now=now, idempotency_key=_key,
+                            lease_token=_lease_t)
+    finally:
+        log.release_lease(_lease_t)
     _new = set(result.get("datom_ids") or [])
     swept_done = [tid for tid, d in zip(swept, datoms) if datom_id(d) in _new]
     return {"swept": len(swept_done), "ids": swept_done}
@@ -1411,11 +1439,13 @@ def forget(log, req, now=None):
             f"SELECT count(*) FROM fts_doc WHERE datom_id IN ({_ph_s})",
             _shredded_all).fetchone()[0]
         _lease_s = log.acquire_lease(f"forget:{req['session_id']}", ttl_seconds=30)
-        _sres = log.append(op="forget", writer_session_id=req["session_id"],
-                           datoms=_sdatoms, now=now,
-                           idempotency_key=req["idempotency_key"],
-                           destroy_keys=_shredded_all, lease_token=_lease_s)
-        log.release_lease(_lease_s)
+        try:
+            _sres = log.append(op="forget", writer_session_id=req["session_id"],
+                               datoms=_sdatoms, now=now,
+                               idempotency_key=req["idempotency_key"],
+                               destroy_keys=_shredded_all, lease_token=_lease_s)
+        finally:
+            log.release_lease(_lease_s)
         # Unlink blob files whose only references were shredded.
         _refs_s = set()
         for _tid, _content, _, _ in _loaded_s:
@@ -1500,16 +1530,18 @@ def forget(log, req, now=None):
                 },
             })
     _lease = log.acquire_lease(f"forget:{req['session_id']}", ttl_seconds=30)
-    result = log.append(
-        op="forget",
-        writer_session_id=req["session_id"],
-        datoms=datoms,
-        now=now,
-        idempotency_key=req["idempotency_key"],
-        destroy_keys=(todo if mode == "redact" else ()),
-        lease_token=_lease,
-    )
-    log.release_lease(_lease)
+    try:
+        result = log.append(
+            op="forget",
+            writer_session_id=req["session_id"],
+            datoms=datoms,
+            now=now,
+            idempotency_key=req["idempotency_key"],
+            destroy_keys=(todo if mode == "redact" else ()),
+            lease_token=_lease,
+        )
+    finally:
+        log.release_lease(_lease)
     verification, locations = _verify(loaded, todo, mode)
     if locations:
         _partial(locations, result["tx_seq"],

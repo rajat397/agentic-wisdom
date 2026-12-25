@@ -252,3 +252,34 @@ def test_migration_crash_recovers(project, monkeypatch):
     with pytest.raises(Exception):
         log2.conn.execute("UPDATE datom SET v_json = v_json WHERE id = ?", (tid,))
         log2.conn.commit()
+
+
+# --- Review-fix RED tests (WP6/WP7 batch) ---
+
+def test_vhash_column_populated(project):
+    import hashlib as _hl
+
+    from wisdom.canonical import canonical_bytes as _cb
+    log = TxLog.open(project)
+    tid = _seed(log)
+    (vh,) = log.conn.execute(
+        "SELECT v_hash FROM datom WHERE id = ?", (tid,)).fetchone()
+    assert vh == _hl.sha256(_cb("zebra-atrest-6789 fact")).hexdigest()
+
+
+def test_measure_project_id_and_rungs(project):
+    from wisdom.measure import measure
+    from wisdom.ops import commit
+    log = TxLog.open(project)
+    tid = _seed(log)
+    commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp5b-commit-001",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [tid], "target_rung": "belief",
+        "rationale": "test",
+    }, now=NOW)
+    m = measure(log)
+    assert m["project_id"] == "project:test"
+    assert m["rungs"].get("belief", 0) >= 1
+

@@ -107,3 +107,50 @@ def test_post_tool_use_secret_fails_open(project):
     (n,) = log.conn.execute(
         "SELECT count(*) FROM datom WHERE a='wisdom.tool.output'").fetchone()
     assert n == 0
+
+
+def test_post_tool_use_structured_payload(project):
+    log = _seed(project)
+    r = _run("PostToolUse", {"cwd": str(project), "session_id": "s1",
+                             "tool_response": {"stdout": "structured zebra result",
+                                               "exit": 0}})
+    assert r.returncode == 0
+    (n,) = log.conn.execute(
+        "SELECT count(*) FROM datom WHERE a='wisdom.tool.output'").fetchone()
+    assert n == 1
+
+
+def test_session_id_sanitized_for_brief_path(project):
+    _seed(project)
+    r = _run("UserPromptSubmit", {"cwd": str(project), "session_id": "../evil",
+                                  "prompt": "memory"})
+    assert r.returncode == 0
+    assert not (project / "evil.txt").exists()
+    assert (project / ".wisdom" / "briefs").exists()
+
+
+def test_brief_regenerates_when_head_moves(project):
+    log = _seed(project)
+    doc = {"cwd": str(project), "session_id": "s1", "prompt": "memory"}
+    first = _run("UserPromptSubmit", doc)
+    assert "memory paging" in first.stdout
+    second = _run("UserPromptSubmit", doc)
+    assert second.stdout == ""  # head unchanged: still cached
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "hook-seed-2",
+        "project_id": "project:test", "session_id": "seed2",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:demo2", "a": "wisdom.fact.claim",
+                          "v": "memory second fact"},
+                         {"e": "fact:demo2", "a": "wisdom.rung", "v": "wisdom"}],
+    }, now=NOW)
+    third = _run("UserPromptSubmit", doc)
+    assert "memory" in third.stdout  # head moved: regenerated
+
+
+def test_subagent_empty_prompt_says_empty(project):
+    _seed(project)
+    r = _run("SubagentStart", {"cwd": str(project), "session_id": "s1"})
+    assert r.returncode == 0
+    assert "memory empty" in r.stdout

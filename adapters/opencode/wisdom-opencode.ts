@@ -57,6 +57,18 @@ function call(directory: string, op: string, sessionID: string, request: unknown
 
 const briefs = new Map<string, string>()
 const lastPrompt = new Map<string, string>()
+const pidCache = new Map<string, string>()
+
+function resolvePid(directory: string, sessionID: string): string {
+  const cached = pidCache.get(directory)
+  if (cached) return cached
+  const m = call(directory, "measure", sessionID, {})
+  const pid = typeof m?.project_id === "string" && m.project_id
+    ? m.project_id
+    : `project:${path.basename(directory)}`
+  pidCache.set(directory, pid)
+  return pid
+}
 
 function harness() {
   return { id: "opencode", version: process.env.OPENCODE_VERSION || "1.18.35" }
@@ -66,13 +78,13 @@ function baseRequest(directory: string, sessionID: string, key: string) {
   return {
     protocol_version: "0.1",
     idempotency_key: key,
-    project_id: `project:${path.basename(directory)}`,
+    project_id: resolvePid(directory, sessionID),
     session_id: sessionID,
     harness: harness(),
   }
 }
 
-function primeBrief(directory: string, sessionID: string, query: string) {
+function primeBrief(directory: string, sessionID: string, query: string, allowEmpty = true) {
   try {
     if (!query.trim()) return
     const page = call(directory, "recall", sessionID, {
@@ -81,9 +93,11 @@ function primeBrief(directory: string, sessionID: string, query: string) {
       tier: "always",
       budget: { max_tokens: 300, max_items: 8 },
     })
+    if (!page) return  // CLI failure: never cache a poisoned empty brief
     const items = page?.items ?? []
+    if (!items.length && !allowEmpty) return  // e.g. session-title prime: don't cache emptiness
     const head = typeof page?.log_head === "string" ? page.log_head.slice(0, 12) : "?"
-    const identity = `${BRIEF_MARK} project:${path.basename(directory)} head:${head} unit:approx:chars/4`
+    const identity = `${BRIEF_MARK} ${resolvePid(directory, sessionID)} head:${head} unit:approx:chars/4`
     const body = items.length ? items.map((i: any) => i.text).join("\n") : "memory empty"
     briefs.set(sessionID, `${identity}\n${body}`)
     log(`brief primed for ${sessionID}: ${items.length} item(s)`)
@@ -100,17 +114,24 @@ function checkpoint(
   observations?: any[],
 ) {
   try {
+    const obs = observations ?? [
+      {
+        e: `task:${sessionID}`,
+        a: "wisdom.task.state",
+        v: { boundary, at: new Date().toISOString() },
+      },
+    ]
+    // Stable content-derived idempotency key: repeats dedupe instead of
+    // minting a fresh task-state datom per idle event.
+    let _h = 0
+    const _s = JSON.stringify(obs)
+    for (let i = 0; i < _s.length; i++) _h = (( _h << 5) - _h + _s.charCodeAt(i)) | 0
+    const _key = `ckpt:${sessionID}:${boundary}:${(_h >>> 0).toString(16)}`
     call(directory, "checkpoint", sessionID, {
-      ...baseRequest(directory, sessionID, `ckpt:${sessionID}:${boundary}:${Date.now()}`),
+      ...baseRequest(directory, sessionID, _key),
       boundary,
       channel,
-      observations: observations ?? [
-        {
-          e: `task:${sessionID}`,
-          a: "wisdom.task.state",
-          v: { boundary, at: new Date().toISOString() },
-        },
-      ],
+      observations: obs,
     })
   } catch (e: any) {
     log(`checkpoint error: ${e?.message ?? e}`)
@@ -126,7 +147,7 @@ export const WisdomOpencode: Plugin = async ({ directory }) => {
         const type = event?.type
         if (type === "session.created") {
           const info = event?.properties?.info
-          if (info?.id) primeBrief(directory, info.id, info.title ?? "")
+          if (info?.id) primeBrief(directory, info.id, info.title ?? "", false)
         } else if (type === "session.idle") {
           const id = event?.properties?.sessionID ?? event?.properties?.info?.id
           if (id) checkpoint(directory, id, "stop")
@@ -191,7 +212,9 @@ export const WisdomOpencode: Plugin = async ({ directory }) => {
         })
         const items = page?.items ?? []
         if (items.length && args) {
-          args.prompt = `${BRIEF_MARK}\n${items.map((i: any) => i.text).join("\n")}\n\n${args.prompt}`
+          const head = typeof page?.log_head === "string" ? page.log_head.slice(0, 12) : "?"
+          const identity = `${BRIEF_MARK} ${resolvePid(directory, input.sessionID)} head:${head} unit:approx:chars/4`
+          args.prompt = `${identity}\n${items.map((i: any) => i.text).join("\n")}\n\n${args.prompt}`
         }
       } catch (e: any) {
         log(`tool.execute.before error: ${e?.message ?? e}`)

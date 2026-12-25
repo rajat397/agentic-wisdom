@@ -8,8 +8,10 @@ checkpoint-only events.
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 
+from .canonical import canonical_bytes
 from .ops import checkpoint, recall
 from .txlog import TxLog
 
@@ -48,9 +50,15 @@ def handle(harness, event, doc, now=None):
     pid = log.get_meta("project_id") or f"project:{root.name or 'local'}"
     try:
         if event == "PostToolUse":
-            raw = doc.get("tool_response") or doc.get("tool_output") or doc.get("response") or ""
-            if isinstance(raw, str) and raw.strip():
-                text = raw.strip()[:10000]
+            raw = doc.get("tool_response") or doc.get("tool_output") or doc.get("response")
+            if isinstance(raw, str):
+                text = raw.strip()
+            elif raw is not None:
+                text = canonical_bytes(raw).decode("utf-8")
+            else:
+                text = ""
+            text = text.encode("utf-8")[:12000].decode("utf-8", "ignore").strip()
+            if text:
                 digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
                 checkpoint(log, _request(
                     session, harness, project_id=pid,
@@ -66,25 +74,39 @@ def handle(harness, event, doc, now=None):
         if event in _INJECT or event == "SubagentStart":
             is_sub = event == "SubagentStart"
             prompt = doc.get("prompt") or doc.get("description") or ""
-            if not prompt.strip() and not is_sub:
-                return ""
-            brief = root / ".wisdom" / "briefs" / (
-                f"{session}-sub.txt" if is_sub else f"{session}.txt")
+
+            def _safe(_v):
+                return re.sub(r"[^A-Za-z0-9._-]", "_", str(_v))[:64] or "unknown"
+
+            if is_sub:
+                _agent = doc.get("agent_id") or doc.get("agent_type") or "sub"
+                _brief_name = f"{_safe(session)}-{_safe(_agent)}.txt"
+            else:
+                _brief_name = f"{_safe(session)}.txt"
+            brief = root / ".wisdom" / "briefs" / _brief_name
             if brief.exists():
-                return ""  # one brief per session: tokens are paid every turn
-            tier = "background" if is_sub else "always"
-            budget = ({"max_tokens": 1500, "max_items": 50} if is_sub
-                      else {"max_tokens": 300, "max_items": 8})
-            query = ({"text": prompt} if prompt.strip()
-                     else {"rungs": ["belief", "wisdom"]})
-            page = recall(log, _request(session, harness, project_id=pid,
-                                        query=query, tier=tier,
-                                        budget=budget), now=now)
-            items = page["items"]
+                try:
+                    _first = brief.read_text(encoding="utf-8").splitlines()[:1]
+                except OSError:
+                    _first = []
+                if _first and f"head:{log.head()[:12]}" in _first[0]:
+                    return ""  # head unchanged: brief still current
             identity = (f"[wisdom brief] {pid} head:{log.head()[:12]} "
                         f"unit:approx:chars/4")
-            body = "\n".join(item["text"] for item in items) or "memory empty"
-            text = f"{identity}\n{body}"
+            if is_sub and not prompt.strip():
+                text = f"{identity}\nmemory empty"
+            else:
+                if not prompt.strip():
+                    return ""
+                tier = "background" if is_sub else "always"
+                budget = ({"max_tokens": 1500, "max_items": 50} if is_sub
+                          else {"max_tokens": 300, "max_items": 8})
+                query = {"text": prompt}
+                page = recall(log, _request(session, harness, project_id=pid,
+                                            query=query, tier=tier,
+                                            budget=budget), now=now)
+                body = "\n".join(item["text"] for item in page["items"]) or "memory empty"
+                text = f"{identity}\n{body}"
             brief.parent.mkdir(parents=True, exist_ok=True)
             brief.write_text(text, encoding="utf-8")
             return text

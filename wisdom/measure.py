@@ -27,6 +27,7 @@ def measure(log, since=None):
     sessions = conn.execute(
         "SELECT count(DISTINCT session_id) FROM delivery_audit").fetchone()[0]
     return {
+        "project_id": log.get_meta("project_id"),
         "log": {"txs": txs, "datoms": len(datoms), "head": log.head(),
                 "chain_ok": log.verify_chain() is None},
         "datoms_by_trust": dict(by_trust),

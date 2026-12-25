@@ -372,3 +372,17 @@ for always-tier pages (wisdom has no TTL), taking brief p95 at 10^5 from
 **Pending your consent:** installing the Claude hooks into
 `~/.claude/settings.json` and running the live demo — the R1 gate evidence
 step. Until then WP7 stays unticked in docs/24, honestly.
+
+## 2026-12-25 — WP6/WP7 review fixes, brief optimization, 10^6 measured
+
+Review of the deferred batch + WP6/WP7 found: demo expected output was
+impossible (belief under always-tier, no return leg), TS adapter derived
+project from dirname, checkpoint/commit/endorse unfenced, corroboration
+skip dropped source-verification, brief-cache poisoning, stale installed
+plugin, structured tool payloads dropped, stale bench/counts. All fixed
+TDD-first; demo now runs live end-to-end (transcript in demo/) and the
+updated plugin is copied to the installed path. The scan-skip optimization
+plus v_hash-indexed corroboration took brief p95 at 10^5 from 158.6 ms to
+7.1 ms; at 10^6 datoms recall p95 is 92.0 ms and brief 28.0 ms (spot
+timing, rare-token queries) — broad-query ranking cost remains the known
+slice limit. 255 tests green.

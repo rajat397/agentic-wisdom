@@ -296,6 +296,7 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
         for line, datoms, _raw_n in parsed:
             if not datoms:
                 continue
+            _lease = log.renew_lease(_lease, ttl_seconds=30)
             result = log.append(
                 op=line.get("op", "import"), lease_token=_lease,
                 writer_session_id=session,
@@ -316,6 +317,8 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
         raise
     except Exception as err:
         raise WisdomError(INVALID_REQUEST, f"import failed: {err}") from err
+    finally:
+        log.release_lease(_lease)
 
     if bound is None and manifest_project:
         log.set_meta("project_id", manifest_project)
@@ -329,7 +332,6 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
             _holds_dropped.append(_hid)
     log.conn.commit()
 
-    log.release_lease(_lease)
     # Copy verified blobs into the destination.
     blob_src = out / "blobs" / "sha256"
     if blob_src.exists():

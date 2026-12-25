@@ -1,54 +1,126 @@
 # Portability demo: A → B → A (R1 gate evidence script)
 
 Goal (docs/08 R1 gate): one real cross-harness reuse, zero lost updates.
-This scripted run exercises the portable paths end-to-end (opencode-named
-writes → export → import → Claude-named hook reads). Run from repo root:
+opencode-named writes in A → export → import into B → owner endorsement
+(imported trust is capped at assistant until endorsed, D12) → Claude-named
+hook injects the always-tier brief in B → B writes a new fact → export →
+import back into A → A recalls it. Run from repo root:
 
 ```bash
 set -e
 DEMO=$(mktemp -d)
 mkdir -p "$DEMO/a" "$DEMO/b"
+NOW=2026-12-25T00:00:00.000000Z
 
-# A (opencode-named): seed a belief and promote it.
 python3 - <<PY
 import sys
 sys.path.insert(0, ".")
-from wisdom.ops import checkpoint, commit
+from wisdom.ops import checkpoint, commit, forget, recall
 from wisdom.txlog import TxLog
+
 log = TxLog.open("$DEMO/a")
-tid = checkpoint(log, {
-    "protocol_version": "0.1", "idempotency_key": "demo-seed-0001",
+NOW = "$NOW"
+def seed(text, key, sess="session:demo"):
+    return checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": key,
+        "project_id": "project:demo", "session_id": sess,
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:port", "a": "wisdom.fact.claim", "v": text}],
+    }, now=NOW)["accepted"][0]
+
+tid = seed("the staging port is 8443", "demo-seed-001")
+# W1: deliver in two sessions. W2: user correction + re-assertion.
+for sess in ("session:a", "session:b"):
+    recall(log, {
+        "protocol_version": "0.1", "idempotency_key": f"demo-del-{sess[-1]}",
+        "project_id": "project:demo", "session_id": sess,
+        "harness": {"id": "opencode", "version": "1"},
+        "query": {"text": "staging"}, "tier": "on_demand",
+        "budget": {"max_tokens": 2000, "max_items": 50},
+    }, now=NOW)
+corr = seed("the staging port is 9000", "demo-seed-002")
+seed("the staging port is 8443", "demo-seed-003", sess="session:other")
+forget(log, {
+    "protocol_version": "0.1", "idempotency_key": "demo-forget-001",
     "project_id": "project:demo", "session_id": "session:demo",
     "harness": {"id": "opencode", "version": "1"},
-    "boundary": "stop", "channel": "user_message",
-    "observations": [{"e": "fact:port", "a": "wisdom.fact.claim",
-                      "v": "the staging port is 8443"}],
-}, now="2026-12-25T00:00:00.000000Z")["accepted"][0]
-commit(log, {
+    "mode": "expire", "reason_code": "ttl",
+    "selectors": {"datom_ids": [corr]},
+    "authorization": {"principal": "user:you", "role": "owner"},
+}, now=NOW)
+receipt = commit(log, {
     "protocol_version": "0.1", "idempotency_key": "demo-commit-001",
     "project_id": "project:demo", "session_id": "session:demo",
     "harness": {"id": "opencode", "version": "1"},
-    "action": "promote", "targets": [tid], "target_rung": "belief",
-    "rationale": "demo",
-}, now="2026-12-25T00:00:00.000000Z")
+    "action": "promote", "targets": [tid], "target_rung": "wisdom",
+    "owner": "user:you", "rationale": "demo",
+}, now=NOW)
+assert receipt["committed"], receipt
+print("A: promoted to wisdom")
 PY
 
-# Export from A, verify offline, import into B (owner-only, D11).
 wisdom export --project "$DEMO/a" --out "$DEMO/exp"
 wisdom verify "$DEMO/exp"
 wisdom import --project "$DEMO/b" --from "$DEMO/exp" \
   --role owner --principal user:you --session session:imp
 
-# B (claude-named): the hook injects the brief across the harness move.
-echo '{"cwd":"'"$DEMO/b"'","session_id":"s1","prompt":"port"}' \
+python3 - <<PY
+import sys
+sys.path.insert(0, ".")
+from wisdom.ops import checkpoint, endorse
+from wisdom.txlog import TxLog
+log = TxLog.open("$DEMO/b")
+(did,) = log.conn.execute(
+    "SELECT id FROM datom WHERE e='fact:port' AND a='wisdom.fact.claim'"
+    " ORDER BY tx_seq DESC LIMIT 1").fetchone()
+_ids = [r[0] for r in log.conn.execute(
+    "SELECT id FROM datom WHERE e='fact:port' AND a='wisdom.fact.claim'")]
+endorse(log, {
+    "protocol_version": "0.1", "idempotency_key": "demo-endorse-001",
+    "project_id": "project:demo", "session_id": "session:imp",
+    "harness": {"id": "claude-code", "version": "1"},
+    "targets": _ids, "role": "owner", "principal": "user:you",
+})
+checkpoint(log, {
+    "protocol_version": "0.1", "idempotency_key": "demo-seed-b-001",
+    "project_id": "project:demo", "session_id": "session:b",
+    "harness": {"id": "claude-code", "version": "1"},
+    "boundary": "stop", "channel": "user_message",
+    "observations": [{"e": "fact:timeout", "a": "wisdom.fact.claim",
+                      "v": "the staging timeout is 30s"}],
+}, now="$NOW")
+print("B: endorsed + wrote timeout fact")
+PY
+
+echo '{"cwd":"'"$DEMO/b"'","session_id":"s1","prompt":"staging"}' \
   | wisdom hook claude-code SessionStart
 
-# Measure both logs: same belief present, no lost updates (LU=0).
+wisdom export --project "$DEMO/b" --out "$DEMO/exp2"
+wisdom import --project "$DEMO/a" --from "$DEMO/exp2" \
+  --role owner --principal user:you --session session:imp2
 wisdom measure --project "$DEMO/a"
 wisdom measure --project "$DEMO/b"
+echo "DEMO_DIR=$DEMO"
 ```
 
-Expected: the SessionStart injection contains "the staging port is 8443"
-(capped at assistant trust until endorsed in B), and both `measure`
-outputs show the same datom counts. Record the transcript here after a
-live run; do not edit expected output by hand.
+Expected:
+- `A: promoted to wisdom`
+- verify output `ok: true`
+- SessionStart injection contains `the staging port is 8443`
+- Final `measure` on A shows the timeout fact imported back (datoms grow,
+  no lost updates: every A-side datom still present).
+
+## Recorded run
+
+Recorded live run (2026-12-25):
+
+```
+A: promoted to wisdom
+{"status": "ok", "ok": true, "bad_tx": null, "txs": 5, "head": "sha256:fbfd354c2032d4596b67c0eb2863b5540c31b196ae0992d7ba5823dc6618bb2e"}
+B: endorsed + wrote timeout fact
+[wisdom brief] project:demo head:sha256:000a9 unit:approx:chars/4
+the staging port is 8443{"status": "ok", "txs": 7, "out": "/tmp/tmp.09EWreDOII/exp2"}
+{"status": "ok", "project_id": "project:demo", "log": {"txs": 7, "datoms": 12, "head": "sha256:dbc31926fd983d9021537fdde9fa76256c8f8c607565e6770ebaa4a8f0b723b8", "chain_ok": true}, "datoms_by_trust": 
+{"status": "ok", "project_id": "project:demo", "log": {"txs": 7, "datoms": 12, "head": "sha256:000a9b0dffd5f8921943f4e5e496f7f00d1a79448060f14a293dd22d5f53a807", "chain_ok": true}, "datoms_by_trust": 
+```
