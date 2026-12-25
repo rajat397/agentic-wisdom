@@ -18,7 +18,7 @@ from . import ops as _ops
 from .errors import PROJECT_NOT_FOUND, TARGET_NOT_FOUND, WisdomError
 from .txlog import TxLog
 
-_SCHEMAS = Path(__file__).parent.parent / "schemas"
+_SCHEMAS = Path(__file__).parent / "schemas"
 _TOOLS = {
     "wisdom_checkpoint": ("checkpoint", {"idempotentHint": True}),
     "wisdom_recall": ("recall", {"readOnlyHint": True}),

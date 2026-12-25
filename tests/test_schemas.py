@@ -177,7 +177,7 @@ def test_cli_missing_project_id_not_masked(tmp_path):
 def _load_schemas():
     out = {}
     for name in ("defs", "checkpoint", "recall", "handoff", "commit", "forget"):
-        path = ROOT / "schemas" / f"{name}.json"
+        path = ROOT / "wisdom" / "schemas" / f"{name}.json"
         assert path.exists(), f"missing schemas/{name}.json"
         out[name] = json.loads(path.read_text(encoding="utf-8"))
     return out

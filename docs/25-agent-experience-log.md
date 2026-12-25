@@ -416,3 +416,18 @@ always-fresh export semantics documented, loud schema failure + $ref
 inlining (wheel packaging deferred to WP12, stated plainly), atomic
 profile install + name-matched remove, adapter refusal without --force,
 clean pipe shutdown, §14.1 features advertised. 273 tests green.
+
+## 2026-12-25 — Deferred closures: Claude install, wheel packaging
+
+User directed closing deferred/pending before new packages. Claude hooks
+installed by merging the six entries from `adapters/claude-code/README.md`
+into `~/.claude/settings.json` (backup at `settings.json.bak-wp7`); the
+WP7 tick remains unchecked in docs/24 until a live Claude session shows
+the brief (code/demo/tests were already done). Wheel packaging fixed:
+schemas moved into the package (`wisdom/schemas/`), profiles already
+package-local, both declared as package-data (verified inside a built
+wheel), and a pre-existing pyproject bug repaired (`requires-python` and
+`dependencies` had been nested under `[project.urls]`, which modern
+setuptools rejects). Adapter TS remains repo-carried for editable installs;
+wheel installs get a loud STORAGE error from `adapter install` until WP12
+packages it.

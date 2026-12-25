@@ -1,0 +1,3 @@
+recursive-include wisdom/schemas *.json
+recursive-include wisdom/profiles *.json
+recursive-include adapters/opencode *.ts

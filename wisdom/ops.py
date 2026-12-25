@@ -48,7 +48,7 @@ from .paging import (
 _REQUIRED_ENVELOPE = ("protocol_version", "idempotency_key", "project_id",
                       "session_id", "harness")
 
-# Section 7.5 / schema defs (schemas/defs.json carries the same patterns).
+# Section 7.5 / schema defs (wisdom/schemas/defs.json carries the same patterns).
 ENTITY_PATTERN = r"^[a-z][a-z0-9+.-]*:[^\s\x00-\x1f]{1,511}$"
 ATTRIBUTE_PATTERN = r"^[a-z][a-z0-9]*(\.[a-z0-9_-]+)+$"
 IDEM_KEY_PATTERN = r"^[\x21-\x7e]+$"
