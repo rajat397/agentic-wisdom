@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 
 from . import ops as _ops
-from .errors import TARGET_NOT_FOUND, WisdomError
+from .errors import PROJECT_NOT_FOUND, TARGET_NOT_FOUND, WisdomError
 from .txlog import TxLog
 
 _SCHEMAS = Path(__file__).parent.parent / "schemas"
@@ -42,23 +42,52 @@ _TEMPLATES = [
 
 
 def _load_schema(op):
+    # Loud failure by design: a missing schema at boot must not silently
+    # downgrade tools/list (WP8 review F5). $refs are inlined so the served
+    # schemas are standalone for MCP clients.
+    doc = json.loads((_SCHEMAS / f"{op}.json").read_text(encoding="utf-8"))
+    defs = json.loads((_SCHEMAS / "defs.json").read_text(encoding="utf-8"))["$defs"]
+
+    def resolve(node, seen=()):
+        if isinstance(node, dict):
+            ref = node.get("$ref")
+            if isinstance(ref, str) and ref.startswith("defs.json#/$defs/"):
+                name = ref.rsplit("/", 1)[-1]
+                base = resolve(defs[name], seen + (name,)) if name not in seen else {}
+                merged = dict(base)
+                for k, v in node.items():
+                    if k != "$ref":
+                        merged[k] = resolve(v, seen)
+                return merged
+            return {k: resolve(v, seen) for k, v in node.items()}
+        if isinstance(node, list):
+            return [resolve(x, seen) for x in node]
+        return node
+
+    return resolve(doc)
+
+
+class _Gone(Exception):
+    pass
+
+
+def _send(payload):
     try:
-        return json.loads((_SCHEMAS / f"{op}.json").read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001 - schema load is best-effort at boot
-        return {"type": "object"}
+        sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+    except (BrokenPipeError, OSError):
+        raise _Gone() from None
 
 
 def _reply(mid, result):
-    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": result}) + "\n")
-    sys.stdout.flush()
+    _send({"jsonrpc": "2.0", "id": mid, "result": result})
 
 
 def _error(mid, code, message, data=None):
     err = {"code": code, "message": message}
     if data is not None:
         err["data"] = data
-    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "error": err}) + "\n")
-    sys.stdout.flush()
+    _send({"jsonrpc": "2.0", "id": mid, "error": err})
 
 
 def _wisdom_error(mid, err):
@@ -68,8 +97,12 @@ def _wisdom_error(mid, err):
 
 
 def serve_stdio(project_dir):
+    try:
+        schemas = {op: _load_schema(op) for op, _ in _TOOLS.values()}
+    except Exception as err:  # noqa: BLE001 - loud boot failure, never silent degradation (F5)
+        print(f"wisdom mcp: schema load failed: {err}", file=sys.stderr)
+        return 2
     log = TxLog.open(project_dir)
-    schemas = {op: _load_schema(op) for op, _ in _TOOLS.values()}
     try:
         for line in sys.stdin:
             line = line.strip()
@@ -77,20 +110,42 @@ def serve_stdio(project_dir):
                 continue
             try:
                 msg = json.loads(line)
-            except Exception:  # noqa: BLE001 - parse errors are JSON-RPC errors, not crashes
-                _error(None, -32700, "parse error")
+            except Exception:  # noqa: BLE001 - parse errors are JSON-RPC errors
+                try:
+                    _error(None, -32700, "parse error")
+                except _Gone:
+                    break
                 continue
+            if not isinstance(msg, dict):
+                try:
+                    _error(None, -32600, "invalid request: expected object")
+                except _Gone:
+                    break
+                continue
+            if "id" not in msg:
+                continue  # notification: no response due
             mid = msg.get("id")
             method = msg.get("method") or ""
-            params = msg.get("params") or {}
-            if mid is None:
-                continue  # notification: no response (notifications/initialized)
+            _p = msg.get("params")
+            if _p is not None and not isinstance(_p, dict):
+                try:
+                    _error(mid, -32602, "invalid params: expected object")
+                except _Gone:
+                    break
+                continue
+            params = _p or {}
             try:
                 if method == "initialize":
                     _reply(mid, {
                         "protocolVersion": "2024-11-05",
                         "capabilities": {"tools": {}, "resources": {}},
                         "serverInfo": {"name": "wisdom", "version": "0.1.0"},
+                        "features": {
+                            "wisdom_ops": list(_TOOLS),
+                            "wisdom_tiers": ["always", "on_demand", "background"],
+                            "wisdom_token_unit": "approx:chars/4",
+                            "wisdom_limits": {"inline_cap_bytes": 16384},
+                        },
                     })
                 elif method == "ping":
                     _reply(mid, {})
@@ -112,7 +167,7 @@ def serve_stdio(project_dir):
                         "content": [{"type": "text",
                                      "text": json.dumps(result, ensure_ascii=False)}],
                         "structuredContent": result,
-                        "isError": False,
+                        "isError": result.get("status") not in (None, "ok"),
                     })
                 elif method == "resources/templates/list":
                     _reply(mid, {"resourceTemplates": [
@@ -128,13 +183,24 @@ def serve_stdio(project_dir):
                     _reply(mid, {"contents": [_read_resource(log, params.get("uri") or "")]})
                 else:
                     _error(mid, -32601, f"method not found: {method}")
+            except _Gone:
+                break
             except WisdomError as err:
-                _wisdom_error(mid, err)
+                try:
+                    _wisdom_error(mid, err)
+                except _Gone:
+                    break
             except Exception as err:  # noqa: BLE001 - keep server alive; no stack leaks
                 print(f"wisdom mcp: {err!r}", file=sys.stderr)
-                _error(mid, -32603, "internal error")
+                try:
+                    _error(mid, -32603, "internal error")
+                except _Gone:
+                    break
     finally:
-        log.close()
+        try:
+            log.close()
+        except Exception as _close_err:  # noqa: BLE001 - shutdown must not mask exit
+            print(f"wisdom mcp: log close failed: {_close_err!r}", file=sys.stderr)
     return 0
 
 
@@ -142,9 +208,14 @@ def _read_resource(log, uri):
     m = re.fullmatch(r"wisdom://([^/]+)/(.+)", uri)
     if not m:
         raise WisdomError(TARGET_NOT_FOUND, f"bad resource uri {uri!r}")
+    _bound = log.get_meta("project_id")
+    if _bound and m.group(1) != _bound:
+        # The URI project segment must name this log (C-905 on the new surface).
+        raise WisdomError(PROJECT_NOT_FOUND,
+                          f"project {m.group(1)!r} is not this log's project")
     rest = m.group(2)
     if rest == "brief":
-        pid = log.get_meta("project_id") or "project:local"
+        pid = _bound or "project:local"
         page = _ops.recall(log, {
             "protocol_version": "0.1", "idempotency_key": "mcp-brief-0001",
             "project_id": pid, "session_id": "session:mcp",
@@ -186,6 +257,8 @@ def _read_resource(log, uri):
             return {"uri": uri, "mimeType": "application/octet-stream",
                     "blob": base64.b64encode(raw).decode("ascii")}
     if rest.startswith("export/"):
+        # snapshot_id is accepted but reads always export current head in
+        # this slice (documented semantics; no snapshot store exists).
         from .portability import export_log
         with tempfile.TemporaryDirectory() as td:
             export_log(log, td)

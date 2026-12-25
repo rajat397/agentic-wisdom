@@ -7,6 +7,7 @@ user/system/assistant/untrusted. Anything less is not a valid profile.
 """
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -34,12 +35,18 @@ def validate_profile(data):
         events = {}
     for name, want in REQUIRED_EVENTS.items():
         got = events.get(name) or {}
+        if not isinstance(got, dict):
+            problems.append(f"events.{name} must be an object")
+            continue
         for key, val in want.items():
             if got.get(key) != val:
                 problems.append(f"events.{name}.{key} must be {val!r}")
     if data.get("transcript_ingest") is not True:
         problems.append("transcript_ingest must be true (wisdom-min)")
     channels = data.get("channels") or []
+    if not isinstance(channels, list):
+        problems.append("channels must be a list")
+        channels = []
     for need in ("user", "system", "assistant", "untrusted"):
         if need not in channels:
             problems.append(f"channels must cover {need!r}")
@@ -68,7 +75,9 @@ def install_profile(project_dir, name):
     dest_dir = Path(project_dir) / ".wisdom"
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / "profile.json"
-    dest.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    tmp = dest.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, dest)
     return dest
 
 
@@ -76,7 +85,13 @@ def remove_profile(project_dir, name):
     if not _NAME_RE.fullmatch(name or ""):
         raise WisdomError(INVALID_REQUEST, f"invalid profile name {name!r}")
     dest = Path(project_dir) / ".wisdom" / "profile.json"
-    if dest.exists():
-        dest.unlink()
-        return True
-    return False
+    if not dest.exists():
+        return False
+    try:
+        installed = json.loads(dest.read_text(encoding="utf-8")).get("name")
+    except Exception:  # noqa: BLE001 - unreadable install: leave it alone
+        return False
+    if installed != name:
+        return False  # removing a different profile than installed: no-op
+    dest.unlink()
+    return True

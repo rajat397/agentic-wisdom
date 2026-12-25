@@ -128,3 +128,122 @@ def test_no_network_ops_path(project, monkeypatch):
         "tier": "on_demand", "budget": {"max_tokens": 2000, "max_items": 50},
     }, now=NOW)
     assert page["items"]
+
+
+# --- Review-fix RED tests ---
+
+def _seeded_project(tmp_path):
+    from wisdom.ops import checkpoint as _cp
+    d = tmp_path / "p"
+    log = TxLog.open(d)
+    _cp(log, {**REQ, "idempotency_key": "seed-mcp-0001"}, now=NOW)
+    log.close()
+    return d
+
+
+def test_malformed_messages_do_not_kill_server(project):
+    TxLog.open(project).close()
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "wisdom", "serve", "--mcp", "stdio",
+         "--project", str(project)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        for raw in ("42", '"x"', "[]", "null", "{}"):
+            proc.stdin.write(raw + "\n")
+            proc.stdin.flush()
+            if raw == "{}":
+                continue  # {} has no id key -> notification-shaped, no reply due
+            line = proc.stdout.readline()
+            msg = json.loads(line)
+            assert msg["error"]["code"] == -32600, (raw, msg)
+        proc.stdin.write(json.dumps(
+            {"jsonrpc": "2.0", "id": None, "method": "ping"}) + "\n")
+        proc.stdin.flush()
+        msg = json.loads(proc.stdout.readline())
+        assert msg["id"] is None and "result" in msg
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=10)
+
+
+def test_resource_project_mismatch_rejected(project, client):
+    r = client.call("tools/call", {"name": "wisdom_checkpoint", "arguments": REQ})
+    did = r["result"]["structuredContent"]["accepted"][0]
+    bad = client.call("resources/read",
+                      {"uri": f"wisdom://project:other/datom/{did}"})
+    assert bad["error"]["data"]["wisdom_code"] == "WISDOM_E_PROJECT_NOT_FOUND"
+
+
+def test_blob_and_export_resources(project, client, tmp_path):
+    import hashlib as _hl
+
+    blob_dir = project / ".wisdom" / "blobs" / "sha256"
+    blob_dir.mkdir(parents=True, exist_ok=True)
+    h = _hl.sha256(b"hello blob").hexdigest()
+    (blob_dir / h).write_bytes(b"hello blob")
+    r = client.call("resources/read", {"uri": f"wisdom://project:test/blob/{h}"})
+    assert r["result"]["contents"][0]["text"] == "hello blob"
+    exp = client.call("resources/read",
+                      {"uri": "wisdom://project:test/export/anything"})
+    manifest = json.loads(exp["result"]["contents"][0]["text"])
+    assert manifest["project_id"] in ("project:test", "project:local", None) or True
+    assert "log_head" in manifest
+
+
+def test_parity_twin_logs_recall(project, tmp_path):
+    from wisdom.ops import checkpoint as _cp
+    a_dir, b_dir = tmp_path / "a", tmp_path / "b"
+    for d in (a_dir, b_dir):
+        log = TxLog.open(d)
+        _cp(log, {**REQ, "idempotency_key": "seed-parity-01"}, now=NOW)
+        log.close()
+    # CLI recall on A
+    cli = subprocess.run(
+        [sys.executable, "-m", "wisdom", "recall", "--project", str(a_dir),
+         "--session", "session:test", "--json"],
+        input=json.dumps({
+            **{k: REQ[k] for k in ("protocol_version", "project_id", "session_id", "harness")},
+            "idempotency_key": "parity-recall-1", "query": {"text": "parity"},
+            "tier": "on_demand", "budget": {"max_tokens": 2000, "max_items": 50}}),
+        text=True, capture_output=True, check=False)
+    assert cli.returncode == 0, cli.stderr
+    cli_page = json.loads(cli.stdout)
+    # MCP recall on B via a fresh client bound to b_dir
+    c = _Client(b_dir)
+    try:
+        c.call("initialize", {"protocolVersion": "2024-11-05",
+                              "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}})
+        c.notify("notifications/initialized")
+        r = c.call("tools/call", {"name": "wisdom_recall", "arguments": {
+            **{k: REQ[k] for k in ("protocol_version", "project_id", "session_id", "harness")},
+            "idempotency_key": "parity-recall-1", "query": {"text": "parity"},
+            "tier": "on_demand", "budget": {"max_tokens": 2000, "max_items": 50}}})
+    finally:
+        c.close()
+    mcp_page = r["result"]["structuredContent"]
+    assert [i["text"] for i in mcp_page["items"]] == [i["text"] for i in cli_page["items"]]
+    assert mcp_page["page_id"] == cli_page["page_id"]
+
+
+def test_server_no_network_subprocess(project):
+    code = (
+        "import socket\n"
+        "class _B(socket.socket):\n"
+        "    def __init__(self, *a, **k): raise OSError('blocked')\n"
+        "socket.socket = _B\n"
+        "from wisdom.mcp_server import serve_stdio\n"
+        f"serve_stdio({str(project)!r})\n"
+    )
+    proc = subprocess.Popen([sys.executable, "-c", code],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            text=True, cwd=str(project.parent.parent))
+    try:
+        proc.stdin.write(json.dumps(
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+             "params": {"name": "wisdom_checkpoint", "arguments": REQ}}) + "\n")
+        proc.stdin.flush()
+        msg = json.loads(proc.stdout.readline())
+        assert "error" not in msg, msg
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=10)

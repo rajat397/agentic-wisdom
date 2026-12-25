@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from .canonical import canonical_bytes
-from .errors import EXIT_CODES, INVALID_REQUEST, WisdomError
+from .errors import EXIT_CODES, INVALID_REQUEST, STORAGE, WisdomError
 from .ops import checkpoint, commit, endorse, forget, handoff, recall
 from .txlog import TxLog
 
@@ -74,6 +74,7 @@ def _parser():
     _ai = ad_sub.add_parser("install")
     _ai.add_argument("harness")
     _ai.add_argument("--dest", default=None)
+    _ai.add_argument("--force", action="store_true")
     return parser
 
 
@@ -142,8 +143,20 @@ def main(argv=None):
             _src = _Pth(__file__).parent.parent / "adapters" / "opencode" / "wisdom-opencode.ts"
             _dest = (_Pth(args.dest) if args.dest else
                      _Pth.home() / ".config" / "opencode" / "plugins" / "wisdom-opencode.ts")
-            _dest.parent.mkdir(parents=True, exist_ok=True)
-            _shutil.copy2(_src, _dest)
+            try:
+                if not _src.exists():
+                    raise WisdomError(STORAGE, f"adapter source missing: {_src}")
+                if _dest.is_symlink() and not args.force:
+                    raise WisdomError(INVALID_REQUEST,
+                                      "refusing to overwrite a symlink dest (pass --force)")
+                if (_dest.exists() and not args.force
+                        and _dest.read_bytes() != _src.read_bytes()):
+                    raise WisdomError(INVALID_REQUEST,
+                                      "refusing to overwrite differing file (pass --force)")
+                _dest.parent.mkdir(parents=True, exist_ok=True)
+                _shutil.copy2(_src, _dest)
+            except OSError as err:
+                raise WisdomError(STORAGE, f"adapter install failed: {err}") from err
             _out({"status": "ok", "harness": "opencode", "dest": str(_dest)})
             return 0
         log = TxLog.open(args.project)
@@ -178,7 +191,8 @@ def main(argv=None):
         if args.command == "rebuild":
             log.rebuild_views()
             _out({"status": "ok", "log_head": log.head(),
-                    "view_head": log.head()})
+                    "view_head": log.head(),
+                    "view_digest": log.view_digest()})
             return 0
         if args.command == "ingest":
             from .ingest import ingest

@@ -67,3 +67,47 @@ def test_adapter_install_copies_plugin(project, tmp_path):
     assert r.returncode == 0, r.stderr
     assert dest.exists()
     assert "WisdomOpencode" in dest.read_text()
+
+
+def test_rebuild_output_view_digest(project):
+    log = _seed(project)
+    digest_before = log.view_digest()
+    log.conn.execute("DELETE FROM fts_doc")
+    log.conn.commit()
+    log.close()
+    r = _cli("rebuild", "--project", str(project))
+    assert r.returncode == 0, r.stderr
+    out = json.loads(r.stdout)
+    assert out["view_digest"] == digest_before
+
+
+def test_profile_remove_name_mismatch_keeps_install(project):
+    r = _cli("profile", "install", "opencode", "--project", str(project))
+    assert r.returncode == 0, r.stderr
+    r = _cli("profile", "remove", "claude-code", "--project", str(project))
+    assert r.returncode == 0, r.stderr
+    out = json.loads(r.stdout)
+    assert out["removed"] is False
+    assert (project / ".wisdom" / "profile.json").exists()
+
+
+def test_adapter_install_refuses_overwrite(project, tmp_path):
+    dest = tmp_path / "mine.ts"
+    dest.write_text("// my edits\n")
+    r = _cli("adapter", "install", "opencode", "--dest", str(dest))
+    assert r.returncode != 0
+    assert json.loads(r.stdout)["error"]["code"] == "WISDOM_E_INVALID_REQUEST"
+    assert dest.read_text() == "// my edits\n"
+    r = _cli("adapter", "install", "opencode", "--dest", str(dest), "--force")
+    assert r.returncode == 0, r.stderr
+    assert "WisdomOpencode" in dest.read_text()
+
+
+def test_adapter_install_refuses_symlink_dest(project, tmp_path):
+    target = tmp_path / "real.ts"
+    target.write_text("// real\n")
+    link = tmp_path / "link.ts"
+    link.symlink_to(target)
+    r = _cli("adapter", "install", "opencode", "--dest", str(link))
+    assert r.returncode != 0
+    assert target.read_text() == "// real\n"
