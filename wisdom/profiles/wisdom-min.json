@@ -1,0 +1,11 @@
+{
+  "name": "wisdom-min",
+  "harness": "wisdom-min",
+  "events": {
+    "session_start": { "op": "recall", "tier": "always" },
+    "pre_compact": { "op": "checkpoint" },
+    "stop": { "op": "checkpoint" }
+  },
+  "transcript_ingest": true,
+  "channels": ["user", "system", "assistant", "untrusted"]
+}

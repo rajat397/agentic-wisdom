@@ -58,6 +58,22 @@ def _parser():
     ing.add_argument("--db", default="~/.local/share/opencode/opencode.db")
     ing.add_argument("--limit", type=int, default=None)
     ing.add_argument("--source-project", default=None, help="project whose sessions to read (default: --project)")
+    sv = sub.add_parser("serve", help="MCP stdio server (spec 14.2)")
+    sv.add_argument("--mcp", required=True, choices=["stdio"])
+    sv.add_argument("--project", required=True)
+    rb = sub.add_parser("rebuild", help="rebuild derived views from the log")
+    rb.add_argument("--project", required=True)
+    pf = sub.add_parser("profile", help="install/remove a harness profile")
+    pf_sub = pf.add_subparsers(dest="profile_action", required=True)
+    for _act in ("install", "remove"):
+        _pp = pf_sub.add_parser(_act)
+        _pp.add_argument("name")
+        _pp.add_argument("--project", required=True)
+    ad = sub.add_parser("adapter", help="install harness adapters")
+    ad_sub = ad.add_subparsers(dest="adapter_action", required=True)
+    _ai = ad_sub.add_parser("install")
+    _ai.add_argument("harness")
+    _ai.add_argument("--dest", default=None)
     return parser
 
 
@@ -102,6 +118,34 @@ def main(argv=None):
             from .hook import main as hook_main
 
             return hook_main(args.harness, args.event)
+        if args.command == "serve":
+            from .mcp_server import serve_stdio
+
+            return serve_stdio(args.project)
+        if args.command == "profile":
+            from .profiles import install_profile, remove_profile
+
+            if args.profile_action == "install":
+                dest = install_profile(args.project, args.name)
+                _out({"status": "ok", "profile": args.name, "path": str(dest)})
+            else:
+                removed = remove_profile(args.project, args.name)
+                _out({"status": "ok", "profile": args.name, "removed": removed})
+            return 0
+        if args.command == "adapter":
+            import shutil as _shutil
+            from pathlib import Path as _Pth
+
+            if args.harness != "opencode":
+                raise WisdomError(INVALID_REQUEST,
+                                  f"no adapter for harness {args.harness!r}")
+            _src = _Pth(__file__).parent.parent / "adapters" / "opencode" / "wisdom-opencode.ts"
+            _dest = (_Pth(args.dest) if args.dest else
+                     _Pth.home() / ".config" / "opencode" / "plugins" / "wisdom-opencode.ts")
+            _dest.parent.mkdir(parents=True, exist_ok=True)
+            _shutil.copy2(_src, _dest)
+            _out({"status": "ok", "harness": "opencode", "dest": str(_dest)})
+            return 0
         log = TxLog.open(args.project)
         if args.command == "export":
             from .portability import export_log
@@ -130,6 +174,11 @@ def main(argv=None):
             from .measure import measure as measure_fn
 
             _out({"status": "ok", **measure_fn(log, since=args.since)})
+            return 0
+        if args.command == "rebuild":
+            log.rebuild_views()
+            _out({"status": "ok", "log_head": log.head(),
+                    "view_head": log.head()})
             return 0
         if args.command == "ingest":
             from .ingest import ingest

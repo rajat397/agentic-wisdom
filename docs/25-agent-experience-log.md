@@ -386,3 +386,18 @@ plus v_hash-indexed corroboration took brief p95 at 10^5 from 158.6 ms to
 7.1 ms; at 10^6 datoms recall p95 is 92.0 ms and brief 28.0 ms (spot
 timing, rare-token queries) — broad-query ranking cost remains the known
 slice limit. 255 tests green.
+
+
+## 2026-12-25 — WP8: MCP wire + admin CLI
+
+**What happened.** Landed the §14.2/§14.3 surface: stdlib JSON-RPC stdio
+server dispatching the identical request documents as the CLI (C-902
+parity by datom-id equality), exact tool/resource names with annotations
+(C-901), wisdom-code error mapping (C-903), socket-blocked ops test
+(C-904), `rebuild` (C-103), `profile install|remove` with wisdom-min
+validation (C-706), and `adapter install` copying the opencode plugin.
+HTTP transport is optional per §14.2 and not built. 264 tests green.
+
+**Would the ideal state have helped?** Yes: WP3's schemas-as-files choice
+paid off — the MCP server serves those exact documents as inputSchemas
+instead of inventing a second schema dialect.

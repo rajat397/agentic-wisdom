@@ -1,0 +1,14 @@
+{
+  "name": "opencode",
+  "harness": "opencode",
+  "events": {
+    "session_start": { "op": "recall", "tier": "always" },
+    "prompt_submit": { "op": "recall", "tier": "on_demand" },
+    "pre_compact": { "op": "checkpoint" },
+    "stop": { "op": "checkpoint" },
+    "subagent_spawn": { "op": "recall", "tier": "background" },
+    "tool_output": { "op": "checkpoint", "channel": "tool_output" }
+  },
+  "transcript_ingest": true,
+  "channels": ["user", "system", "assistant", "untrusted"]
+}
