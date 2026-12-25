@@ -401,3 +401,18 @@ HTTP transport is optional per §14.2 and not built. 264 tests green.
 **Would the ideal state have helped?** Yes: WP3's schemas-as-files choice
 paid off — the MCP server serves those exact documents as inputSchemas
 instead of inventing a second schema dialect.
+
+**Adversarial review (same day, commits `62ce799`+`e3916f3`).** Verdict
+PARTIAL: 3 P1 (scalar/array JSON-RPC killed the server and `id:null`
+requests vanished; parity/no-network/rebuild tests asserted less than their
+C-IDs claim; resources/read ignored the project segment), 4 P2 (blob/export
+untested + full re-export per read, silent schema fallback + checkout-only
+paths, profile remove ignoring name, adapter overwrite/symlink following),
+3 P3 (broken-pipe crash, initialize features/$refs, brief-audit side
+effect). All fixed TDD-first: framing guards distinguish absent vs null id,
+project segment validated against bound meta, twin-log parity + subprocess
+socket-block + view_digest assertions, blob/export tests with
+always-fresh export semantics documented, loud schema failure + $ref
+inlining (wheel packaging deferred to WP12, stated plainly), atomic
+profile install + name-matched remove, adapter refusal without --force,
+clean pipe shutdown, §14.1 features advertised. 273 tests green.
