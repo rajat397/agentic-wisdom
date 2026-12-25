@@ -595,9 +595,19 @@ def recall(log, req, now=None):
                 }
 
     # Pass 2: tier rules, cursor window, then the token budget.
-    _corr_best, _src_verified = _corroboration_map(
-        log, candidates, eff, retracted, superseded, as_of_seq, watermark,
-        tx_times)
+    # Corroboration only matters where a TTL can bite (8.10 row 2);
+    # wisdom-only pages (always tier) skip the scan entirely.
+    _needs_corr = any(
+        _TTL_DAYS.get(rungs.get(c["content"]["e"], "observation")) is not None
+        and (tier != "always"
+             or rungs.get(c["content"]["e"], "observation") == "wisdom")
+        for c in candidates)
+    if _needs_corr:
+        _corr_best, _src_verified = _corroboration_map(
+            log, candidates, eff, retracted, superseded, as_of_seq, watermark,
+            tx_times)
+    else:
+        _corr_best, _src_verified = {}, {}
     _valid_time = (as_of or {}).get("valid_time")
     _trust_min_rank = trust_rank(_trust_min) if _trust_min else None
     deliverable = []
