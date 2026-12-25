@@ -351,3 +351,24 @@ snapshot test, N=10 writers, varied-token perf with brief timing, upgrade
 via index rebuild on open. Honest residue: brief p95 158.6 ms still misses
 NFR-2 at 10^5 (recorded in bench/ + D14, not optimized away); 10^6 not run.
 244 tests green.
+
+## 2026-12-25 — WP7 code: second-harness wiring (install consent-gated)
+
+**What happened.** Hook layer completed per docs/24 §WP7 minus the gated
+global-config install: briefs now carry the §10.2 identity line
+(project/head/unit), the always→on_demand silent fallback is gone (empty
+brief says "memory empty", spec §10.2.4), SubagentStart injects a
+background-tier brief under its own cache file, PostToolUse checkpoints
+tool output truncated at 10k chars under the untrusted channel (secret-shaped
+attempts fail open via the CLI wrapper). The opencode adapter gained the
+mirrors: task-tool spawn injection, tool.execute.after capture, identity
+line, empty-brief caching. Claude wiring is documented
+(`adapters/claude-code/README.md`) with a scripted A→B→A demo
+(`demo/portability-demo.md`, flags verified against the parser). Brief
+latency was also fixed in passing: the corroboration scan no longer runs
+for always-tier pages (wisdom has no TTL), taking brief p95 at 10^5 from
+~158 ms to ~7 ms in spot measurement. 249 tests green.
+
+**Pending your consent:** installing the Claude hooks into
+`~/.claude/settings.json` and running the live demo — the R1 gate evidence
+step. Until then WP7 stays unticked in docs/24, honestly.

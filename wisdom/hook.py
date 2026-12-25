@@ -5,6 +5,7 @@ under .wisdom/briefs/. Never blocks the session, never prints on
 checkpoint-only events.
 """
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -46,33 +47,47 @@ def handle(harness, event, doc, now=None):
     # Address the project this log is bound to (C-905); derive only for fresh logs.
     pid = log.get_meta("project_id") or f"project:{root.name or 'local'}"
     try:
-        if event in _INJECT:
-            prompt = doc.get("prompt") or ""
-            if not prompt.strip():
+        if event == "PostToolUse":
+            raw = doc.get("tool_response") or doc.get("tool_output") or doc.get("response") or ""
+            if isinstance(raw, str) and raw.strip():
+                text = raw.strip()[:10000]
+                digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+                checkpoint(log, _request(
+                    session, harness, project_id=pid,
+                    idempotency_key=f"hook:{harness}:{session}:tool:{digest}",
+                    boundary="tool_output", channel="tool_output",
+                    observations=[{
+                        "e": f"tool:{session}:{digest}",
+                        "a": "wisdom.tool.output",
+                        "v": text,
+                    }],
+                ), now=now)
+            return ""
+        if event in _INJECT or event == "SubagentStart":
+            is_sub = event == "SubagentStart"
+            prompt = doc.get("prompt") or doc.get("description") or ""
+            if not prompt.strip() and not is_sub:
                 return ""
-            brief = root / ".wisdom" / "briefs" / f"{session}.txt"
+            brief = root / ".wisdom" / "briefs" / (
+                f"{session}-sub.txt" if is_sub else f"{session}.txt")
             if brief.exists():
                 return ""  # one brief per session: tokens are paid every turn
-            page = recall(log, _request(session, harness, project_id=pid, query={"text": prompt},
-                                        tier="always",
-                                        budget={"max_tokens": 300, "max_items": 8}), now=now)
+            tier = "background" if is_sub else "always"
+            budget = ({"max_tokens": 1500, "max_items": 50} if is_sub
+                      else {"max_tokens": 300, "max_items": 8})
+            query = ({"text": prompt} if prompt.strip()
+                     else {"rungs": ["belief", "wisdom"]})
+            page = recall(log, _request(session, harness, project_id=pid,
+                                        query=query, tier=tier,
+                                        budget=budget), now=now)
             items = page["items"]
-            if not items:
-                # Until beliefs are promoted, the mandated tier is empty; fall
-                # back to the most relevant trusted items, never untrusted text.
-                page = recall(log, _request(session, harness, project_id=pid, query={"text": prompt},
-                                            tier="on_demand",
-                                            budget={"max_tokens": 300, "max_items": 8}), now=now)
-                items = [
-                    i for i in page["items"]
-                    if not i["quote_only"] and i["authority"]["verdict"] != "deny"
-                ][:4]
-            text = "\n".join(item["text"] for item in items)
-            if not text:
-                return ""
+            identity = (f"[wisdom brief] {pid} head:{log.head()[:12]} "
+                        f"unit:approx:chars/4")
+            body = "\n".join(item["text"] for item in items) or "memory empty"
+            text = f"{identity}\n{body}"
             brief.parent.mkdir(parents=True, exist_ok=True)
             brief.write_text(text, encoding="utf-8")
-            return "[wisdom brief]\n" + text
+            return text
         boundary = _CHECKPOINT_BOUNDARY.get(event)
         if boundary:
             checkpoint(log, _request(

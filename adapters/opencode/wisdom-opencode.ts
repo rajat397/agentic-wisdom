@@ -13,6 +13,8 @@
  *   experimental.chat.system.transform  -> inject the brief
  *   experimental.session.compacting     -> checkpoint before the summary
  *   session.idle                        -> checkpoint at stop
+ *   tool.execute.before (task tool)     -> background brief into subagent prompt
+ *   tool.execute.after                  -> tool output checkpoint (untrusted)
  */
 
 import type { Plugin } from "@opencode-ai/plugin"
@@ -80,22 +82,29 @@ function primeBrief(directory: string, sessionID: string, query: string) {
       budget: { max_tokens: 300, max_items: 8 },
     })
     const items = page?.items ?? []
-    if (!items.length) return
-    const text = items.map((i: any) => i.text).join("\n")
-    briefs.set(sessionID, `${BRIEF_MARK}\n${text}`)
+    const head = typeof page?.log_head === "string" ? page.log_head.slice(0, 12) : "?"
+    const identity = `${BRIEF_MARK} project:${path.basename(directory)} head:${head} unit:approx:chars/4`
+    const body = items.length ? items.map((i: any) => i.text).join("\n") : "memory empty"
+    briefs.set(sessionID, `${identity}\n${body}`)
     log(`brief primed for ${sessionID}: ${items.length} item(s)`)
   } catch (e: any) {
     log(`primeBrief error: ${e?.message ?? e}`)
   }
 }
 
-function checkpoint(directory: string, sessionID: string, boundary: string) {
+function checkpoint(
+  directory: string,
+  sessionID: string,
+  boundary: string,
+  channel = "assistant_output",
+  observations?: any[],
+) {
   try {
     call(directory, "checkpoint", sessionID, {
       ...baseRequest(directory, sessionID, `ckpt:${sessionID}:${boundary}:${Date.now()}`),
       boundary,
-      channel: "assistant_output",
-      observations: [
+      channel,
+      observations: observations ?? [
         {
           e: `task:${sessionID}`,
           a: "wisdom.task.state",
@@ -165,6 +174,44 @@ export const WisdomOpencode: Plugin = async ({ directory }) => {
         )
       } catch (e: any) {
         log(`compacting error: ${e?.message ?? e}`)
+      }
+    },
+    "tool.execute.before": async (input: any, output: any) => {
+      try {
+        if (!optedIn()) return
+        if (input?.tool !== "task") return
+        const args = output?.args ?? input?.args
+        const promptText = typeof args?.prompt === "string" ? args.prompt : ""
+        if (!promptText.trim()) return
+        const page = call(directory, "recall", input.sessionID, {
+          ...baseRequest(directory, input.sessionID, `sub:${input.sessionID}:${input.callID ?? ""}`),
+          query: { text: promptText },
+          tier: "background",
+          budget: { max_tokens: 1500, max_items: 50 },
+        })
+        const items = page?.items ?? []
+        if (items.length && args) {
+          args.prompt = `${BRIEF_MARK}\n${items.map((i: any) => i.text).join("\n")}\n\n${args.prompt}`
+        }
+      } catch (e: any) {
+        log(`tool.execute.before error: ${e?.message ?? e}`)
+      }
+    },
+    "tool.execute.after": async (input: any, output: any) => {
+      try {
+        if (!optedIn()) return
+        const raw = typeof output?.output === "string" ? output.output : ""
+        if (!raw.trim()) return
+        const text = raw.trim().slice(0, 10000)
+        checkpoint(directory, input.sessionID, "tool_output", "tool_output", [
+          {
+            e: `tool:${input.sessionID}:${input.callID ?? "x"}`,
+            a: "wisdom.tool.output",
+            v: text,
+          },
+        ])
+      } catch (e: any) {
+        log(`tool.execute.after error: ${e?.message ?? e}`)
       }
     },
   }

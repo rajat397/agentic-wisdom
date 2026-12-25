@@ -25,7 +25,8 @@ def _seed(project):
         "harness": {"id": "opencode", "version": "1"},
         "boundary": "stop", "channel": "user_message",
         "observations": [{"e": "fact:demo", "a": "wisdom.fact.claim",
-                          "v": "memory paging keeps the context small"}],
+                          "v": "memory paging keeps the context small"},
+                         {"e": "fact:demo", "a": "wisdom.rung", "v": "wisdom"}],
     }, now=NOW)
     return log
 
@@ -53,3 +54,56 @@ def test_not_opted_in_does_nothing(project):
     r = _run("UserPromptSubmit", {"cwd": str(project), "session_id": "s1", "prompt": "memory"})
     assert r.returncode == 0 and r.stdout == ""
     assert not (project / ".wisdom").exists()
+
+
+def test_brief_identity_line_present(project):
+    _seed(project)
+    r = _run("UserPromptSubmit", {"cwd": str(project), "session_id": "s1", "prompt": "memory"})
+    assert "project:test" in r.stdout
+    assert "head:" in r.stdout
+    assert "unit:approx:chars/4" in r.stdout
+
+
+def test_tier_always_empty_brief_says_empty_not_fallback(project):
+    # Seeded observation without promotion: always tier is wisdom-only, so
+    # the brief must say empty (never silently fall back to on_demand).
+    log = TxLog.open(project)
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "hook-seed-empty",
+        "project_id": "project:test", "session_id": "seed",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:demo", "a": "wisdom.fact.claim",
+                          "v": "memory observation only"}],
+    }, now=NOW)
+    r = _run("UserPromptSubmit", {"cwd": str(project), "session_id": "s1", "prompt": "memory"})
+    assert r.returncode == 0
+    assert "memory empty" in r.stdout
+    assert "memory observation only" not in r.stdout
+
+
+def test_subagent_start_injects_background_brief(project):
+    _seed(project)
+    r = _run("SubagentStart", {"cwd": str(project), "session_id": "s1", "prompt": "memory"})
+    assert r.returncode == 0
+    assert "memory paging keeps the context small" in r.stdout
+
+
+def test_post_tool_use_checkpoints_untrusted(project):
+    log = _seed(project)
+    r = _run("PostToolUse", {"cwd": str(project), "session_id": "s1",
+                             "tool_response": "tool result zebra output"})
+    assert r.returncode == 0 and r.stdout == ""
+    row = log.conn.execute(
+        "SELECT trust FROM datom WHERE a='wisdom.tool.output'").fetchone()
+    assert row is not None and row[0] == "untrusted"
+
+
+def test_post_tool_use_secret_fails_open(project):
+    log = _seed(project)
+    r = _run("PostToolUse", {"cwd": str(project), "session_id": "s1",
+                             "tool_response": "token sk-ant-" + "x" * 40})
+    assert r.returncode == 0
+    (n,) = log.conn.execute(
+        "SELECT count(*) FROM datom WHERE a='wisdom.tool.output'").fetchone()
+    assert n == 0

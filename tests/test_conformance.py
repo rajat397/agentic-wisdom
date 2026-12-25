@@ -129,7 +129,8 @@ def test_harness_simulator_fires_boundaries_within_deadline(project):
         "project_id": "project:test", "session_id": "session:test",
         "harness": {"id": "opencode", "version": "1"},
         "boundary": "stop", "channel": "user_message",
-        "observations": [{"e": "fact:sim", "a": "wisdom.fact.claim", "v": "memory inside deadline"}],
+        "observations": [{"e": "fact:sim", "a": "wisdom.fact.claim", "v": "memory inside deadline"},
+                         {"e": "fact:sim", "a": "wisdom.rung", "v": "wisdom"}],
     }, now=NOW)
     log.close()
 
