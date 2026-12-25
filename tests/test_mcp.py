@@ -77,11 +77,11 @@ def test_mcp_lists_exact_tools_and_resources(client):
 def test_mcp_checkpoint_recall_parity(project, client):
     r = client.call("tools/call", {"name": "wisdom_checkpoint", "arguments": REQ})
     assert "error" not in r, r
-    cli = subprocess.run(check=False,
+    cli = subprocess.run(
         [sys.executable, "-m", "wisdom", "checkpoint", "--project", str(project),
          "--session", "session:test", "--json"],
         input=json.dumps({**REQ, "idempotency_key": "mcp-test-cli1"}),
-        text=True, capture_output=True)
+        text=True, capture_output=True, check=False)
     assert cli.returncode == 0, cli.stderr
     # Same content-addressed datom via both transports: the CLI write lands
     # second on the same log, so it is a no-op (accepted=[]) over the MCP id.
