@@ -1118,3 +1118,30 @@ fixes at the SHARED boundaries (R-2, no bench-only patching):
   exponent overflow rejected at load via parse_float.
 - Pins strengthened (extra-key log_head, symlink entity pre-close).
 435 tests green.
+
+
+## 2026-12-26 — Round-20 re-review: 0 P1 ninth time; shared ops gates
+
+**What happened.** Twentieth review of 71d1f4d: PARTIAL, 0 P1 / 2 P2 /
+2 P3 — both P2s were gate-ordering/sprawl residuals on non-bench paths
+(probes re-run verbatim: commit/correct accepted garbage temporal
+rc0; direct-API nan/Decimal/float-key/tuple all tracebacked in
+canonical instead of INVALID_REQUEST; bench finite-walk dict-key
+claim false in code). Dispositioned under R-2/R-12, class fixes at
+the shared boundaries:
+
+- Single assertion gate (_gate_assertion_fields) applied in
+  _build_datoms AND commit/correct AND record_decision, BEFORE any
+  canonical_bytes call: temporal fields must parse, values must be
+  finite JSON values (string keys, listed types only, depth-capped);
+  direct-API mistypes now fail as INVALID_REQUEST, never tracebacks.
+- Bench validator finite walk replaced by the shared ops walk
+  (dict keys included, depth-capped) — one walk implementation.
+- Portability boundary strict: _loads_strict (parse_constant +
+  parse_float) for all untrusted export loads; _validate_datom
+  checks valid_from/to parse and wraps canonical errors as problem
+  strings — crafted exports fail verify/import with reasons, no
+  tracebacks, garbage validity never stored.
+- RecursionError caught at CLI _request and bench load wraps
+  (deep-nesting stdin/scenario -> INVALID_REQUEST JSON).
+439 tests green.

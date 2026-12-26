@@ -19,12 +19,18 @@ import re
 import shutil
 from pathlib import Path
 
-from .canonical import canonical_bytes
+from .canonical import canonical_bytes, reject_nonfinite_constant, strict_float
 from .channel import TRUST_ORDER, trust_rank
 from .datom import datom_id
 from .errors import INVALID_REQUEST, PROJECT_NOT_FOUND, UNAUTHORIZED, WisdomError
 from .scope import find_secret
-from .txlog import GENESIS, tx_digest, utc_now
+from .txlog import GENESIS, _parse_ts, tx_digest, utc_now
+
+
+def _loads_strict(text):
+    """Strict JSON for untrusted export files: no NaN/Infinity (R20 F4)."""
+    return json.loads(text, parse_constant=reject_nonfinite_constant,
+                      parse_float=strict_float)
 
 _OPS = ("assert", "retract", "redact")
 _REQUIRED = ("e", "a", "v", "op", "trust", "provenance")
@@ -59,7 +65,16 @@ def _validate_datom(d):
             and not _is_scrubbed_original(d)
             and d["v"] not in ("observation", "belief", "wisdom")):
         return "invalid rung value"
-    if len(canonical_bytes(d["v"])) > 16 * 1024:
+    for _vf in ("valid_from", "valid_to"):
+        _vv = d.get(_vf)
+        if _vv is not None and (not isinstance(_vv, str)
+                                or _parse_ts(_vv) is None):
+            return f"invalid {_vf}"
+    try:
+        _vbytes = canonical_bytes(d["v"])
+    except (ValueError, TypeError) as err:
+        return f"value is not canonicalizable: {err}"[:160]
+    if len(_vbytes) > 16 * 1024:
         return "inline value exceeds 16 KiB; register as artifact"
     prov = d["provenance"]
     if not isinstance(prov, dict):
@@ -72,7 +87,10 @@ def _validate_datom(d):
             return f"provenance {field} must be a non-empty string"
     if prov["source_ref"] is not None and not isinstance(prov["source_ref"], str):
         return "provenance source_ref must be a string or null"
-    text = d["v"] if isinstance(d["v"], str) else canonical_bytes(d["v"]).decode("utf-8")
+    try:
+        text = d["v"] if isinstance(d["v"], str) else _vbytes.decode("utf-8")
+    except (ValueError, TypeError, UnicodeDecodeError):
+        return "value is not decodable"
     if find_secret(text):
         return "secret-shaped content"
     return None
@@ -202,7 +220,7 @@ def verify_export(out_dir):
     if not manifest_path.exists():
         return {"ok": False, "bad_tx": None, "reason": "manifest.json missing", "txs": 0}
     try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest = _loads_strict(manifest_path.read_text(encoding="utf-8"))
     except Exception as err:
         return {"ok": False, "bad_tx": None, "reason": f"manifest unreadable: {err}", "txs": 0}
     if not isinstance(manifest.get("project_id"), str) or not manifest["project_id"]:
@@ -217,7 +235,7 @@ def verify_export(out_dir):
     _redact_refs = set()
     for _raw in lines:
         try:
-            _obj = json.loads(_raw)
+            _obj = _loads_strict(_raw)
         except Exception:
             continue
         for _d in _obj.get("datoms", []):
@@ -229,7 +247,7 @@ def verify_export(out_dir):
     prev = GENESIS
     for index, raw in enumerate(lines, start=1):
         try:
-            line = json.loads(raw)
+            line = _loads_strict(raw)
         except Exception as err:
             return {"ok": False, "bad_tx": index, "reason": f"malformed: {err}", "txs": index}
         if line.get("tx_seq") != index:
@@ -280,7 +298,7 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
     if not verdict["ok"]:
         raise WisdomError(INVALID_REQUEST, f"export failed verification ({verdict['reason']})")
     out = Path(out_dir)
-    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    manifest = _loads_strict((out / "manifest.json").read_text(encoding="utf-8"))
     now = now or utc_now()
 
     # Up-front validation of every datom before anything is appended, so a
@@ -291,7 +309,7 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
     for raw in (out / "log.jsonl").read_text(encoding="utf-8").splitlines():
         if not raw.strip():
             continue
-        line = json.loads(raw)
+        line = _loads_strict(raw)
         _raw_datoms = [{k: v for k, v in d.items() if k != "id"} for d in line["datoms"]]
         for d in _raw_datoms:
             problem = _validate_datom(d)

@@ -663,6 +663,94 @@ def test_mcp_nan_line_is_parse_error_not_crash(project):
         proc.wait(timeout=10)
 
 
+def test_ops_direct_value_types_rejected(project):
+    """Direct-API checkpoint: non-JSON/float-key/Decimal values are
+    INVALID_REQUEST WisdomErrors, never canonical tracebacks (R19 F2)."""
+    import pytest
+    from decimal import Decimal
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    def base(key, **kw):
+        d = {"protocol_version": "0.1", "idempotency_key": key,
+             "project_id": "project:test", "session_id": "session:t",
+             "harness": {"id": "opencode", "version": "1"},
+             "boundary": "stop", "channel": "user_message"}
+        d.update(kw)
+        return d
+
+    log = TxLog.open(project)
+    bad_values = [float("nan"), float("inf"), Decimal("NaN"),
+                  Decimal("1.5"), {1.5: "x"}, (1, 2), {"x", "y"}]
+    for i, bad in enumerate(bad_values):
+        with pytest.raises(WisdomError) as ei:
+            checkpoint(log, base(f"r20-direct-{i:02d}", observations=[
+                {"e": "fact:x", "a": "wisdom.fact.claim", "v": bad}]),
+                now=NOW)
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST", bad
+    log.close()
+
+
+def test_commit_correct_garbage_temporal_rejected(project):
+    """commit(action=correct) assertions pass the same temporal gate (R19 F1)."""
+    _cli("init", "--project", str(project))
+    base = {"protocol_version": "0.1", "project_id": "project:bench",
+            "session_id": "session:t",
+            "harness": {"id": "opencode", "version": "1"}}
+    r = _cli("checkpoint", "--project", str(project), "--json",
+             inp=json.dumps({**base, "idempotency_key": "r20-cc-seed1",
+                             "boundary": "stop", "channel": "user_message",
+                             "observations": [{"e": "fact:c",
+                                               "a": "wisdom.fact.claim",
+                                               "v": "orig"}]}))
+    tid = json.loads(r.stdout)["accepted"][0]
+    r = _cli("commit", "--project", str(project), "--json",
+             inp=json.dumps({**base, "idempotency_key": "r20-cc-corr9",
+                             "action": "correct",
+                             "targets": [tid, {"e": "fact:c",
+                                                "a": "wisdom.fact.claim",
+                                                "v": "new",
+                                                "valid_from": "not-a-date"}],
+                             "owner": "user:demo", "rationale": "fix"}))
+    assert r.returncode != 0
+    assert "Traceback" not in r.stderr
+    assert json.loads(r.stdout)["error"]["code"] == "WISDOM_E_INVALID_REQUEST"
+
+
+def test_portability_validate_datom_temporal_and_nan(project):
+    """_validate_datom rejects garbage validity + non-finite values (R19 F4)."""
+    from wisdom.portability import _validate_datom
+
+    base = {"e": "fact:x", "a": "wisdom.fact.claim", "v": "y", "op": "assert",
+            "trust": "user",
+            "provenance": {"channel": "user_message", "harness_id": "h",
+                           "session_id": "s", "actor": "a",
+                           "source_ref": None},
+            "valid_from": None, "valid_to": None}
+    assert _validate_datom(base) is None
+    bad = {**base, "valid_from": "not-a-date"}
+    assert _validate_datom(bad) is not None
+    bad2 = {**base, "v": float("nan")}
+    assert _validate_datom(bad2) is not None
+
+
+def test_cli_deep_stdin_rejected_no_traceback(project):
+    """Deeply nested stdin JSON -> INVALID_REQUEST, not RecursionError (R19 F3)."""
+    _cli("init", "--project", str(project))
+    deep = "[" * 5000 + "]" * 5000
+    raw = ('{"protocol_version":"0.1","idempotency_key":"r20-deep001",'
+           '"project_id":"project:test","session_id":"session:t",'
+           '"harness":{"id":"opencode","version":"1"},"boundary":"stop",'
+           '"channel":"user_message","observations":[{"e":"fact:x",'
+           '"a":"wisdom.fact.claim","v":' + deep + "}]}")
+    r = _cli("checkpoint", "--project", str(project), "--json", inp=raw)
+    assert r.returncode != 0
+    assert "Traceback" not in r.stderr
+    assert json.loads(r.stdout)["error"]["code"] == "WISDOM_E_INVALID_REQUEST"
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

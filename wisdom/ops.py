@@ -131,20 +131,49 @@ def _validate_budget(budget, default_max=None):
 
 
 def _reject_nonfinite(v, _depth=0):
-    """Finite-number gate for observation values (R18 F2)."""
+    """JSON-value gate for assertion values (R18 F2/R20 F2): finite
+    numbers only, string dict keys only, JSON types only (str/int/
+    float/bool/None/list/dict), depth-capped — run BEFORE any
+    canonical_bytes call so crafted direct-API values fail as
+    INVALID_REQUEST, never as canonical TypeError/ValueError."""
     if _depth > 100:
         raise WisdomError(INVALID_REQUEST, "observation value too deeply nested")
+    if v is None or isinstance(v, (str, bool)):
+        return
+    if isinstance(v, int):
+        return
     if isinstance(v, float):
         import math
         if not math.isfinite(v):
             raise WisdomError(INVALID_REQUEST,
                               "observation value must be a finite number")
-    elif isinstance(v, dict):
-        for _val in v.values():
+        return
+    if isinstance(v, dict):
+        for _k, _val in v.items():
+            if not isinstance(_k, str):
+                raise WisdomError(INVALID_REQUEST,
+                                  "observation object keys must be strings")
             _reject_nonfinite(_val, _depth + 1)
-    elif isinstance(v, (list, tuple)):
+        return
+    if isinstance(v, list):
         for _val in v:
             _reject_nonfinite(_val, _depth + 1)
+        return
+    raise WisdomError(
+        INVALID_REQUEST,
+        f"observation value type {type(v).__name__} is not a JSON value")
+
+
+def _gate_assertion_fields(v, valid_from, valid_to):
+    """Shared write-boundary gate for every new assertion (R20 F1/F2):
+    temporal fields must parse, values must be finite JSON values."""
+    for _vf, _vv in (("valid_from", valid_from), ("valid_to", valid_to)):
+        if _vv is not None and (not isinstance(_vv, str)
+                                or _parse_ts(_vv) is None):
+            raise WisdomError(
+                INVALID_REQUEST,
+                f"{_vf} must be an ISO timestamp or null")
+    _reject_nonfinite(v)
 
 
 def _build_datoms(req):
@@ -163,18 +192,11 @@ def _build_datoms(req):
     for obs in req.get("observations", []):
         if "e" not in obs or "a" not in obs or "v" not in obs:
             raise WisdomError(INVALID_REQUEST, "observation needs e, a, v")
+        # Gate BEFORE _validate_assertion (which canonicalizes): crafted
+        # values fail as INVALID_REQUEST, never canonical TypeError (R20 F2).
+        _gate_assertion_fields(obs["v"], obs.get("valid_from"),
+                               obs.get("valid_to"))
         _validate_assertion(obs["e"], obs["a"], obs["v"])
-        # Shared write-boundary gates (R18 F1/F2): temporal strings must
-        # parse as timestamps and values must be finite — bench validator
-        # mirrors these pre-open, ops enforces for CLI/MCP/direct callers.
-        for _vf in ("valid_from", "valid_to"):
-            _vv = obs.get(_vf)
-            if _vv is not None and (not isinstance(_vv, str)
-                                    or _parse_ts(_vv) is None):
-                raise WisdomError(
-                    INVALID_REQUEST,
-                    f"observation {_vf} must be an ISO timestamp or null")
-        _reject_nonfinite(obs["v"])
         if obs["a"] == "wisdom.rung" and obs["v"] not in ("observation", "belief", "wisdom"):
             raise WisdomError(INVALID_REQUEST, f"invalid rung {obs['v']!r}")
         secret = find_secret(obs["v"])
@@ -1048,6 +1070,9 @@ def commit(log, req, now=None):
         for assertion in assertions:
             if not all(k in assertion for k in ("e", "a", "v")):
                 raise WisdomError(INVALID_REQUEST, "correct assertion needs e, a, v")
+            _gate_assertion_fields(assertion["v"],
+                                   assertion.get("valid_from"),
+                                   assertion.get("valid_to"))
             _validate_assertion(assertion["e"], assertion["a"], assertion["v"])
             datoms.append({
                 "e": assertion["e"], "a": assertion["a"], "v": assertion["v"],
@@ -1088,6 +1113,7 @@ def commit(log, req, now=None):
                 continue
             e = assertion.get("e") or "decision:recorded"
             v = assertion.get("v", req.get("rationale", ""))
+            _reject_nonfinite(v)
             _validate_assertion(e, "wisdom.decision.text", v)
             text_d = {
                 "e": e, "a": "wisdom.decision.text", "v": v,

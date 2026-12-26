@@ -5,11 +5,9 @@ acts. The baseline is a plain-FTS text dump with no trust, provenance, paging
 or freshness - the thing a memory product degrades to without authority.
 """
 
-import math
-
 from ..canonical import canonical_bytes
 from ..errors import INVALID_REQUEST, WisdomError
-from ..ops import checkpoint, commit, handoff, recall
+from ..ops import _reject_nonfinite, checkpoint, commit, handoff, recall
 from ..paging import freshness_of, word_tokens
 from ..txlog import TxLog, _parse_ts, utc_now
 
@@ -41,18 +39,7 @@ def _validate_scenario_shape(scenario):
     if not isinstance(steps, list):
         raise WisdomError(INVALID_REQUEST, "scenario steps must be a list")
 
-    def _reject_nonfinite(x):
-        if isinstance(x, float) and not math.isfinite(x):
-            raise WisdomError(INVALID_REQUEST,
-                              "scenario contains a non-finite number")
-        if isinstance(x, dict):
-            for _v in x.values():
-                _reject_nonfinite(_v)
-        elif isinstance(x, (list, tuple)):
-            for _v in x:
-                _reject_nonfinite(_v)
-
-    _reject_nonfinite(steps)
+    _reject_nonfinite(steps)  # shared ops walk: finite, JSON types, depth-capped
     required = {"checkpoint": ("channel", "observations"),
                   "recall": ("query", "budget"),
                   "handoff": (),
