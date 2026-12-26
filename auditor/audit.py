@@ -110,7 +110,11 @@ def _validate_envelope(env, repro):
         try:
             import datetime
             datetime.datetime.fromisoformat(date.replace("Z", "+00:00"))
-            date_ok = True
+            # One shared grammar with report.schema.json (R6 F3): seconds
+            # required when a time is present; calendar validity via parse.
+            date_ok = bool(re.fullmatch(
+                r"[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])"
+                r"(T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9].*)?", date))
         except ValueError:
             date_ok = False
     if "date" in env and not date_ok:
@@ -177,7 +181,7 @@ def _run_reproduce(cmd, seeds, repro):
             return {}, findings, False
         try:
             payload = json.loads(r.stdout)
-        except (json.JSONDecodeError, ValueError) as err:
+        except (json.JSONDecodeError, ValueError, RecursionError) as err:
             findings.append(_finding("P1", "ALL", "reproduction output is not JSON",
                                      str(err)[:200], "stdout parses as metrics JSON", repro))
             return {}, findings, False
@@ -196,19 +200,21 @@ def _run_reproduce(cmd, seeds, repro):
         seen_repro = set()
         for e in entries:
             # Reproduced envelopes face the same honesty gate as reported ones.
-            # Only validated entries are keyed (unhashable/invalid shapes
-            # already produced P1 findings above and never reach identity).
+            # String-typed entries are identity-tagged AND keyed regardless of
+            # validation outcome (so invalid reproduced envelopes attribute
+            # mismatch to the right tier); unhashable shapes are skipped —
+            # already P1-invalid above.
+            ident = _identity(e) if isinstance(e, dict) and all(
+                isinstance(e.get(k), str)
+                for k in ("metric", "denominator", "weighting")) else None
             vf, _ok = _validate_envelope(e, repro)
             for f in vf:
-                findings.append({**f, "severity": "P1",
-                                 "claim": f"reproduced envelope invalid: {f['claim']}"})
-            # Key string-typed entries regardless of validation outcome (so
-            # outside-CI / n=0-nonzero mismatches stay diagnosable); only
-            # unhashable shapes are skipped — already P1-invalid above.
-            if isinstance(e, dict) and isinstance(e.get("metric"), str) \
-                    and isinstance(e.get("denominator"), str) \
-                    and isinstance(e.get("weighting"), str):
-                ident = _identity(e)
+                tagged = {**f, "severity": "P1",
+                          "claim": f"reproduced envelope invalid: {f['claim']}"}
+                if ident is not None:
+                    tagged["_identity"] = ident
+                findings.append(tagged)
+            if ident is not None:
                 if ident in seen_repro:
                     findings.append(_finding(
                         "P1", e["metric"],
@@ -291,8 +297,11 @@ def check_report(results, *, repro_command, corpus=None, corpus_sha256=None,
                     findings.append(_finding(
                         "P0", ok["metric"],
                         "duplicate metric identity in candidate results",
-                        {"metric": ok["metric"], "denominator": ok.get("denominator")},
-                        "each (metric, denominator) appears once", repro_command))
+                        {"metric": ok["metric"],
+                         "denominator": ok.get("denominator"),
+                         "weighting": ok.get("weighting")},
+                        "each (metric, denominator, weighting) appears once",
+                        repro_command))
                 seen_ids.add(_identity(ok))
                 valid.append(ok)
 
@@ -338,8 +347,10 @@ def check_report(results, *, repro_command, corpus=None, corpus_sha256=None,
                             "P0", ok["metric"],
                             "duplicate metric identity in baseline results",
                             {"metric": ok["metric"],
-                             "denominator": ok.get("denominator")},
-                            "each (metric, denominator) appears once", repro_command))
+                             "denominator": ok.get("denominator"),
+                             "weighting": ok.get("weighting")},
+                            "each (metric, denominator, weighting) appears once",
+                            repro_command))
                     bseen.add(_identity(ok))
                     benvs.append(ok)
             rf_b, _ = _reproduce_against(benvs, baseline_cmd, seeds, repro_command)
@@ -513,9 +524,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     repro_command = "python3 " + shlex.join([str(Path(__file__).resolve()), *argv])
+    corpus_sha = None
+    commit_norm = args.commit.lower() if isinstance(args.commit, str) else args.commit
     try:
         results = json.loads(Path(args.results).read_text(encoding="utf-8"))
-        corpus_sha = None
         if args.corpus:
             corpus_sha = hashlib.sha256(
                 Path(args.corpus).read_bytes()).hexdigest()
@@ -528,14 +540,15 @@ def main(argv=None):
             corpus_sha256=corpus_sha, prereg=prereg, commit=args.commit,
             reproduce_cmd=args.reproduce_cmd, seeds=args.seeds,
             baseline=baseline, baseline_cmd=args.baseline_cmd)
-    except (ValueError, TypeError, OverflowError, KeyError, OSError) as err:
-        # Boundary guard (R5 F3): crafted artifacts must yield a JSON
+    except (ValueError, TypeError, OverflowError, KeyError, OSError,
+            RecursionError) as err:
+        # Boundary guard (R5 F3/R6 F1): crafted artifacts must yield a JSON
         # invalid report, never a traceback.
         report = {
             "verdict": "invalid",
             "corpus": {"id": Path(args.corpus).name if args.corpus else None,
-                       "sha256": None},
-            "candidate": {"commit": args.commit, "system": None},
+                       "sha256": corpus_sha},
+            "candidate": {"commit": commit_norm, "system": None},
             "metrics": [],
             "baseline_reproduced": None,
             "leakage_checks": [],
@@ -553,7 +566,9 @@ def main(argv=None):
         report["findings"] = [{k: v for k, v in f.items()
                                if not k.startswith("_")}
                               for f in report["findings"]]
-    print(json.dumps(report, ensure_ascii=False, sort_keys=True))
+    # ensure_ascii=True: lone surrogates in crafted artifacts escape as
+    # \udXXX instead of crashing print on strict UTF-8 stdout (R6 F1).
+    print(json.dumps(report, ensure_ascii=True, sort_keys=True))
     return 0 if report["verdict"] in ("reproduced", "partially_reproduced") else 1
 
 

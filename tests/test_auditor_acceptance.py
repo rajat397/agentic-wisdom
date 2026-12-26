@@ -625,6 +625,60 @@ def test_promr_claim_subset_only(project, tmp_path):
     assert r.returncode == 0, r.stdout
 
 
+def test_promr_ever_bearing_semantics(project):
+    """Slice PromR is ever-bearing/windowless (R6 F4, §16.8 amendment):
+    claim-after-promotion counts; retracted claim still counts."""
+    from wisdom.bench.metrics import promotion_rates
+    from wisdom.ops import checkpoint, commit, forget
+    from wisdom.txlog import TxLog
+
+    def base(key, **kw):
+        d = {"protocol_version": "0.1", "idempotency_key": key,
+             "project_id": "project:test", "session_id": "session:test",
+             "harness": {"id": "opencode", "version": "1.18.35"}}
+        d.update(kw)
+        return d
+
+    now = "2026-12-25T00:00:00.000000Z"
+    # Case A: promoted (episode) BEFORE its first fact.claim assert.
+    log = TxLog.open(project / "a")
+    ep = checkpoint(log, base("tmpr-a-seed1", boundary="stop",
+                              channel="user_message",
+                              observations=[{"e": "fact:tmp",
+                                             "a": "wisdom.episode.message",
+                                             "v": "episode first"}]),
+                    now=now)["accepted"][0]
+    commit(log, base("tmpr-a-prom1", action="promote", targets=[ep],
+                     target_rung="belief", rationale="t"), now=now)
+    checkpoint(log, base("tmpr-a-claim1", boundary="stop",
+                         channel="user_message",
+                         observations=[{"e": "fact:tmp",
+                                        "a": "wisdom.fact.claim",
+                                        "v": "claim later"}]), now=now)
+    rates = promotion_rates(log)
+    log.close()
+    assert rates["prom_r"]["k"] == 1 and rates["prom_r"]["n"] == 1, rates["prom_r"]
+
+    # Case B: claim assert retracted after promotion still counts.
+    log = TxLog.open(project / "b")
+    cl = checkpoint(log, base("tmpr-b-seed1", boundary="stop",
+                              channel="user_message",
+                              observations=[{"e": "fact:ret",
+                                             "a": "wisdom.fact.claim",
+                                             "v": "retracted claim"}]),
+                    now=now)["accepted"][0]
+    commit(log, base("tmpr-b-prom1", action="promote", targets=[cl],
+                     target_rung="belief", rationale="t"), now=now)
+    forget(log, base("tmpr-b-exp01", boundary="user_message",
+                     channel="user_message", mode="expire",
+                     reason_code="user_request", dry_run=False,
+                     authorization={"principal": "user:demo", "role": "owner"},
+                     selectors={"datom_ids": [cl]}), now=now)
+    rates = promotion_rates(log)
+    log.close()
+    assert rates["prom_r"]["k"] == 1 and rates["prom_r"]["n"] == 1, rates["prom_r"]
+
+
 def test_pf_empty_and_nonempty_pass_auditor(project, tmp_path):
     from wisdom.bench.metrics import portability_fidelity
     from wisdom.txlog import TxLog
@@ -824,6 +878,72 @@ def test_weighting_identity_coexists(tmp_path):
                         weighting="production")
     r = _run_audit({"metrics": [a, b]}, tmp_path)
     assert r.returncode == 0, r.stdout
+
+
+def test_deep_nesting_and_surrogate_no_crash(tmp_path):
+    deep = tmp_path / "deep.json"
+    deep.write_text('{"metrics":' + "[" * 5000 + "]" * 5000 + "}")
+    r = subprocess.run([sys.executable, str(AUDIT), str(deep)],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 1
+    assert "Traceback" not in r.stderr
+    assert json.loads(r.stdout)["verdict"] == "invalid"
+
+    surr = tmp_path / "surr.json"
+    env = metric_envelope("M1-SRR", value=0.25, k=1, n=4,
+                          denominator="d", weighting="uniform")
+    surr.write_text(json.dumps({"metrics": [env],
+                                "disputes": [{"claim": "\ud800bad",
+                                              "evidence": "e"}]}))
+    r = subprocess.run([sys.executable, str(AUDIT), str(surr)],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert json.loads(r.stdout)["verdict"] == "partially_reproduced"
+
+
+def test_fallback_and_missing_files_schema_conform(tmp_path):
+    schema = json.loads((AUDIT.parent / "report.schema.json").read_text())
+    for args in (["/nonexistent.json"],
+                 ):
+        r = subprocess.run([sys.executable, str(AUDIT), *args],
+                           capture_output=True, text=True, check=False)
+        assert r.returncode == 1
+        assert "Traceback" not in r.stderr
+        report = json.loads(r.stdout)
+        assert _mini_validate(report, schema) == []
+    p = tmp_path / "results.json"
+    p.write_text(json.dumps(_good_results()))
+    r = subprocess.run([sys.executable, str(AUDIT), str(p),
+                        "--corpus", "/nonexistent"],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 1
+    assert _mini_validate(json.loads(r.stdout), schema) == []
+
+
+def test_reproduced_invalid_attributed_per_tier(tmp_path):
+    """Invalid reproduced envelope for one tier: that tier mismatch, other match."""
+    mod = _load_audit_module()
+    clean = metric_envelope("M1-SRR", value=0.0, k=0, n=2,
+                            denominator="tier=all", weighting="uniform")
+    od = metric_envelope("M1-SRR", value=0.5, k=1, n=2,
+                         denominator="tier=on_demand", weighting="uniform")
+    bad_od = {**od, "date": "2026-01-01T99:99:99Z"}  # invalid date, value matches
+    script = tmp_path / "repro-od-bad-date.py"
+    script.write_text("import json\nprint(json.dumps({'metrics':[%r, %r]}))\n"
+                      % (clean, bad_od))
+    rep = mod.check_report({"metrics": [clean, od]}, repro_command="probe",
+                           reproduce_cmd=f"{sys.executable} {script}", seeds=3)
+    rows = {(m["id"], m["n"]): m["verdict"] for m in rep["metrics"]}
+    assert rows[("M1-SRR", 2)] == "mismatch", rep["metrics"]
+    assert rep["verdict"] == "not_reproduced"
+
+
+def test_date_grammar_aligned(tmp_path):
+    """Validator ⊆ schema grammar: no-seconds ISO rejected by both (R6 F3)."""
+    env = metric_envelope("M1-SRR", value=0.25, k=1, n=4,
+                          denominator="d", weighting="uniform")
+    r = _run_audit({"metrics": [{**env, "date": "2026-01-01T00:00"}]}, tmp_path)
+    assert r.returncode == 1  # auditor rejects: not in the shared grammar
 
 
 def test_prereg_corpus_hash_mismatch_rejected(tmp_path):

@@ -744,3 +744,30 @@ fixes CLASSES (user-approved bundle a-d).
   schema date pattern range-tightened; mini-validator negative control
   gains calendar-impossible date mutant.
 367 tests green.
+
+
+## 2026-12-26 — Round-6 re-review: FAIL (1 P1), crash class closed
+
+**What happened.** Sixth review of 7c4b26c: FAIL, 1 P1 / 1 P2 / 4 P3 —
+P1 count falling (4,4,2,3,1) and residuals narrowing to crash-class
+stragglers. Probes re-run verbatim first: deep-nesting RecursionError
+traceback, lone-surrogate UnicodeEncodeError at print (missing-file
+path already schema-shaped invalid). User confirmed fix-all-6 +
+record-ever-bearing.
+
+- F1: boundary guard widened (RecursionError included; _run_reproduce
+  parse catches it too); serialization ensure_ascii=True inside the
+  safe path (surrogates escape instead of crashing print); corpus sha
+  and normalized commit preserved in fallback report.
+- F2: reproduced-invalid findings identity-tagged under the same
+  string gate as keying — per-tier invalid tier now mismatches, clean
+  tier untouched (regression test).
+- F3: one date grammar — validator regex-gates to the schema pattern
+  (seconds required) in addition to calendar parse; schema pattern
+  range-tightened (shape-only limit for Feb-31-class remains, noted).
+- F4: PromR ever-bearing/windowless recorded in §16.8 slice text +
+  pinning tests (claim-after-promotion counts; retracted claim counts).
+- F5: duplicate-identity texts/evidence include weighting.
+- F6: fallback + missing-file schema-conformance tests (mini-validator
+  over fallback reports).
+372 tests green.
