@@ -992,13 +992,19 @@ def commit(log, req, now=None):
 
     Denials are per-target: one bad target never aborts the others. The
     receipt carries committed[] and denied[{target, code, reason}].
+    Structural mistypes (targets/supersedes/owner containers) are envelope
+    INVALID_REQUEST aborting the whole commit; semantic per-target
+    failures remain denied[] entries.
     """
     _validate_envelope(req)
     _check_project(log, req)
     action = req.get("action")
     if action not in ("promote", "correct", "resolve_conflict", "record_decision"):
         raise WisdomError(INVALID_REQUEST, f"unknown commit action {action!r}")
-    targets = req.get("targets") or []
+    _raw_targets = req.get("targets")
+    if _raw_targets is not None and not isinstance(_raw_targets, list):
+        raise WisdomError(INVALID_REQUEST, "targets must be a list")
+    targets = _raw_targets or []
     if not targets:
         raise WisdomError(INVALID_REQUEST, "targets is empty")
     rationale = req.get("rationale")

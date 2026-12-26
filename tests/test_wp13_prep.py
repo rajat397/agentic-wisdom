@@ -863,6 +863,95 @@ def test_verify_nonobject_shapes_fail_closed(tmp_path):
     assert verdict["ok"] is False
 
 
+def test_commit_targets_container_typed(project):
+    """commit() targets container must be a list for every action (R21 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    def base(key, **kw):
+        d = {"protocol_version": "0.1", "idempotency_key": key,
+             "project_id": "project:test", "session_id": "session:t",
+             "harness": {"id": "opencode", "version": "1"}}
+        d.update(kw)
+        return d
+
+    log = TxLog.open(project)
+    tid = checkpoint(log, base("r21-seed-001", boundary="stop",
+                               channel="user_message",
+                               observations=[{"e": "fact:x",
+                                              "a": "wisdom.fact.claim",
+                                              "v": "orig"}]),
+                     now=NOW)["accepted"][0]
+    bad_reqs = [
+        base("r21-tgt-int1", action="promote", targets=123,
+             target_rung="belief", rationale="t"),
+        base("r21-tgt-str1", action="promote", targets="abc",
+             target_rung="belief", rationale="t"),
+        base("r21-tgt-dict", action="promote", targets={tid: 1},
+             target_rung="belief", rationale="t"),
+        base("r21-tgt-int2", action="correct", targets=123, rationale="t"),
+        base("r21-tgt-int3", action="record_decision", targets=123,
+             rationale="t"),
+    ]
+    for req in bad_reqs:
+        with pytest.raises(WisdomError) as ei:
+            commit(log, req, now=NOW)
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST", req["idempotency_key"]
+    log.close()
+
+
+def test_verify_bad_element_shapes_fail_closed(tmp_path):
+    """verify_export: non-dict datom elements / bad-UTF8 log -> ok False (R21 F2/F4)."""
+    from wisdom.portability import verify_export
+
+    d1 = tmp_path / "exp1"
+    (d1 / "blobs" / "sha256").mkdir(parents=True)
+    (d1 / "manifest.json").write_text(json.dumps(
+        {"project_id": "project:x", "tx_count": 1, "log_head": "GENESIS",
+         "blobs": []}))
+    (d1 / "log.jsonl").write_text(
+        '{"tx_seq":1,"schema_version":"1","prev_tx":"GENESIS",'
+        '"datoms":[123],"tx_digest":"x"}\n')
+    verdict = verify_export(d1)
+    assert verdict["ok"] is False
+
+    d2 = tmp_path / "exp2"
+    (d2 / "blobs" / "sha256").mkdir(parents=True)
+    (d2 / "manifest.json").write_text(json.dumps(
+        {"project_id": "project:x", "tx_count": 1, "log_head": "GENESIS",
+         "blobs": []}))
+    (d2 / "log.jsonl").write_bytes(b"\xff\xfe\n")
+    verdict = verify_export(d2)
+    assert verdict["ok"] is False
+
+
+def test_bench_depth_parity_with_ops(tmp_path):
+    """Observation v nested 100 deep: bench accepts like ops; 101 rejects (R21 F5)."""
+    def nested(depth):
+        v = "leaf"
+        for _ in range(depth):
+            v = [v]
+        return v
+
+    for depth, ok in ((100, True), (101, False)):
+        sc = tmp_path / f"depth{depth}.json"
+        sc.write_text(json.dumps({"steps": [{"checkpoint": {
+            "channel": "user_message",
+            "observations": [{"e": "fact:x", "a": "wisdom.fact.claim",
+                              "v": nested(depth)}]}}]}))
+        proj = tmp_path / f"proj-depth{depth}"
+        r = _cli("bench", "--project", str(proj), "--scenario", str(sc))
+        if ok:
+            assert r.returncode == 0, (depth, r.stdout, r.stderr[-300:])
+        else:
+            assert r.returncode != 0
+            assert "Traceback" not in r.stderr
+            assert not proj.exists()
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

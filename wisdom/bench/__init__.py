@@ -32,14 +32,15 @@ def _validate_scenario_shape(scenario):
     Kind priority mirrors the runner's elif order; steps with NO known
     kind are rejected, extra unknown keys beside a known kind are ignored
     (runner mirrors this); missing/empty steps list remains a valid
-    zero-step scenario."""
+    zero-step scenario. Finite/type walks count depth from each
+    observation value (checkpoint) or step body (other kinds), matching
+    the ops walk roots — bench and ops accept the same nesting depth."""
     if not isinstance(scenario, dict):
         raise WisdomError(INVALID_REQUEST, "scenario must be a JSON object")
     steps = scenario.get("steps", [])
     if not isinstance(steps, list):
         raise WisdomError(INVALID_REQUEST, "scenario steps must be a list")
 
-    _reject_nonfinite(steps)  # shared ops walk: finite, JSON types, depth-capped
     required = {"checkpoint": ("channel", "observations"),
                   "recall": ("query", "budget"),
                   "handoff": (),
@@ -70,6 +71,7 @@ def _validate_scenario_shape(scenario):
                     INVALID_REQUEST,
                     f"step {i} checkpoint observations must be a list of objects")
             for _obs in body["observations"]:
+                _reject_nonfinite(_obs.get("v"))
                 for _vf in ("valid_from", "valid_to"):
                     if _vf in _obs and _obs[_vf] is not None:
                         if not isinstance(_obs[_vf], str):
@@ -87,12 +89,16 @@ def _validate_scenario_shape(scenario):
             if not isinstance(body["budget"], dict):
                 raise WisdomError(INVALID_REQUEST,
                                   f"step {i} recall budget must be an object")
+            _reject_nonfinite(body)
+        elif kind == "handoff":
+            _reject_nonfinite(body)
         elif kind == "commit":
             if "target" in body and body["target"] is not None \
                     and not isinstance(body["target"], str):
                 raise WisdomError(
                     INVALID_REQUEST,
                     f"step {i} commit target must be a string or null")
+            _reject_nonfinite(body)
 
 
 def run_scenario(scenario, project_dir, now=None, session="session:bench",

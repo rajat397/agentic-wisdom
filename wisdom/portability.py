@@ -231,7 +231,11 @@ def verify_export(out_dir):
     if _lh is not None and (not isinstance(_lh, list)
                             or not all(isinstance(x, str) for x in _lh)):
         return {"ok": False, "bad_tx": None, "reason": "manifest legal_holds malformed", "txs": 0}
-    lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    try:
+        _log_text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as err:
+        return {"ok": False, "bad_tx": None, "reason": f"log unreadable: {err}", "txs": 0}
+    lines = [ln for ln in _log_text.splitlines() if ln.strip()]
     if manifest.get("tx_count") != len(lines):
         return {"ok": False, "bad_tx": None, "reason": "manifest tx_count mismatch", "txs": len(lines)}
     _redact_refs = set()
@@ -243,9 +247,11 @@ def verify_export(out_dir):
         if not isinstance(_obj, dict):
             continue
         for _d in _obj.get("datoms", []) if isinstance(_obj.get("datoms", []), list) else []:
+            if not isinstance(_d, dict):
+                continue
             if _d.get("op") == "redact" and isinstance(_d.get("v"), dict):
                 _oid = _d["v"].get("original_id")
-                if _oid:
+                if isinstance(_oid, str) and _oid:
                     _redact_refs.add(_oid)
     _all_ids = set()
     prev = GENESIS
