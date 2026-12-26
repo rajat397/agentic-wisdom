@@ -116,9 +116,22 @@ def _project_id(log):
     return log.get_meta("project_id", "project:local") if hasattr(log, "get_meta") else "project:local"
 
 
+def _out_path(out_dir):
+    """Export/verify path gate (R40 F2): non-empty encodable path only —
+    "" never aliases to cwd, surrogates never crash raw."""
+    if not isinstance(out_dir, (str, Path)) or not str(out_dir):
+        raise WisdomError(INVALID_REQUEST,
+                          "out_dir must be a non-empty path")
+    try:
+        str(out_dir).encode("utf-8")
+    except UnicodeEncodeError as err:
+        raise WisdomError(INVALID_REQUEST,
+                          "out_dir must be UTF-8 encodable") from err
+    return Path(out_dir)
+
+
 def export_log(log, out_dir):
-    if not isinstance(out_dir, (str, Path)):
-        raise WisdomError(INVALID_REQUEST, "out_dir must be a path")
+    _out_path(out_dir)
     _lease = log.acquire_lease("export", ttl_seconds=30)
     try:
         _snap_seq = log.conn.execute(
@@ -223,9 +236,7 @@ def export_log(log, out_dir):
 
 def verify_export(out_dir):
     """Offline verification: chain, digests, manifest, schema, blobs."""
-    if not isinstance(out_dir, (str, Path)):
-        raise WisdomError(INVALID_REQUEST, "out_dir must be a path")
-    out = Path(out_dir)
+    out = _out_path(out_dir)
     path = out / "log.jsonl"
     manifest_path = out / "manifest.json"
     if not path.exists():
@@ -338,6 +349,16 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
     """Owner-only import (D11). Validate everything, then append atomically per tx."""
     if role != "owner":
         raise WisdomError(UNAUTHORIZED, "import requires the owner role")
+    if not isinstance(principal, str) or not principal \
+            or not isinstance(session, str) or not session:
+        raise WisdomError(INVALID_REQUEST,
+                          "principal and session must be non-empty strings")
+    try:
+        principal.encode("utf-8")
+        session.encode("utf-8")
+    except UnicodeEncodeError as err:
+        raise WisdomError(INVALID_REQUEST,
+                          "principal and session must be UTF-8 encodable") from err
     now = normalize_now(now)
     verdict = verify_export(out_dir)
     if not verdict["ok"]:

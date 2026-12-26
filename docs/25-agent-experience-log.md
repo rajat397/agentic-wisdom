@@ -1603,3 +1603,46 @@ envelopes — all confirmed. Dispositioned under R-2/R-12, class fixes:
   probed field's own rejection; round-39 entry claim corrected in
   place above.
 496 tests green.
+
+
+## 2026-12-26 — Round-41 re-review: FAIL 2 P1; falsy-selector alias + path alias closed
+
+**What happened.** Forty-first review of f847540: FAIL, 0 P0 / 2 P1 /
+6 P2 / 2 P3. Parent re-ran every probe verbatim first (valid
+envelopes): forget falsy selectors ({}, "", 0, False, []) returned a
+noop `ok` receipt; export_log("") wrote an export into cwd and a
+surrogate out_dir crashed after lease acquisition (verify_export
+surrogate was already safe — missing-file dict); hook
+description/tool_response/event/harness/session_id mistypes crashed
+or aliased; import_export principal/session unvalidated; known
+schema fields (recall summaries, handoff include/focus, checkpoint
+state/artifacts/metadata, commit evidence/conflict_rule/target_rung)
+silently ignored; MCP surrogate datom id crashed the bind; CLI
+filesystem OSErrors escaped as tracebacks. Dispositioned under
+R-2/R-12, class fixes:
+
+- forget: selector list fields are type-checked raw (no `or []`
+  alias); empty-list sole selectors no longer satisfy presence.
+- portability: shared _out_path gate (non-empty, encodable) for
+  export/verify; import_export principal/session non-empty
+  encodable strings.
+- hook: description, harness/event, session_id typed at entry;
+  PostToolUse canonical/encode wrapped to INVALID_REQUEST
+  (main() fail-open unchanged).
+- F7 known fields: type/enum gates landed at every site (recall
+  summaries bool; handoff include booleans + focus list[str];
+  checkpoint state/metadata objects + artifacts uri/sha256 objects
+  + per-observation source_ref; commit evidence list[str],
+  conflict_rule/target_rung enums). Semantics disposition (R-2):
+  valid values are accepted but not yet applied — checkpoint
+  context carriers, commit evidence/rule application (rules land
+  via checkpoint assertions today), handoff brief selectors, and
+  recall derived-summary production are recorded as deferred in
+  docs/PROGRAM-STATE.md rather than silently dropped or freely
+  invented here.
+- MCP datom branch: encodability gate → TARGET_NOT_FOUND.
+- Internal surfaces: TxLog.open/append entry typing,
+  profiles.load_profile str gate, bench JSONL object-line gate,
+  ingest part/message dict gates.
+- CLI: OSError → WISDOM_E_STORAGE JSON error (exit 4).
+504 tests green.

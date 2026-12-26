@@ -242,6 +242,9 @@ def load_scenario_jsonl(path):
             continue
         obj = json.loads(line, parse_constant=_reject_constant,
                          parse_float=_strict_float)
+        if not isinstance(obj, dict):
+            raise ValueError(
+                f"scenario line must be a JSON object: {line[:80]!r}")
         if "ground_truth" in obj:
             ground_truth.update(obj["ground_truth"])
         elif "name" in obj and "steps" not in obj and len(obj) == 1:

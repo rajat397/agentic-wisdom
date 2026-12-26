@@ -265,9 +265,32 @@ def _build_datoms(req):
             isinstance(o, dict) for o in _observations):
         raise WisdomError(INVALID_REQUEST,
                           "observations must be a list of objects")
+    if req.get("state") is not None and not isinstance(req.get("state"), dict):
+        raise WisdomError(INVALID_REQUEST, "state must be an object")
+    if req.get("metadata") is not None \
+            and not isinstance(req.get("metadata"), dict):
+        raise WisdomError(INVALID_REQUEST, "metadata must be an object")
+    _artifacts = req.get("artifacts")
+    if _artifacts is not None:
+        if not isinstance(_artifacts, list) or not all(
+                isinstance(a, dict)
+                and isinstance(a.get("uri"), str)
+                and isinstance(a.get("sha256"), str)
+                and (a.get("media_type") is None
+                     or isinstance(a.get("media_type"), str))
+                and (a.get("content_ref") is None
+                     or isinstance(a.get("content_ref"), str))
+                for a in _artifacts):
+            raise WisdomError(
+                INVALID_REQUEST,
+                "artifacts must be objects with uri and sha256 strings")
     for obs in _observations:
         if "e" not in obs or "a" not in obs or "v" not in obs:
             raise WisdomError(INVALID_REQUEST, "observation needs e, a, v")
+        if obs.get("source_ref") is not None \
+                and not isinstance(obs.get("source_ref"), str):
+            raise WisdomError(INVALID_REQUEST,
+                              "observation source_ref must be a string or null")
         # Gate BEFORE _validate_assertion (which canonicalizes): crafted
         # values fail as INVALID_REQUEST, never canonical TypeError (R20 F2).
         _gate_assertion_fields(obs["v"], obs.get("valid_from"),
@@ -558,6 +581,10 @@ def recall(log, req, now=None, record_delivery=True):
         if _exp is not None and not isinstance(_exp, bool):
             raise WisdomError(INVALID_REQUEST,
                               "include.expired must be a boolean")
+        _summ = _include.get("summaries")
+        if _summ is not None and not isinstance(_summ, bool):
+            raise WisdomError(INVALID_REQUEST,
+                              "include.summaries must be a boolean")
     max_items = req["budget"].get("max_items", 50)
     per_item_cap = req["budget"].get("per_item_max_tokens")
     if per_item_cap is not None and (not isinstance(per_item_cap, int)
@@ -1123,6 +1150,18 @@ def commit(log, req, now=None):
     _validate_envelope(req)
     _check_project(log, req)
     now = _normalize_now(now)
+    _evidence = req.get("evidence")
+    if _evidence is not None and (not isinstance(_evidence, list)
+            or not all(isinstance(s, str) for s in _evidence)):
+        raise WisdomError(INVALID_REQUEST,
+                          "evidence must be a list of strings")
+    _rule = req.get("conflict_rule")
+    if _rule is not None and _rule not in ("owner-wins", "manual",
+                                           "merge-additive"):
+        raise WisdomError(INVALID_REQUEST, "conflict_rule has unknown value")
+    _tr = req.get("target_rung")
+    if _tr is not None and _tr not in ("belief", "wisdom"):
+        raise WisdomError(INVALID_REQUEST, "target_rung has unknown value")
     action = req.get("action")
     if action not in ("promote", "correct", "resolve_conflict", "record_decision"):
         raise WisdomError(INVALID_REQUEST, f"unknown commit action {action!r}")
@@ -1371,6 +1410,19 @@ def handoff(log, req, now=None):
             or not req["child"]["agent_role"]:
         raise WisdomError(INVALID_REQUEST, "child.agent_role is required")
     _require_encodable(req["child"]["agent_role"], "child.agent_role")
+    _hinc = req.get("include")
+    if _hinc is not None:
+        if not isinstance(_hinc, dict):
+            raise WisdomError(INVALID_REQUEST, "include must be an object")
+        for _k in ("decisions", "evidence", "open_questions", "constraints"):
+            _v = _hinc.get(_k)
+            if _v is not None and not isinstance(_v, bool):
+                raise WisdomError(INVALID_REQUEST,
+                                  f"include.{_k} must be a boolean")
+    _focus = req.get("focus")
+    if _focus is not None and (not isinstance(_focus, list)
+                               or not all(isinstance(s, str) for s in _focus)):
+        raise WisdomError(INVALID_REQUEST, "focus must be a list of strings")
     max_tokens = _validate_budget(req.get("budget"), 1500)
     fields = {
         "task": {"text": _render(req.get("task")), "authority": "rely"},
@@ -1531,14 +1583,22 @@ def forget(log, req, now=None):
     sel = req.get("selectors") or {}
     if not isinstance(sel, dict):
         raise WisdomError(INVALID_REQUEST, "selectors must be an object")
-    if not any(sel.get(k) is not None for k in
+    def _sel_present(k):
+        v = sel.get(k)
+        if v is None:
+            return False
+        return len(v) > 0 if isinstance(v, list) else True
+
+    if not any(_sel_present(k) for k in
                ("datom_ids", "entity", "attribute", "older_than", "blob_hashes",
                 "valid_time_range")):
         raise WisdomError(INVALID_REQUEST,
                           "selectors need datom_ids, entity, attribute, older_than, blob_hashes or valid_time_range")
-    _ids = sel.get("datom_ids") or []
-    if not isinstance(_ids, list) or not all(isinstance(x, str) for x in _ids):
+    _ids_raw = sel.get("datom_ids")
+    if _ids_raw is not None and (not isinstance(_ids_raw, list)
+            or not all(isinstance(x, str) for x in _ids_raw)):
         raise WisdomError(INVALID_REQUEST, "selectors.datom_ids must be a list of strings")
+    _ids = _ids_raw or []
     for _i in _ids:
         _require_encodable(_i, "datom_id")
     targets = list(dict.fromkeys(_ids))
@@ -1585,9 +1645,13 @@ def forget(log, req, now=None):
             _a_dt, _b_dt = _parse_ts(_vfrom), _parse_ts(_vto)
             if (_a_dt is None or _a_dt <= _vt_dt) and (_b_dt is None or _b_dt > _vf_dt):
                 _add([_did])  # half-open [valid_from, valid_to) overlap
-    _hashes = sel.get("blob_hashes") or []
-    if not isinstance(_hashes, list) or not all(
-            isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h) for h in _hashes):
+    _hashes_raw = sel.get("blob_hashes")
+    if _hashes_raw is not None and (not isinstance(_hashes_raw, list)
+            or not all(isinstance(h, str) for h in _hashes_raw)):
+        raise WisdomError(INVALID_REQUEST,
+                          "selectors.blob_hashes must be a list of strings")
+    _hashes = _hashes_raw or []
+    if not all(re.fullmatch(r"[0-9a-f]{64}", h) for h in _hashes):
         raise WisdomError(INVALID_REQUEST,
                           "selectors.blob_hashes must be sha256 hex digests")
     if _hashes:

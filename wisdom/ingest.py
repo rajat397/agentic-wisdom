@@ -53,7 +53,8 @@ def ingest(log, db_path, *, project_dir, limit=None):
                 if limit is not None and parts >= limit:
                     break
                 part_data = json.loads(p["part_data"])
-                if part_data.get("type") != "text":
+                if not isinstance(part_data, dict) \
+                        or part_data.get("type") != "text":
                     continue
                 text = part_data.get("text") or ""
                 if not text.strip():
@@ -66,7 +67,8 @@ def ingest(log, db_path, *, project_dir, limit=None):
                 except WisdomError:
                     skipped_oversize += 1
                     continue
-                role = json.loads(p["message_data"]).get("role")
+                _msg = json.loads(p["message_data"])
+                role = _msg.get("role") if isinstance(_msg, dict) else None
                 channel = _ROLE_CHANNEL.get(role)
                 if channel is None:
                     continue

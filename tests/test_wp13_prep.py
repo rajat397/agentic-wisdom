@@ -2461,6 +2461,239 @@ def test_direct_api_path_typing(project):
     log.close()
 
 
+def test_forget_falsy_selectors_rejected(project):
+    """Falsy non-list selectors never alias to an empty noop ok (R40 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import forget
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    auth = {"principal": "user:owner1", "role": "owner"}
+    for sel in ({"datom_ids": {}}, {"datom_ids": ""}, {"datom_ids": 0},
+                {"datom_ids": False}, {"datom_ids": []},
+                {"blob_hashes": {}}, {"blob_hashes": []}):
+        with pytest.raises(WisdomError) as ei:
+            forget(log, {**_valid_env("f1"), "mode": "expire",
+                         "reason_code": "user_request",
+                         "authorization": auth, "selectors": sel}, now=NOW)
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST", sel
+    log.close()
+
+
+def test_portability_path_gates(tmp_path):
+    """Empty/surrogate out_dir rejected before lease/Path use (R40 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.portability import export_log, verify_export
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(tmp_path / "p")
+    for bad in ("", "\ud800", "\ud800x"):
+        with pytest.raises(WisdomError):
+            verify_export(bad)
+        with pytest.raises(WisdomError):
+            export_log(log, bad)
+    # Positive control: explicit "."-relative tmp path still works.
+    out = tmp_path / "exp"
+    assert export_log(log, str(out))["status"] == "ok"
+    assert verify_export(str(out))["ok"] is True
+    log.close()
+
+
+def test_hook_field_typing(project):
+    """description/tool_response/event/harness/session_id typed (R40 F3-F5)."""
+    import pytest
+
+    from wisdom import hook
+    from wisdom.errors import WisdomError
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+    probes = [
+        lambda: hook.handle("claude", "UserPromptSubmit",
+                            {"cwd": str(project), "session_id": "s",
+                             "description": 123}, now=NOW),
+        lambda: hook.handle("claude", "PostToolUse",
+                            {"cwd": str(project), "session_id": "s",
+                             "tool_response": float("nan")}, now=NOW),
+        lambda: hook.handle("claude", "PostToolUse",
+                            {"cwd": str(project), "session_id": "s",
+                             "tool_response": "\ud800"}, now=NOW),
+        lambda: hook.handle("claude", "PostToolUse",
+                            {"cwd": str(project), "session_id": "s",
+                             "tool_response": {1, 2}}, now=NOW),
+        lambda: hook.handle("claude", ["x"],
+                            {"cwd": str(project), "session_id": "s"}, now=NOW),
+        lambda: hook.handle(123, "SessionStart",
+                            {"cwd": str(project), "session_id": "s"}, now=NOW),
+        lambda: hook.handle("claude", "SessionStart",
+                            {"cwd": str(project), "session_id": 123}, now=NOW),
+        lambda: hook.handle("claude", "SessionStart",
+                            {"cwd": str(project), "session_id": "\ud800"},
+                            now=NOW),
+    ]
+    for fn in probes:
+        with pytest.raises(WisdomError) as ei:
+            fn()
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+
+
+def test_import_export_identity_typing(tmp_path):
+    """principal/session are non-empty encodable strings (R40 F6)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.portability import export_log, import_export
+    from wisdom.txlog import TxLog
+
+    src = TxLog.open(tmp_path / "src")
+    out = tmp_path / "exp"
+    export_log(src, str(out))
+    src.close()
+    for kw in ({"principal": 123, "session": "session:i"},
+               {"principal": "", "session": "session:i"},
+               {"principal": "user:a", "session": 123},
+               {"principal": "user:a", "session": ""},
+               {"principal": "user:a", "session": "\ud800"}):
+        dst = TxLog.open(tmp_path / f"dst{abs(hash(str(kw))) % 99999}")
+        with pytest.raises(WisdomError) as ei:
+            import_export(dst, str(out), role="owner", **kw)
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST", kw
+        dst.close()
+
+
+def test_known_field_type_gates(project):
+    """Known schema fields are type/enum-gated, never silent-ok (R40 F7)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit, handoff, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+
+    def bad(fn):
+        with pytest.raises(WisdomError) as ei:
+            fn()
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+
+    bad(lambda: recall(log, {**_valid_env("r7"), "query": {"text": "x"},
+                             "tier": "on_demand",
+                             "budget": {"max_tokens": 2000},
+                             "include": {"summaries": "yes"}}, now=NOW))
+    bad(lambda: handoff(log, {**_valid_env("h7"), "task": "t",
+                              "parent_session": "session:p",
+                              "child": {"agent_role": "w"},
+                              "budget": {"max_tokens": 2000},
+                              "include": {"decisions": "yes"}}, now=NOW))
+    bad(lambda: handoff(log, {**_valid_env("h8"), "task": "t",
+                              "parent_session": "session:p",
+                              "child": {"agent_role": "w"},
+                              "budget": {"max_tokens": 2000},
+                              "focus": 123}, now=NOW))
+    for extra in ({"state": 123}, {"artifacts": 123}, {"metadata": 123},
+                  {"artifacts": [{"uri": 123, "sha256": "h"}]},
+                  {"artifacts": [{"sha256": "h"}]}):
+        bad(lambda extra=extra: checkpoint(
+            log, {**_valid_env("c7"), "boundary": "stop",
+                  "channel": "user_message", "observations": [],
+                  **extra}, now=NOW))
+    bad(lambda: commit(log, {**_valid_env("cm7"), "action": "record_decision",
+                             "targets": [{"e": "decision:x",
+                                          "a": "wisdom.fact.claim", "v": "y"}],
+                             "rationale": "r", "evidence": 123}, now=NOW))
+    bad(lambda: commit(log, {**_valid_env("cm8"), "action": "record_decision",
+                             "targets": [{"e": "decision:x",
+                                          "a": "wisdom.fact.claim", "v": "y"}],
+                             "rationale": "r",
+                             "conflict_rule": "bogus"}, now=NOW))
+    bad(lambda: commit(log, {**_valid_env("cm9"), "action": "record_decision",
+                             "targets": [{"e": "decision:x",
+                                          "a": "wisdom.fact.claim", "v": "y"}],
+                             "rationale": "r",
+                             "target_rung": "bogus"}, now=NOW))
+    # Positive controls: schema-typed values accepted (semantics per docs25).
+    assert recall(log, {**_valid_env("r8"), "query": {"text": "x"},
+                        "tier": "on_demand", "budget": {"max_tokens": 2000},
+                        "include": {"summaries": True}},
+                  now=NOW)["page_id"]
+    assert handoff(log, {**_valid_env("h9"), "task": "t",
+                         "parent_session": "session:p",
+                         "child": {"agent_role": "w"},
+                         "budget": {"max_tokens": 2000},
+                         "focus": ["fact:a"],
+                         "include": {"decisions": False}}, now=NOW)
+    log.close()
+
+
+def test_mcp_datom_encodability(project):
+    """Surrogate datom id is TARGET_NOT_FOUND, never a raw bind crash (R40 F8)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.mcp_server import _read_resource
+    from wisdom.txlog import TxLog
+
+    from wisdom.ops import checkpoint
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim", "v": "y"}]},
+               now=NOW)
+    pid = log.get_meta("project_id")
+    assert pid == "project:bench"
+    with pytest.raises(WisdomError) as ei:
+        _read_resource(log, f"wisdom://{pid}/datom/\ud800")
+    assert ei.value.code == "WISDOM_E_TARGET_NOT_FOUND"
+    log.close()
+
+
+def test_internal_surface_typing(project, tmp_path):
+    """Direct-API entry points gate mistyped params (R40 F9)."""
+    import pytest
+
+    from wisdom.bench.metrics import load_scenario_jsonl
+    from wisdom.errors import WisdomError
+    from wisdom.profiles import load_profile
+    from wisdom.txlog import TxLog
+
+    with pytest.raises(WisdomError):
+        TxLog.open(123)
+    log = TxLog.open(project)
+    with pytest.raises(WisdomError) as ei:
+        log.append(op="checkpoint", writer_session_id="s", datoms=123,
+                   now=NOW)
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    log.close()
+    with pytest.raises(WisdomError):
+        load_profile(123)
+    bad = tmp_path / "x.jsonl"
+    bad.write_text("123\n")
+    with pytest.raises(ValueError):
+        load_scenario_jsonl(bad)
+
+
+def test_cli_oserror_json(tmp_path):
+    """CLI filesystem errors emit the JSON error contract (R40 F10)."""
+    import subprocess
+    import sys
+
+    f = tmp_path / "afile"
+    f.write_text("x")
+    code = ("import sys; from wisdom.cli import main; "
+            "sys.exit(main(sys.argv[1:]))")
+    r = subprocess.run([sys.executable, "-c", code, "init", "--project",
+                        str(f)], capture_output=True, text=True)
+    assert '"status": "error"' in r.stdout, r.stdout + r.stderr
+    assert "Traceback" not in r.stderr
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

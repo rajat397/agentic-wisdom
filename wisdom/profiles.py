@@ -54,7 +54,7 @@ def validate_profile(data):
 
 
 def load_profile(name):
-    if not _NAME_RE.fullmatch(name or ""):
+    if not isinstance(name, str) or not _NAME_RE.fullmatch(name):
         raise WisdomError(INVALID_REQUEST, f"invalid profile name {name!r}")
     path = PROFILES_DIR / f"{name}.json"
     if not path.exists():

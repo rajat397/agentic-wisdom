@@ -246,6 +246,10 @@ def _read_resource(log, uri):
         return {"uri": uri, "mimeType": "text/plain", "text": f"{identity}\n{body}"}
     if rest.startswith("datom/"):
         did = rest[len("datom/"):]
+        try:
+            did.encode("utf-8")
+        except UnicodeEncodeError as err:
+            raise WisdomError(TARGET_NOT_FOUND, "bad datom id") from err
         row = log.conn.execute(
             "SELECT content, trust, provenance, tx_seq FROM datom WHERE id = ?",
             (did,)).fetchone()

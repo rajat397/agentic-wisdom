@@ -50,6 +50,20 @@ def handle(harness, event, doc, now=None):
     if doc.get("prompt") is not None \
             and not isinstance(doc.get("prompt"), str):
         raise WisdomError(INVALID_REQUEST, "prompt must be a string")
+    if doc.get("description") is not None \
+            and not isinstance(doc.get("description"), str):
+        raise WisdomError(INVALID_REQUEST, "description must be a string")
+    if not isinstance(harness, str) or not isinstance(event, str):
+        raise WisdomError(INVALID_REQUEST, "harness and event must be strings")
+    _sess = doc.get("session_id")
+    if _sess is not None and not isinstance(_sess, str):
+        raise WisdomError(INVALID_REQUEST, "session_id must be a string")
+    if isinstance(_sess, str):
+        try:
+            _sess.encode("utf-8")
+        except UnicodeEncodeError as err:
+            raise WisdomError(INVALID_REQUEST,
+                              "session_id must be UTF-8 encodable") from err
     cwd = doc.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     root = Path(cwd)
     if not (root / ".wisdom").exists():
@@ -61,13 +75,18 @@ def handle(harness, event, doc, now=None):
     try:
         if event == "PostToolUse":
             raw = doc.get("tool_response") or doc.get("tool_output") or doc.get("response")
-            if isinstance(raw, str):
-                text = raw.strip()
-            elif raw is not None:
-                text = canonical_bytes(raw).decode("utf-8")
-            else:
-                text = ""
-            text = text.encode("utf-8")[:12000].decode("utf-8", "ignore").strip()
+            try:
+                if isinstance(raw, str):
+                    text = raw.strip()
+                elif raw is not None:
+                    text = canonical_bytes(raw).decode("utf-8")
+                else:
+                    text = ""
+                text = text.encode("utf-8")[:12000].decode("utf-8", "ignore").strip()
+            except (UnicodeEncodeError, ValueError, TypeError) as err:
+                raise WisdomError(
+                    INVALID_REQUEST,
+                    "tool_response must be JSON-encodable") from err
             if text:
                 digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
                 checkpoint(log, _request(

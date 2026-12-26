@@ -334,3 +334,9 @@ def main(argv=None):
             "retriable": err.retriable, "details": err.details,
         }})
         return _EXIT_CODES.get(err.code, 2)
+    except OSError as err:
+        _out({"status": "error", "error": {
+            "code": "WISDOM_E_STORAGE", "message": str(err),
+            "retriable": True, "details": {},
+        }})
+        return _EXIT_CODES.get("WISDOM_E_STORAGE", 2)

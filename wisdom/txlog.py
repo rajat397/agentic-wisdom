@@ -283,6 +283,9 @@ def tx_digest(envelope):
 
 class TxLog:
     def __init__(self, project_dir):
+        if not isinstance(project_dir, (str, Path)):
+            raise WisdomError(INVALID_REQUEST,
+                              "project_dir must be a path")
         self.project_dir = Path(project_dir)
         self.db_path = self.project_dir / ".wisdom" / "wisdom.db"
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -537,6 +540,12 @@ class TxLog:
                destroy_keys=()):
         """Append one transaction atomically and durably; return its receipt."""
         tx_time = normalize_now(now) or utc_now()
+        if not isinstance(datoms, list):
+            raise WisdomError(INVALID_REQUEST, "datoms must be a list")
+        if writer_session_id is not None \
+                and not isinstance(writer_session_id, str):
+            raise WisdomError(INVALID_REQUEST,
+                              "writer_session_id must be a string")
         lease_token = _lease_token_value(lease_token)
         self.conn.execute("BEGIN IMMEDIATE")
         try:
