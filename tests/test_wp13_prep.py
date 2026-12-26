@@ -477,11 +477,13 @@ def test_differ_symlinked_db_wal_only_tx(project, tmp_path):
     }, now=NOW)
     try:
         result = differ.differ(link_proj, link_proj)
+        # Entity presence asserted while the log is STILL OPEN (WAL-only
+        # state): proves the wal-copy path, not checkpoint-on-close (R17 F4).
+        entities = {row["e"] for row in differ.projections(link_proj).values()}
     finally:
         link_log.close()
     assert result["equal"] is True, result
     assert result["counts"] == {"a": 2, "b": 2}, result["counts"]
-    entities = {row["e"] for row in differ.projections(link_proj).values()}
     assert "fact:sym2" in entities  # WAL-only tx recovered via target-side wal
 
 
@@ -546,6 +548,37 @@ def test_bench_extra_unknown_key_ignored_ok(tmp_path):
     r = _cli("bench", "--project", str(tmp_path / "proj-extra"),
              "--scenario", str(sc))
     assert r.returncode == 0, r.stdout + r.stderr
+    # Checkpoint actually executed (not silently skipped): head advanced.
+    assert json.loads(r.stdout)["log_head"] != "GENESIS"
+
+
+def test_bench_cli_garbage_temporal_rejected(tmp_path):
+    """Unparseable temporal strings fail pre-open (R17 F1)."""
+    sc = tmp_path / "garbage-date.json"
+    sc.write_text(json.dumps({"steps": [{"checkpoint": {
+        "channel": "user_message",
+        "observations": [{"e": "fact:x", "a": "wisdom.fact.claim", "v": "y",
+                          "valid_from": "not-a-date"}]}}]}))
+    proj = tmp_path / "proj-gd"
+    r = _cli("bench", "--project", str(proj), "--scenario", str(sc))
+    assert r.returncode != 0
+    assert "Traceback" not in r.stderr
+    assert json.loads(r.stdout)["error"]["code"] == "WISDOM_E_INVALID_REQUEST"
+    assert not proj.exists()
+
+
+def test_bench_cli_nan_rejected_at_load(tmp_path):
+    """Non-finite JSON constants fail at load, no project (R17 F2)."""
+    sc = tmp_path / "nan.json"
+    sc.write_text('{"steps":[{"checkpoint":{"channel":"user_message",'
+                  '"observations":[{"e":"fact:x","a":"wisdom.fact.claim",'
+                  '"v":NaN}]}}]}')
+    proj = tmp_path / "proj-nan"
+    r = _cli("bench", "--project", str(proj), "--scenario", str(sc))
+    assert r.returncode != 0
+    assert "Traceback" not in r.stderr
+    assert json.loads(r.stdout)["error"]["code"] == "WISDOM_E_INVALID_REQUEST"
+    assert not proj.exists()
 
 
 def test_verify_missing_docs_and_bad_utf8(tmp_path):

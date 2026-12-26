@@ -169,8 +169,11 @@ def main(argv=None):
 
                     scenario = load_scenario_jsonl(args.scenario)
                 else:
+                    from .bench.metrics import _reject_constant
+
                     scenario = json.loads(
-                        open(args.scenario, encoding="utf-8").read())
+                        open(args.scenario, encoding="utf-8").read(),
+                        parse_constant=_reject_constant)
             except OSError as err:
                 raise WisdomError(STORAGE, f"cannot read scenario: {err}")
             except (ValueError, TypeError, AttributeError) as err:

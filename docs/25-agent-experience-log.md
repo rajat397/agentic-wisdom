@@ -1075,3 +1075,24 @@ post-open with project created; commit-target guard already worked
 - Symlinked-db WAL pin strengthened: exact counts {a:2,b:2} plus
   entity-level presence of the WAL-only fact via projections().
 428 tests green.
+
+
+## 2026-12-26 — Round-18 re-review: 0 P1 seventh time; temporal/finite gates
+
+**What happened.** Eighteenth review of 294fdc4: PARTIAL, 0 P1 / 1 P2 /
+3 P3. Probes re-run verbatim first: garbage temporal string silently
+accepted (rc0, project created, treated as open bound); NaN scenario
+tracebacks post-open. Dispositioned under R-2/R-12, class fixes:
+
+- Temporal format gate: checkpoint valid_from/valid_to strings must
+  parse (_parse_ts reuse) pre-open — garbage strings are now
+  INVALID_REQUEST with no project created.
+- Finite gate two layers: strict parse_constant at CLI load (json +
+  jsonl) and a pre-open finite walk in the scenario validator for
+  direct-API dicts — NaN/Inf rejected as INVALID_REQUEST, no traceback.
+- Pins strengthened: extra-key test asserts log_head advanced (step
+  executed, not just rc0); symlinked-db WAL entity assert moved
+  inside the open-log window (proves WAL copy, not checkpoint-on-close).
+- Validator docstring scope narrowed honestly (enumerated checks
+  pre-open; deeper ops validation post-open WisdomError).
+430 tests green.

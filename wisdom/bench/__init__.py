@@ -5,11 +5,13 @@ acts. The baseline is a plain-FTS text dump with no trust, provenance, paging
 or freshness - the thing a memory product degrades to without authority.
 """
 
+import math
+
 from ..canonical import canonical_bytes
 from ..errors import INVALID_REQUEST, WisdomError
 from ..ops import checkpoint, commit, handoff, recall
 from ..paging import freshness_of, word_tokens
-from ..txlog import TxLog, utc_now
+from ..txlog import TxLog, _parse_ts, utc_now
 
 
 def _envelope(session, harness, **extra):
@@ -38,6 +40,19 @@ def _validate_scenario_shape(scenario):
     steps = scenario.get("steps", [])
     if not isinstance(steps, list):
         raise WisdomError(INVALID_REQUEST, "scenario steps must be a list")
+
+    def _reject_nonfinite(x):
+        if isinstance(x, float) and not math.isfinite(x):
+            raise WisdomError(INVALID_REQUEST,
+                              "scenario contains a non-finite number")
+        if isinstance(x, dict):
+            for _v in x.values():
+                _reject_nonfinite(_v)
+        elif isinstance(x, (list, tuple)):
+            for _v in x:
+                _reject_nonfinite(_v)
+
+    _reject_nonfinite(steps)
     required = {"checkpoint": ("channel", "observations"),
                   "recall": ("query", "budget"),
                   "handoff": (),
@@ -69,11 +84,15 @@ def _validate_scenario_shape(scenario):
                     f"step {i} checkpoint observations must be a list of objects")
             for _obs in body["observations"]:
                 for _vf in ("valid_from", "valid_to"):
-                    if _vf in _obs and _obs[_vf] is not None \
-                            and not isinstance(_obs[_vf], str):
-                        raise WisdomError(
-                            INVALID_REQUEST,
-                            f"step {i} checkpoint {_vf} must be a string or null")
+                    if _vf in _obs and _obs[_vf] is not None:
+                        if not isinstance(_obs[_vf], str):
+                            raise WisdomError(
+                                INVALID_REQUEST,
+                                f"step {i} checkpoint {_vf} must be a string or null")
+                        if _parse_ts(_obs[_vf]) is None:
+                            raise WisdomError(
+                                INVALID_REQUEST,
+                                f"step {i} checkpoint {_vf} must be an ISO timestamp")
         elif kind == "recall":
             if not isinstance(body["query"], str):
                 raise WisdomError(INVALID_REQUEST,

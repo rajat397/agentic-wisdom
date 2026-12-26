@@ -227,12 +227,16 @@ def baseline_deliveries(log, queries):
     return out
 
 
+def _reject_constant(c):
+    raise ValueError(f"non-finite JSON constant: {c}")
+
+
 def load_scenario_jsonl(path):
     steps, ground_truth, name = [], {}, Path(path).stem
     for line in Path(path).read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
-        obj = json.loads(line)
+        obj = json.loads(line, parse_constant=_reject_constant)
         if "ground_truth" in obj:
             ground_truth.update(obj["ground_truth"])
         elif "name" in obj and "steps" not in obj and len(obj) == 1:
