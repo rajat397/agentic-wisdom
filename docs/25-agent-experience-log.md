@@ -1289,3 +1289,25 @@ R-2/R-12, class fixes at the remaining shared boundaries:
   recall gates; round-25 sibling ops + CLI emit); round ordinals in
   titles are historical labels — counts/hashes in bodies govern.
 460 tests green.
+
+
+## 2026-12-26 — Round-27 re-review: 0 P1 fifteenth time; container typing
+
+**What happened.** Twenty-seventh review of 5c0933f: PARTIAL, 0 P1 / 1 P2 /
+2 P3. Probes re-run verbatim first: channel/actor container values
+(list) crashed trust_for_channel with TypeError unhashable on
+checkpoint+forget, and list actor was silently STORED in provenance
+(would fail the project's own _validate_datom on export). Dispositioned
+under R-2/R-12, class fixes at the shared provenance boundaries:
+
+- channel/actor/source_ref must be strings (not merely encodable
+  strings) at every provenance construction site: _build_datoms,
+  _promoter, _provenance (actor), forget entry — container mistypes
+  are INVALID_REQUEST before any trust/canonical/sqlite call.
+- MCP pin strengthened to assert a result (not error) response with
+  the escaped surrogate echo; portability provenance pin extended
+  across all five fields.
+- Hook surrogate swallow + import legal-holds gate reasoning recorded
+  here as accepted residuals (hook fail-open by design; holds bind
+  unreachable post-verify membership gate).
+461 tests green.
