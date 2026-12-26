@@ -143,7 +143,15 @@ def _reject_nonfinite(v, _depth=0):
     INVALID_REQUEST, never as canonical TypeError/ValueError."""
     if _depth > 100:
         raise WisdomError(INVALID_REQUEST, "observation value too deeply nested")
-    if v is None or isinstance(v, (str, bool)):
+    if isinstance(v, str):
+        try:
+            v.encode("utf-8")
+        except UnicodeEncodeError as err:
+            raise WisdomError(
+                INVALID_REQUEST,
+                "string contains lone surrogates") from err
+        return
+    if v is None or isinstance(v, bool):
         return
     if isinstance(v, int):
         return
@@ -158,6 +166,12 @@ def _reject_nonfinite(v, _depth=0):
             if not isinstance(_k, str):
                 raise WisdomError(INVALID_REQUEST,
                                   "observation object keys must be strings")
+            try:
+                _k.encode("utf-8")
+            except UnicodeEncodeError as err:
+                raise WisdomError(
+                    INVALID_REQUEST,
+                    "object key contains lone surrogates") from err
             _reject_nonfinite(_val, _depth + 1)
         return
     if isinstance(v, list):
@@ -167,6 +181,17 @@ def _reject_nonfinite(v, _depth=0):
     raise WisdomError(
         INVALID_REQUEST,
         f"observation value type {type(v).__name__} is not a JSON value")
+
+
+def _require_encodable(s, what):
+    """UTF-8 encodability probe for structural id/owner strings (R24 F2):
+    lone surrogates fail as INVALID_REQUEST before any sqlite bind."""
+    try:
+        s.encode("utf-8")
+    except UnicodeEncodeError as err:
+        raise WisdomError(
+            INVALID_REQUEST,
+            f"{what} must be UTF-8 encodable") from err
 
 
 def _gate_assertion_fields(v, valid_from, valid_to):
@@ -451,6 +476,7 @@ def recall(log, req, now=None, record_delivery=True):
 
     _validate_envelope(req)
     _check_project(log, req)
+    _reject_nonfinite(req.get("query"))  # surrogate/finite gate pre-canonical
     query = req.get("query") or {}
     if not isinstance(query, dict) or not any(
             query.get(k) for k in ("text", "entities", "attributes", "kinds", "rungs")):
@@ -1014,10 +1040,14 @@ def commit(log, req, now=None):
     # fail as INVALID_REQUEST, never as sqlite/canonical crashes.
     if req.get("owner") is not None and not isinstance(req.get("owner"), str):
         raise WisdomError(INVALID_REQUEST, "owner must be a string")
+    if isinstance(req.get("owner"), str):
+        _require_encodable(req["owner"], "owner")
     if action in ("promote", "resolve_conflict"):
         if not all(isinstance(t, str) for t in targets):
             raise WisdomError(INVALID_REQUEST,
                               "targets must be datom id strings")
+        for _t in targets:
+            _require_encodable(_t, "target")
     channel, promoter_trust = _promoter(req)
     eff = effective_trusts(log)
     datoms, committed, denied, resolved = [], [], [], []
@@ -1077,6 +1107,8 @@ def commit(log, req, now=None):
                 raise WisdomError(
                     INVALID_REQUEST,
                     "correct targets must be datom ids or assertion objects")
+            if isinstance(_t, str):
+                _require_encodable(_t, "target")
         assertions = [t for t in targets if isinstance(t, dict)]
         old_ids = [t for t in targets if isinstance(t, str)]
         if not assertions:
@@ -1116,6 +1148,8 @@ def commit(log, req, now=None):
             raise WisdomError(INVALID_REQUEST,
                               "supersedes must be a list of datom id strings")
         supersedes = supersedes or []
+        for _s in supersedes:
+            _require_encodable(_s, "supersedes entry")
         if not supersedes:
             raise WisdomError(INVALID_REQUEST, "resolve_conflict needs supersedes")
         if not req.get("owner"):

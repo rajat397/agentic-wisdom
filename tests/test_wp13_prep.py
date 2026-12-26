@@ -1008,10 +1008,16 @@ def test_resolve_conflict_per_target_denied(project):
     r = commit(log, base("r22-res-sol01", action="resolve_conflict",
                          targets=[bogus, tid], owner="user:demo",
                          supersedes=[tid], rationale="t"), now=NOW)
-    assert r["status"] in ("ok", "partial"), r  # partial: one denied (bogus), one committed
+    assert r["status"] == "partial", r  # one denied (bogus), one committed
     denied_ids = [d["target"] for d in r["denied"]]
     assert bogus in denied_ids, r["denied"]
     assert r["conflicts_resolved"], r
+    # All-bogus: denied receipt, no datom, no resolved entry (R23 F4).
+    r2 = commit(log, base("r22-res-sol02", action="resolve_conflict",
+                          targets=[bogus], owner="user:demo",
+                          supersedes=[tid], rationale="t"), now=NOW)
+    assert r2["status"] == "denied" and r2["tx_seq"] is None, r2
+    assert r2["conflicts_resolved"] == []
     log.close()
 
 
@@ -1025,17 +1031,27 @@ def test_bench_field_root_depth_parity(tmp_path):
 
     cases = [
         ("handoff100", {"steps": [{"handoff": {"task": "t",
-                                                "state": nested(100)}}]}),
+                                                "state": nested(100)}}]}, True),
         ("recall-extra100", {"steps": [{"recall": {
             "query": "x",
-            "budget": {"max_tokens": 2000, "x": nested(100)}}}]}),
+            "budget": {"max_tokens": 2000, "x": nested(100)}}}]}, True),
+        ("handoff101", {"steps": [{"handoff": {"task": "t",
+                                                "state": nested(101)}}]}, False),
+        ("recall-extra101", {"steps": [{"recall": {
+            "query": "x",
+            "budget": {"max_tokens": 2000, "x": nested(101)}}}]}, True),
     ]
-    for label, scenario in cases:
+    for label, scenario, ok in cases:
         sc = tmp_path / f"{label}.json"
         sc.write_text(json.dumps(scenario))
-        r = _cli("bench", "--project", str(tmp_path / f"p-{label}"),
-                 "--scenario", str(sc))
-        assert r.returncode == 0, (label, r.stdout, r.stderr[-300:])
+        proj = tmp_path / f"p-{label}"
+        r = _cli("bench", "--project", str(proj), "--scenario", str(sc))
+        if ok:
+            assert r.returncode == 0, (label, r.stdout, r.stderr[-300:])
+        else:
+            assert r.returncode != 0, label
+            assert "Traceback" not in r.stderr, label
+            assert not proj.exists(), label
 
 
 def test_verify_txcount_bool_rejected(project, tmp_path):
@@ -1063,6 +1079,110 @@ def test_verify_txcount_bool_rejected(project, tmp_path):
     verdict = verify_export(out)
     assert verdict["ok"] is False
     assert "tx_count" in verdict["reason"]
+    manifest["tx_count"] = 1.0  # float == 1 in Python; must not pass either
+    (out / "manifest.json").write_text(json.dumps(manifest))
+    verdict = verify_export(out)
+    assert verdict["ok"] is False
+    assert "tx_count" in verdict["reason"]
+
+
+def test_recall_surrogate_query_rejected(project, tmp_path):
+    """Recall query with lone surrogates: INVALID_REQUEST, never crash (R23 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "r23-rec-seed1",
+        "project_id": "project:test", "session_id": "session:t",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:x", "a": "wisdom.fact.claim", "v": "y"}],
+    }, now=NOW)
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {
+            "protocol_version": "0.1", "idempotency_key": "r23-rec-surr1",
+            "project_id": "project:test", "session_id": "session:t",
+            "harness": {"id": "opencode", "version": "1"},
+            "query": {"text": "\ud800x"}, "tier": "on_demand",
+            "budget": {"max_tokens": 2000, "max_items": 10},
+        }, now=NOW)
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    log.close()
+
+    sc = tmp_path / "rec-surr.json"
+    sc.write_text(json.dumps({"steps": [{"recall": {
+        "query": "\ud800x", "budget": {"max_tokens": 2000}}}]}))
+    r = _cli("bench", "--project", str(tmp_path / "p"), "--scenario", str(sc))
+    assert r.returncode != 0
+    assert "Traceback" not in r.stderr
+    assert json.loads(r.stdout)["error"]["code"] == "WISDOM_E_INVALID_REQUEST"
+
+
+def test_commit_surrogate_targets_rejected(project):
+    """Surrogate target/supersede strings: envelope INVALID_REQUEST (R23 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    def base(key, **kw):
+        d = {"protocol_version": "0.1", "idempotency_key": key,
+             "project_id": "project:test", "session_id": "session:t",
+             "harness": {"id": "opencode", "version": "1"}}
+        d.update(kw)
+        return d
+
+    log = TxLog.open(project)
+    tid = checkpoint(log, base("r23-seed-001", boundary="stop",
+                               channel="user_message",
+                               observations=[{"e": "fact:x",
+                                              "a": "wisdom.fact.claim",
+                                              "v": "orig"}]),
+                     now=NOW)["accepted"][0]
+    bad_reqs = [
+        base("r23-surr-res1", action="resolve_conflict",
+             targets=["\ud800bad"], owner="user:demo",
+             supersedes=[tid], rationale="t"),
+        base("r23-surr-sup1", action="resolve_conflict", targets=[tid],
+             owner="user:demo", supersedes=["\ud800bad"], rationale="t"),
+        base("r23-surr-pro1", action="promote", targets=["\ud800bad"],
+             target_rung="belief", rationale="t"),
+        base("r23-surr-cor1", action="correct",
+             targets=["\ud800bad",
+                      {"e": "fact:x", "a": "wisdom.fact.claim", "v": "new"}],
+             rationale="t"),
+    ]
+    for req in bad_reqs:
+        with pytest.raises(WisdomError) as ei:
+            commit(log, req, now=NOW)
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST", req["idempotency_key"]
+    log.close()
+
+
+def test_bench_commit_extra_deep_ignored(tmp_path):
+    """Bench commit extras are ignored like ops (forwarded fields only, R23 F3)."""
+    def nested(depth):
+        v = "leaf"
+        for _ in range(depth):
+            v = [v]
+        return v
+
+    sc = tmp_path / "commit-extra.json"
+    sc.write_text(json.dumps({"steps": [
+        {"checkpoint": {"channel": "user_message",
+                        "observations": [{"e": "fact:x",
+                                          "a": "wisdom.fact.claim",
+                                          "v": "y"}]}},
+        {"commit": {"action": "promote", "target": "last",
+                    "target_rung": "belief", "x": nested(100)}},
+    ]}))
+    r = _cli("bench", "--project", str(tmp_path / "p"), "--scenario", str(sc))
+    assert r.returncode == 0, (r.stdout, r.stderr[-300:])
 
 
 def test_verify_missing_docs_and_bad_utf8(tmp_path):

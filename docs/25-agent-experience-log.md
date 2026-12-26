@@ -1217,3 +1217,30 @@ accepts. Dispositioned under R-2/R-12, class fixes:
 - verify: manifest tx_count must be a non-bool int >= 0 (bool/float
   manifests fail closed with a tx_count reason).
 450 tests green.
+
+
+## 2026-12-26 — Round-24 re-review: 0 P1 twelfth time; surrogate class closed
+
+**What happened.** Twenty-fourth review of 960ad5e: PARTIAL, 0 P1 / 2 P2 /
+2 P3 — surrogate-string crashes on recall query (canonical encode) and
+commit targets (sqlite bind), plus bench commit-body over-walk.
+Probes re-run verbatim first (dict-form surrogate query crashed
+canonical; bare-string query was already WisdomError via selector
+validation). Dispositioned under R-2/R-12, class fixes at shared
+boundaries:
+
+- _reject_nonfinite now encode-probes every string (values AND dict
+  keys): lone surrogates are INVALID_REQUEST before any canonical or
+  sqlite call, on every walk consumer (ops direct, bench, recall).
+- recall() finite/encode-gates the whole query value at entry.
+- commit() structural gates encode-probe owner, promote/resolve
+  targets, supersedes entries, and correct str targets — surrogate
+  ids are envelope INVALID_REQUEST, never sqlite UnicodeEncodeError
+  tracebacks or whole-commit aborts via the load loop.
+- Bench commit walk restricted to forwarded fields
+  (action/target/target_rung); ignored extras no longer reject
+  scenarios ops would run — parity claim now true for all four kinds.
+- Pins strengthened: resolve status exactly "partial" + all-bogus
+  denied receipt; bench depth-101 negatives for handoff (rejects)
+  and recall-extra (accepts); float tx_count mutant.
+453 tests green.

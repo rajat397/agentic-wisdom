@@ -102,7 +102,11 @@ def _validate_scenario_shape(scenario):
                 raise WisdomError(
                     INVALID_REQUEST,
                     f"step {i} commit target must be a string or null")
-            _reject_nonfinite(body)
+            # Walk only forwarded fields (action/target/target_rung):
+            # ignored extras must not reject a scenario ops would run.
+            for _cf in ("action", "target", "target_rung"):
+                if _cf in body:
+                    _reject_nonfinite(body[_cf])
 
 
 def run_scenario(scenario, project_dir, now=None, session="session:bench",
