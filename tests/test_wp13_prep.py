@@ -952,6 +952,119 @@ def test_bench_depth_parity_with_ops(tmp_path):
             assert not proj.exists()
 
 
+def test_commit_correct_bad_element_rejected(project):
+    """correct() with non-str/non-dict target element: envelope INVALID_REQUEST,
+    never silently dropped (R22 F2a)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    def base(key, **kw):
+        d = {"protocol_version": "0.1", "idempotency_key": key,
+             "project_id": "project:test", "session_id": "session:t",
+             "harness": {"id": "opencode", "version": "1"}}
+        d.update(kw)
+        return d
+
+    log = TxLog.open(project)
+    tid = checkpoint(log, base("r22-seed-001", boundary="stop",
+                               channel="user_message",
+                               observations=[{"e": "fact:x",
+                                              "a": "wisdom.fact.claim",
+                                              "v": "orig"}]),
+                     now=NOW)["accepted"][0]
+    assertion = {"e": "fact:x", "a": "wisdom.fact.claim", "v": "new"}
+    for bad in (123, None, ["x"]):
+        with pytest.raises(WisdomError) as ei:
+            commit(log, base(f"r22-corr-{type(bad).__name__}1",
+                             action="correct", targets=[bad, assertion],
+                             rationale="t"), now=NOW)
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST", bad
+    log.close()
+
+
+def test_resolve_conflict_per_target_denied(project):
+    """resolve_conflict: bogus target -> denied[], valid target commits (R22 F2b)."""
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    def base(key, **kw):
+        d = {"protocol_version": "0.1", "idempotency_key": key,
+             "project_id": "project:test", "session_id": "session:t",
+             "harness": {"id": "opencode", "version": "1"}}
+        d.update(kw)
+        return d
+
+    log = TxLog.open(project)
+    tid = checkpoint(log, base("r22-res-seed1", boundary="stop",
+                               channel="user_message",
+                               observations=[{"e": "fact:x",
+                                              "a": "wisdom.fact.claim",
+                                              "v": "orig"}]),
+                     now=NOW)["accepted"][0]
+    bogus = "sha256:" + "0" * 64
+    r = commit(log, base("r22-res-sol01", action="resolve_conflict",
+                         targets=[bogus, tid], owner="user:demo",
+                         supersedes=[tid], rationale="t"), now=NOW)
+    assert r["status"] in ("ok", "partial"), r  # partial: one denied (bogus), one committed
+    denied_ids = [d["target"] for d in r["denied"]]
+    assert bogus in denied_ids, r["denied"]
+    assert r["conflicts_resolved"], r
+    log.close()
+
+
+def test_bench_field_root_depth_parity(tmp_path):
+    """Handoff/recall depth parity with ops field roots (R22 F1)."""
+    def nested(depth):
+        v = "leaf"
+        for _ in range(depth):
+            v = [v]
+        return v
+
+    cases = [
+        ("handoff100", {"steps": [{"handoff": {"task": "t",
+                                                "state": nested(100)}}]}),
+        ("recall-extra100", {"steps": [{"recall": {
+            "query": "x",
+            "budget": {"max_tokens": 2000, "x": nested(100)}}}]}),
+    ]
+    for label, scenario in cases:
+        sc = tmp_path / f"{label}.json"
+        sc.write_text(json.dumps(scenario))
+        r = _cli("bench", "--project", str(tmp_path / f"p-{label}"),
+                 "--scenario", str(sc))
+        assert r.returncode == 0, (label, r.stdout, r.stderr[-300:])
+
+
+def test_verify_txcount_bool_rejected(project, tmp_path):
+    """Manifest tx_count must be a non-bool int (R22 F3)."""
+    from wisdom.ops import checkpoint
+    from wisdom.portability import export_log, verify_export
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "r22-txcount1",
+        "project_id": "project:test", "session_id": "session:t",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:x", "a": "wisdom.fact.claim",
+                          "v": "orig"}],
+    }, now=NOW)
+    out = tmp_path / "exp"
+    export_log(log, str(out))
+    log.close()
+    assert verify_export(out)["ok"] is True
+    manifest = json.loads((out / "manifest.json").read_text())
+    manifest["tx_count"] = True  # bool == 1 in Python; must not pass
+    (out / "manifest.json").write_text(json.dumps(manifest))
+    verdict = verify_export(out)
+    assert verdict["ok"] is False
+    assert "tx_count" in verdict["reason"]
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

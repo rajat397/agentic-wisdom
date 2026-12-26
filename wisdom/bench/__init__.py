@@ -32,9 +32,9 @@ def _validate_scenario_shape(scenario):
     Kind priority mirrors the runner's elif order; steps with NO known
     kind are rejected, extra unknown keys beside a known kind are ignored
     (runner mirrors this); missing/empty steps list remains a valid
-    zero-step scenario. Finite/type walks count depth from each
-    observation value (checkpoint) or step body (other kinds), matching
-    the ops walk roots — bench and ops accept the same nesting depth."""
+    zero-step scenario. Finite walks count depth from each observation
+    value (checkpoint) or handoff field root, matching ops walk roots
+    exactly; recall budget extras are not walked (ops ignores them)."""
     if not isinstance(scenario, dict):
         raise WisdomError(INVALID_REQUEST, "scenario must be a JSON object")
     steps = scenario.get("steps", [])
@@ -89,9 +89,13 @@ def _validate_scenario_shape(scenario):
             if not isinstance(body["budget"], dict):
                 raise WisdomError(INVALID_REQUEST,
                                   f"step {i} recall budget must be an object")
-            _reject_nonfinite(body)
+            # No finite walk here: ops recall ignores extra budget keys
+            # (parity, R22 F1) — used budget fields are ops-validated.
         elif kind == "handoff":
-            _reject_nonfinite(body)
+            for _f in ("task", "state", "decisions", "evidence",
+                       "next_move", "open_questions"):
+                if _f in body:
+                    _reject_nonfinite(body[_f])
         elif kind == "commit":
             if "target" in body and body["target"] is not None \
                     and not isinstance(body["target"], str):

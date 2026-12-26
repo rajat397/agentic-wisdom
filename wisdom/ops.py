@@ -1070,6 +1070,13 @@ def commit(log, req, now=None):
                 })
 
     elif action == "correct":
+        # Structural element gate (R22 F2a): non-str/non-dict elements are
+        # envelope INVALID_REQUEST, never silently dropped.
+        for _t in targets:
+            if not isinstance(_t, (str, dict)):
+                raise WisdomError(
+                    INVALID_REQUEST,
+                    "correct targets must be datom ids or assertion objects")
         assertions = [t for t in targets if isinstance(t, dict)]
         old_ids = [t for t in targets if isinstance(t, str)]
         if not assertions:
@@ -1114,20 +1121,28 @@ def commit(log, req, now=None):
         if not req.get("owner"):
             raise WisdomError(OWNER_REQUIRED, "resolution needs an owner")
         entity = None
+        loaded = []
         for tid in targets:
-            _, content, _, _ = _load_one(log, tid)
+            try:
+                _, content, _, _ = _load_one(log, tid)
+            except WisdomError as err:
+                denied.append({"target": tid, "code": err.code,
+                               "reason": str(err)})
+                continue
             entity = content["e"]
-        datoms.append({
-            "e": entity, "a": "wisdom.supersedes", "v": supersedes,
-            "valid_from": None, "valid_to": None, "op": "assert",
-            "trust": promoter_trust,
-            "provenance": _provenance(req, channel, "resolve_conflict"),
-        })
-        cid = "conflict:" + hashlib.sha256(
-            "".join(sorted(set(targets) | set(supersedes))).encode()
-        ).hexdigest()[:16]
-        resolved.append(cid)
-        committed.extend({"datom_id": t, "rung": "belief"} for t in targets)
+            loaded.append(tid)
+        if loaded:
+            datoms.append({
+                "e": entity, "a": "wisdom.supersedes", "v": supersedes,
+                "valid_from": None, "valid_to": None, "op": "assert",
+                "trust": promoter_trust,
+                "provenance": _provenance(req, channel, "resolve_conflict"),
+            })
+            cid = "conflict:" + hashlib.sha256(
+                "".join(sorted(set(loaded) | set(supersedes))).encode()
+            ).hexdigest()[:16]
+            resolved.append(cid)
+            committed.extend({"datom_id": t, "rung": "belief"} for t in loaded)
 
     elif action == "record_decision":
         for assertion in targets:

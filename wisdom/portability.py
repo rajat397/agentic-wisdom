@@ -236,7 +236,10 @@ def verify_export(out_dir):
     except (OSError, UnicodeDecodeError) as err:
         return {"ok": False, "bad_tx": None, "reason": f"log unreadable: {err}", "txs": 0}
     lines = [ln for ln in _log_text.splitlines() if ln.strip()]
-    if manifest.get("tx_count") != len(lines):
+    _tc = manifest.get("tx_count")
+    if not isinstance(_tc, int) or isinstance(_tc, bool) or _tc < 0:
+        return {"ok": False, "bad_tx": None, "reason": "manifest tx_count malformed", "txs": len(lines)}
+    if _tc != len(lines):
         return {"ok": False, "bad_tx": None, "reason": "manifest tx_count mismatch", "txs": len(lines)}
     _redact_refs = set()
     for _raw in lines:

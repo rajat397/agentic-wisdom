@@ -1194,3 +1194,26 @@ under R-2/R-12, class fixes:
   root (same depth accounting as ops), other kinds walk their body;
   depth-100 accepted and depth-101 rejected identically in bench/ops.
 446 tests green.
+
+
+## 2026-12-26 — Round-23 re-review: 0 P1 eleventh time; commit element semantics
+
+**What happened.** Twenty-third review of ff0a452: PARTIAL, 0 P1 / 2 P2 /
+2 P3. Probes re-run verbatim first: correct targets=[123, assertion]
+silently dropped the bad element (ok, denied[] empty, old value left
+live); resolve_conflict with one bogus target aborted whole commit;
+bench rejected depth-100 handoff state / recall-budget extras that ops
+accepts. Dispositioned under R-2/R-12, class fixes:
+
+- correct(): non-str/non-dict target elements are envelope
+  INVALID_REQUEST (structural), never silently dropped.
+- resolve_conflict: per-target load failures become denied[] entries;
+  supersedes datom + conflict id + committed entries cover only
+  loaded targets (receipt status `partial` when any denied).
+- Bench finite-walk parity completed: checkpoint walks each obs v
+  from its root (round 22), handoff walks each field from its root,
+  recall budget extras unwalked (ops ignores them) — bench and ops
+  now accept identical nesting on every kind.
+- verify: manifest tx_count must be a non-bool int >= 0 (bool/float
+  manifests fail closed with a tx_count reason).
+450 tests green.
