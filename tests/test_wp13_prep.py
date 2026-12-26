@@ -1660,6 +1660,77 @@ def test_envelope_session_project_containers_rejected(project):
     log.close()
 
 
+def test_record_helpers_full_typing(project):
+    """Record helpers gate session/datom_ids/decision_id types (R29 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import record_exposure, record_outcome
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    calls = [
+        lambda: record_exposure(log, "s\ud800x", ["sha256:abc"]),
+        lambda: record_exposure(log, "s", [["x"]]),
+        lambda: record_exposure(log, "s", 123),
+        lambda: record_outcome(log, "s", ["sha256:abc"], ["dec"], "changed"),
+        lambda: record_outcome(log, "s", ["sha256:abc"], "dec\ud800x", "changed"),
+        lambda: record_outcome(log, "s\ud800x", ["sha256:abc"], "dec",
+                               "changed"),
+    ]
+    for fn in calls:
+        with pytest.raises(WisdomError) as ei:
+            fn()
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    log.close()
+
+
+def test_set_legal_hold_typed(project):
+    """set_legal_hold requires list[str] ids and a bool hold (R29 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, set_legal_hold
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    tid = checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "r29-hold-seed1",
+        "project_id": "project:test", "session_id": "session:t",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:x", "a": "wisdom.fact.claim",
+                          "v": "orig"}],
+    }, now=NOW)["accepted"][0]
+    for ids, hold in [([123], True), ("abc", True), ([tid], "false"),
+                      ([tid], 0), ([["x"]], True)]:
+        with pytest.raises(WisdomError) as ei:
+            set_legal_hold(log, ids, hold=hold)
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST", (ids, hold)
+    # Valid form still works both ways.
+    assert set_legal_hold(log, [tid], hold=True)["held"] == [tid]
+    assert set_legal_hold(log, [tid], hold=False)["released"] == [tid]
+    log.close()
+
+
+def test_measure_since_typed(project):
+    """measure(since=...) accepts only None or parseable ISO strings (R29 F3)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.measure import measure
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    for bad in (["2026-01-01"], 123, "not-a-date"):
+        with pytest.raises(WisdomError) as ei:
+            measure(log, since=bad)
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST", bad
+    assert measure(log, since=None)["log"]["txs"] == 0
+    assert measure(log, since="2026-01-01T00:00:00Z")["log"]["txs"] == 0
+    log.close()
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

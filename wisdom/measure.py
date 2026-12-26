@@ -3,10 +3,17 @@
 import json
 from collections import Counter
 
+from .errors import INVALID_REQUEST, WisdomError
+from .txlog import _parse_ts
+
 
 def measure(log, since=None):
     """Counts and token delivery per tier. No judgement - raw numbers.
     `since` filters only the tx count; other counters are lifetime totals."""
+    if since is not None and (not isinstance(since, str)
+                              or _parse_ts(since) is None):
+        raise WisdomError(INVALID_REQUEST,
+                          "since must be an ISO timestamp or null")
     conn = log.conn
     tx_filter = "WHERE tx_time >= ?" if since else ""
     args = (since,) if since else ()

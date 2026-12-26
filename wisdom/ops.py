@@ -870,12 +870,30 @@ def recall(log, req, now=None, record_delivery=True):
     }
 
 
-def record_exposure(log, session_id, datom_ids):
-    """Mark assignment rows exposed (actually injected). Deny rows never
-    count as exposed (8.7/16.1 assignment != exposure)."""
+def _gate_record_args(session_id, datom_ids, decision_id=None):
+    """Positional-arg typing for record helpers (R29 F1/F5): every bind
+    value must be an encodable string before any sqlite call."""
     if not isinstance(session_id, str) or not session_id:
         raise WisdomError(INVALID_REQUEST,
                           "session_id must be a non-empty string")
+    _require_encodable(session_id, "session_id")
+    if not isinstance(datom_ids, list) \
+            or not all(isinstance(d, str) for d in datom_ids):
+        raise WisdomError(INVALID_REQUEST,
+                          "datom_ids must be a list of strings")
+    for _d in datom_ids:
+        _require_encodable(_d, "datom_id")
+    if decision_id is not None:
+        if not isinstance(decision_id, str) or not decision_id:
+            raise WisdomError(INVALID_REQUEST,
+                              "decision_id must be a non-empty string")
+        _require_encodable(decision_id, "decision_id")
+
+
+def record_exposure(log, session_id, datom_ids):
+    """Mark assignment rows exposed (actually injected). Deny rows never
+    count as exposed (8.7/16.1 assignment != exposure)."""
+    _gate_record_args(session_id, datom_ids)
     updated = 0
     for did in datom_ids:
         cur = log.conn.execute(
@@ -893,9 +911,7 @@ def record_outcome(log, session_id, datom_ids, decision_id, outcome):
     row in this session, and decision_id must name a decision datom.
     Validation happens before any write; failures roll back.
     """
-    if not isinstance(session_id, str) or not session_id:
-        raise WisdomError(INVALID_REQUEST,
-                          "session_id must be a non-empty string")
+    _gate_record_args(session_id, datom_ids, decision_id)
     if outcome not in ("changed", "unchanged"):
         raise WisdomError(INVALID_REQUEST,
                           "outcome must be changed or unchanged")
@@ -1347,6 +1363,12 @@ def set_legal_hold(log, datom_ids, hold=True):
     # and expiry; release is out-of-band deletion of the hold marker.
     # Holds travel in exports (manifest legal_holds) but remain local
     # meta markers outside the hash chain (interim limitation).
+    if not isinstance(datom_ids, list) \
+            or not all(isinstance(t, str) for t in datom_ids):
+        raise WisdomError(INVALID_REQUEST,
+                          "datom_ids must be a list of strings")
+    if not isinstance(hold, bool):
+        raise WisdomError(INVALID_REQUEST, "hold must be a boolean")
     for _t in list(datom_ids):
         if isinstance(_t, str):
             _require_encodable(_t, "datom_id")

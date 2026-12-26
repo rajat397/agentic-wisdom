@@ -1358,3 +1358,23 @@ under R-2/R-12, class fixes at entry gates:
   empty on imported targets, envelope containers, commit actor entry
   gate, record-helper session typing).
 466 tests green.
+
+
+## 2026-12-26 — Round-30 re-review: 0 P1 eighteenth time; helper typing complete
+
+**What happened.** Thirtieth review of 1a860b8: PARTIAL, 0 P1 / 1 P2 /
+3 P3 — all remaining direct-API positional-arg typing residuals.
+Probes re-run verbatim first: record_exposure session surrogate and
+list-element datom crashed sqlite binds; set_legal_hold accepted
+hold="false" as truthy hold and int ids via TARGET_NOT_FOUND only;
+measure since=list crashed bind, since="not-a-date" silently zeroed.
+Dispositioned under R-2/R-12, entry gates at the helper boundaries:
+
+- record_exposure/record_outcome share _gate_record_args: session_id
+  non-empty encodable str, datom_ids list[str] encodable, decision_id
+  non-empty encodable str — all before any bind.
+- set_legal_hold requires list[str] datom_ids and a real bool hold
+  (hold="false"/0 no longer silently hold/release by truthiness).
+- measure(since) must be None or a parseable ISO timestamp string —
+  garbage filters are INVALID_REQUEST instead of silent zero counts.
+469 tests green.
