@@ -480,7 +480,9 @@ def test_differ_symlinked_db_wal_only_tx(project, tmp_path):
     finally:
         link_log.close()
     assert result["equal"] is True, result
-    assert result["counts"]["a"] >= 2
+    assert result["counts"] == {"a": 2, "b": 2}, result["counts"]
+    entities = {row["e"] for row in differ.projections(link_proj).values()}
+    assert "fact:sym2" in entities  # WAL-only tx recovered via target-side wal
 
 
 def test_readme_quiesced_in_procedure_section():
@@ -502,6 +504,48 @@ def test_unknown_step_kinds_rejected_in_run_scenario(project):
         run_scenario({"steps": [{"bogus": {}}]}, project / "nope")
     assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
     assert not (project / "nope").exists()
+
+
+def test_bench_cli_valid_from_typed_no_traceback_no_project(tmp_path):
+    """obs valid_from/valid_to must be str-or-null pre-open (R17 F1)."""
+    for field in ("valid_from", "valid_to"):
+        sc = tmp_path / f"{field}.json"
+        sc.write_text(json.dumps({"steps": [{"checkpoint": {
+            "channel": "user_message",
+            "observations": [{"e": "fact:x", "a": "wisdom.fact.claim",
+                              "v": "y", field: []}]}}]}))
+        proj = tmp_path / f"proj-{field}"
+        r = _cli("bench", "--project", str(proj), "--scenario", str(sc))
+        assert r.returncode != 0, field
+        assert "Traceback" not in r.stderr, field
+        assert json.loads(r.stdout)["error"]["code"] == \
+            "WISDOM_E_INVALID_REQUEST", field
+        assert not proj.exists(), field
+
+
+def test_bench_cli_commit_target_typed(tmp_path):
+    """Commit target list is INVALID_REQUEST pre-open (R17 F2 pin)."""
+    sc = tmp_path / "ct.json"
+    sc.write_text('{"steps":[{"commit":{"action":"promote",'
+                  '"target":["x"],"target_rung":"belief"}}]}')
+    proj = tmp_path / "proj-ct"
+    r = _cli("bench", "--project", str(proj), "--scenario", str(sc))
+    assert r.returncode != 0
+    assert "Traceback" not in r.stderr
+    assert json.loads(r.stdout)["error"]["code"] == "WISDOM_E_INVALID_REQUEST"
+    assert not proj.exists()
+
+
+def test_bench_extra_unknown_key_ignored_ok(tmp_path):
+    """Extra unknown keys beside a known kind are ignored (pinned, R17 F4)."""
+    sc = tmp_path / "extra.json"
+    sc.write_text(json.dumps({"steps": [{"checkpoint": {
+        "channel": "user_message",
+        "observations": [{"e": "fact:x", "a": "wisdom.fact.claim",
+                          "v": "y"}]}, "bogus": {}}]}))
+    r = _cli("bench", "--project", str(tmp_path / "proj-extra"),
+             "--scenario", str(sc))
+    assert r.returncode == 0, r.stdout + r.stderr
 
 
 def test_verify_missing_docs_and_bad_utf8(tmp_path):

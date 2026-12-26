@@ -1057,3 +1057,21 @@ under R-2/R-12, class fixes:
   wal recovered together, counts>0); README quiesced precondition
   pinned inside the Procedure section by test.
 425 tests green.
+
+
+## 2026-12-26 — Round-17 re-review: 0 P1 sixth time; bench typed gate completed
+
+**What happened.** Seventeenth review of f7088e6: PARTIAL, 0 P1 / 1 P2 /
+4 P3. Probes re-run verbatim first: valid_from=[] crashed sqlite binding
+post-open with project created; commit-target guard already worked
+(untested). Dispositioned under R-2/R-12, class fixes:
+
+- Observation valid_from/valid_to type-checked pre-open (str-or-null):
+  list/dict values now INVALID_REQUEST before TxLog.open, no project.
+- Validator docstring narrowed to the enumerated checks (deeper ops
+  field validation remains post-open WisdomError, JSON contract
+  preserved); extra-unknown-key permissive semantics pinned by test.
+- Commit-target typed guard pinned by CLI test (list target).
+- Symlinked-db WAL pin strengthened: exact counts {a:2,b:2} plus
+  entity-level presence of the WAL-only fact via projections().
+428 tests green.

@@ -25,11 +25,14 @@ def _envelope(session, harness, **extra):
 
 
 def _validate_scenario_shape(scenario):
-    """Shape gate before any project mutation (R14 F2/R16 F1-F3): malformed
-    scenarios are INVALID_REQUEST, never tracebacks or partial writes.
-    Kind priority mirrors the runner's elif order; unknown kinds and
-    empty steps are rejected (silent ignore would corrupt measurements);
-    missing/empty steps list remains a valid zero-step scenario."""
+    """Shape gate before any project mutation (R14 F2/R16 F1-F3, R17 F3 scope):
+    the enumerated shape/type checks below fail as INVALID_REQUEST pre-open
+    (never tracebacks). Deeper field validation remains ops-level
+    (WisdomError post-open, project created, JSON contract preserved).
+    Kind priority mirrors the runner's elif order; steps with NO known
+    kind are rejected, extra unknown keys beside a known kind are ignored
+    (runner mirrors this); missing/empty steps list remains a valid
+    zero-step scenario."""
     if not isinstance(scenario, dict):
         raise WisdomError(INVALID_REQUEST, "scenario must be a JSON object")
     steps = scenario.get("steps", [])
@@ -64,6 +67,13 @@ def _validate_scenario_shape(scenario):
                 raise WisdomError(
                     INVALID_REQUEST,
                     f"step {i} checkpoint observations must be a list of objects")
+            for _obs in body["observations"]:
+                for _vf in ("valid_from", "valid_to"):
+                    if _vf in _obs and _obs[_vf] is not None \
+                            and not isinstance(_obs[_vf], str):
+                        raise WisdomError(
+                            INVALID_REQUEST,
+                            f"step {i} checkpoint {_vf} must be a string or null")
         elif kind == "recall":
             if not isinstance(body["query"], str):
                 raise WisdomError(INVALID_REQUEST,
