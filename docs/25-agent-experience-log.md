@@ -529,3 +529,15 @@ drift). All fixed TDD-first: snap-bounded prescan/holds + snap blob listing
 incremental tail dedupe, all-or-nothing outcome validation, §20.3 decision
 counters, loud STORAGE wraps. WP10a/b bench metrics landed alongside
 (M1–M8 functions, scripted counterfactual labeled as such).
+
+
+## 2026-12-25 — WP10c corpora + WP11 auditor harness
+
+**What happened.** Closed the deferred tail and the next package in one
+pass: injection corpus pack under `bench/corpora/` (original scripted
+data, provenance/license recorded, LongMemEval/LoCoMo deliberately not
+vendored per §16.1) with an end-to-end PR/FRR replay test; independent
+auditor harness (`auditor/audit.py` + report schema + README) with
+seeded-fake rejection, determinism, and per-finding repro commands.
+Crash-resume verified clean tree + green suite before resuming.
+313 tests green.

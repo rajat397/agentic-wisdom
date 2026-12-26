@@ -62,7 +62,7 @@ implementation + eval standard, not a private utility.
 
 ## Next move
 
-**WP11 — independent eval auditor** (docs/24 §WP11; depends WP10 outputs frozen; separate-context rule is structural): auditor config + report schema + seeded-artifact acceptance (reproduces good run, rejects seeded P0/P1, deterministic). Parallel: live Claude session evidence for WP7 tick; WP9 dogfood week for Q7/Q10 datasets; corpora packs (WP10c) before any published numbers.
+**WP12 — distribution prep** (docs/24 §WP12; depends WP8): `server.json` prepared in-repo, CONTRIBUTING + awesome-wisdom seed, one-command install verified; publication (PyPI/MCP registry/listings) is per-channel user consent. Parallel: live Claude session evidence for WP7 tick; WP9 dogfood week for Q7/Q10 datasets.
 
 ## Resume pointers
 

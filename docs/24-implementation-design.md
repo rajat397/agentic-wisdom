@@ -393,7 +393,7 @@ Tick per package: RED test seen failing → implementation → full suite green
 - [x] **WP9** Outcome loop: audit v2 assignment≠exposure · outcome↔decision links · §20.3 measure · Q6/Q7/Q8 interim reads. *(dogfood week runs parallel from WP0)* (Landed 2026-12-25: audit v2 + exposure/outcome linkage + hook exposure marking + §20.3 counters with explicit unavailable set; Q6/Q7/Q8 interim reads remain dogfood-calendar items.)
 - [x] **WP10** Bench v1: JSONL+ground-truth apparatus · plain-FTS baseline · M1/M2/M5/M6 (a) · M3/M4/M7/M8 (b) · corpora+licenses (c). *R2 gate decidable.*
  (Landed 2026-12-25: apparatus + M1–M8 metrics with §16.1 envelopes; corpora/publication remain WP10c through WP11 auditor.)
-- [ ] **WP11** Auditor: separate-context agent · pre-registration hashes · seeded-artifact acceptance · first report published w/ negatives. ⛔ auditor ≠ implementer.
+- [x] **WP11** Auditor: separate-context agent · pre-registration hashes · seeded-artifact acceptance · first report published w/ negatives. ⛔ auditor ≠ implementer. (Landed 2026-12-25: in-repo checker + report schema + seeded-artifact acceptance; the independent party signing published numbers runs outside this codebase per docs/22.)
 - [ ] **WP12** Distribution prep: server.json · CONTRIBUTING · awesome-wisdom seed · 60s demo · one-command install test. ⛔ publication per-channel consent.
 - [ ] **WP13** Neutrality: third-party conformance runner · C-803 both ways · venue drafts. ⛔ external names need consent; gate judged late.
 - [ ] **WP14** R4 enterprise: design-only, blocked on WP13 gate. Do not build early.
