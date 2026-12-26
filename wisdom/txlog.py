@@ -167,6 +167,37 @@ def normalize_now(now):
     raise WisdomError(INVALID_REQUEST, "now must be an ISO timestamp or null")
 
 
+def _lease_fields(lease):
+    """Typed (lease_id, fencing_token) extraction for renew/release (R36 F1):
+    mistyped values are INVALID_REQUEST before any bind."""
+    if not isinstance(lease, dict) or "lease_id" not in lease \
+            or "fencing_token" not in lease:
+        raise WisdomError(INVALID_REQUEST,
+                          "lease must be an acquire_lease result")
+    lid, tok = lease["lease_id"], lease["fencing_token"]
+    if not isinstance(lid, str) or not lid:
+        raise WisdomError(INVALID_REQUEST,
+                          "lease_id must be a non-empty string")
+    try:
+        lid.encode("utf-8")
+    except UnicodeEncodeError as err:
+        raise WisdomError(INVALID_REQUEST,
+                          "lease_id must be UTF-8 encodable") from err
+    if not isinstance(tok, int) or isinstance(tok, bool):
+        raise WisdomError(INVALID_REQUEST, "fencing_token must be an integer")
+    return lid, tok
+
+
+def _validate_ttl(ttl_seconds):
+    import math
+
+    if isinstance(ttl_seconds, bool) \
+            or not isinstance(ttl_seconds, (int, float)) \
+            or not math.isfinite(ttl_seconds) or ttl_seconds < 0:
+        raise WisdomError(INVALID_REQUEST,
+                          "ttl_seconds must be a non-negative number")
+
+
 def _lease_token_value(lease_token):
     """Shared lease-dict unwrap (R35 F1): dicts must carry a non-None
     fencing_token; scalars pass through (None means unleashed append)."""
@@ -180,7 +211,13 @@ def _lease_token_value(lease_token):
         if tok is None:
             raise WisdomError(INVALID_REQUEST,
                               "lease_token fencing_token must not be None")
+        if isinstance(tok, bool) or not isinstance(tok, int):
+            raise WisdomError(INVALID_REQUEST,
+                              "lease_token fencing_token must be an integer")
         return tok
+    if isinstance(lease_token, bool):
+        raise WisdomError(INVALID_REQUEST,
+                          "lease_token fencing_token must be an integer")
     return lease_token
 
 
@@ -377,6 +414,12 @@ class TxLog:
         if not isinstance(holder, str) or not holder:
             raise WisdomError(INVALID_REQUEST,
                               "holder must be a non-empty string")
+        try:
+            holder.encode("utf-8")
+        except UnicodeEncodeError as err:
+            raise WisdomError(INVALID_REQUEST,
+                              "holder must be UTF-8 encodable") from err
+        _validate_ttl(ttl_seconds)
         if lease is not None and not isinstance(lease, dict):
             raise WisdomError(INVALID_REQUEST,
                               "lease must be an acquire_lease result")
@@ -424,11 +467,8 @@ class TxLog:
         """Extend a held lease; stale/expired leases raise LEASE_LOST."""
         from datetime import timedelta
         now = utc_now()
-        if not isinstance(lease, dict) or "lease_id" not in lease \
-                or "fencing_token" not in lease:
-            raise WisdomError(INVALID_REQUEST,
-                              "lease must be an acquire_lease result")
-        lid, tok = lease["lease_id"], lease["fencing_token"]
+        _validate_ttl(ttl_seconds)
+        lid, tok = _lease_fields(lease)
         self.conn.commit()
         self.conn.execute("BEGIN IMMEDIATE")
         try:
@@ -448,14 +488,11 @@ class TxLog:
                 "expires_at": expires_at, "fencing_token": tok}
 
     def release_lease(self, lease):
-        if not isinstance(lease, dict) or "lease_id" not in lease \
-                or "fencing_token" not in lease:
-            raise WisdomError(INVALID_REQUEST,
-                              "lease must be an acquire_lease result")
+        _lid, _tok = _lease_fields(lease)
         cur = self.conn.execute(
             "DELETE FROM leases WHERE id = 1 AND lease_id = ?"
             " AND fencing_token = ?",
-            (lease["lease_id"], lease["fencing_token"]))
+            (_lid, _tok))
         self.conn.commit()
         return cur.rowcount == 1
 

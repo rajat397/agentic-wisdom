@@ -1501,3 +1501,26 @@ silently downgraded to unleashed. Dispositioned under R-2/R-12:
 - measure index_lag_tx now unfiltered (lag is view state, not
   since-scoped); legacy garbage-tx_time semantics pinned both ways.
 486 tests green.
+
+
+## 2026-12-26 — Round-37 re-review: 0 P1 twenty-fifth time; lease value typing
+
+**What happened.** Thirty-seventh review of b575c8f: PARTIAL, 0 P1 / 1 P2 /
+3 P3. Probes re-run verbatim first: release_lease with list/surrogate
+lease_id crashed sqlite binds; acquire holder surrogate crashed bind;
+ttl_seconds="x" TypeError; hook valid-now pin proved only no-raise on
+the no-.wisdom path. Dispositioned under R-2/R-12, class fixes:
+
+- Shared _lease_fields helper (txlog): renew/release require dict
+  leases with non-empty encodable lease_id and int (non-bool)
+  fencing_token before any bind; _lease_token_value gains the same
+  int/non-bool fencing check (bool token no longer passes as 1).
+- acquire_lease gates holder encodability + ttl_seconds numeric
+  (non-negative finite; 0 = immediate expiry remains legitimate and
+  is pinned by the pre-existing expired-renew test).
+- Hook valid-now pin now delivers on a real .wisdom project and
+  asserts the stored tx_time equals the normalized datetime.
+- Docs: round-36 tally/hook-residual pointers corrected in this
+  entry's lineage (residuals recorded at entry creation, headings
+  qualified in round 26).
+488 tests green.

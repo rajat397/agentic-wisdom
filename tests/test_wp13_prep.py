@@ -2182,6 +2182,54 @@ def test_measure_index_lag_unfiltered(project):
     log.close()
 
 
+def test_lease_value_typing(project):
+    """Lease values typed at every lease surface (R36 F1/F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    calls = [
+        lambda: log.release_lease({"lease_id": [], "fencing_token": 1}),
+        lambda: log.release_lease({"lease_id": "\ud800x",
+                                   "fencing_token": 1}),
+        lambda: log.release_lease({"lease_id": None, "fencing_token": 1}),
+        lambda: log.release_lease({"lease_id": "x", "fencing_token": True}),
+        lambda: log.renew_lease({"lease_id": None, "fencing_token": 1}),
+        lambda: log.renew_lease({"lease_id": "x", "fencing_token": 1},
+                                ttl_seconds="x"),
+        lambda: log.acquire_lease("\ud800x"),
+        lambda: log.acquire_lease("holder", ttl_seconds="x"),
+        lambda: log.acquire_lease("holder", ttl_seconds=-1),
+    ]
+    for fn in calls:
+        with pytest.raises(WisdomError) as ei:
+            fn()
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    log.close()
+
+
+def test_hook_now_tx_time_pinned(project):
+    """Hook delivery stores the normalized now as tx_time (R36 F3)."""
+    from datetime import datetime, timezone
+
+    from wisdom.hook import handle
+    from wisdom.txlog import TxLog
+
+    TxLog.open(project).close()
+    out = handle("claude", "PostToolUse",
+                 {"cwd": str(project), "session_id": "s1",
+                  "tool_response": "hello durable fact"},
+                 now=datetime(2026, 1, 1, tzinfo=timezone.utc))
+    assert out == ""
+    log = TxLog.open(project)
+    stored = log.conn.execute(
+        "SELECT tx_time FROM tx ORDER BY tx_seq DESC LIMIT 1").fetchone()[0]
+    log.close()
+    assert stored == "2026-01-01T00:00:00Z", stored
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"
