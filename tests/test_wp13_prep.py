@@ -1986,7 +1986,7 @@ def test_measure_and_forget_boundary_parse_compare(project):
 
 
 def test_txlog_append_now_typed(project):
-    """TxLog.append sink normalizes now: garbage rejected, datetime stored ISO (R33 F1)."""
+    """TxLog.append sink normalizes now: garbage rejected, datetime stored ISO (R34 F1)."""
     import pytest
     from datetime import datetime, timezone
 
@@ -2002,20 +2002,32 @@ def test_txlog_append_now_typed(project):
                                "source_ref": None}}
 
     log = TxLog.open(project)
-    for bad in ("not-a-date", 0, "", ["x"]):
+    for bad in ("not-a-date", 0, "", False, ["x"]):
         with pytest.raises(WisdomError) as ei:
             log.append(op="checkpoint", writer_session_id="s",
                        datoms=[datom()], now=bad)
         assert ei.value.code == "WISDOM_E_INVALID_REQUEST", bad
+    with pytest.raises(WisdomError) as ei:
+        log.append(op="checkpoint", writer_session_id="s",
+                   datoms=[datom()], lease_token={})
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
     log.append(op="checkpoint", writer_session_id="s", datoms=[datom()],
                now=datetime(2026, 1, 1, tzinfo=timezone.utc))
     stored = log.conn.execute("SELECT tx_time FROM tx").fetchone()[0]
     assert stored == "2026-01-01T00:00:00Z", stored
+    from datetime import date as _date
+    _d2 = datom()
+    _d2["v"] = "y2"  # distinct datom: identical re-append dedupes to no new tx
+    log.append(op="checkpoint", writer_session_id="s", datoms=[_d2],
+               now=_date(2026, 1, 2))
+    stored2 = log.conn.execute(
+        "SELECT tx_time FROM tx ORDER BY tx_seq DESC LIMIT 1").fetchone()[0]
+    assert stored2 == "2026-01-02", stored2
     log.close()
 
 
 def test_hook_now_typed(project):
-    """hook.handle(now=garbage) raises typed before open; valid now passes (R33 F2)."""
+    """hook.handle(now=garbage) raises typed before open; valid now passes (R34 F2)."""
     import pytest
     from datetime import datetime, timezone
 
@@ -2034,7 +2046,7 @@ def test_hook_now_typed(project):
 
 
 def test_bench_now_datetime_date_accepted(project):
-    """run_scenario accepts datetime/date now (normalized) (R33 F3)."""
+    """run_scenario accepts datetime/date now (normalized) (R34 F3)."""
     from datetime import date, datetime, timezone
 
     from wisdom.bench import run_scenario
@@ -2049,7 +2061,7 @@ def test_bench_now_datetime_date_accepted(project):
 
 
 def test_ttl_sweep_date_instance_normalized(project):
-    """ttl_sweep accepts date instances (pinned alongside datetime) (R33 F3)."""
+    """ttl_sweep accepts date instances (pinned alongside datetime) (R34 F3)."""
     from datetime import date
 
     from wisdom.ops import checkpoint, ttl_sweep
@@ -2070,7 +2082,7 @@ def test_ttl_sweep_date_instance_normalized(project):
 
 
 def test_measure_legacy_garbage_tx_time_semantics(project):
-    """Legacy garbage tx_time: excluded only when since filter active (R33 F5)."""
+    """Legacy garbage tx_time: excluded only when since filter active (R34 F5)."""
     from wisdom.measure import measure
     from wisdom.ops import checkpoint
     from wisdom.txlog import TxLog

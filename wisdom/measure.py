@@ -11,7 +11,7 @@ def measure(log, since=None):
     """Counts and token delivery per tier. No judgement - raw numbers.
     `since` filters only the tx count; other counters are lifetime totals.
     Legacy rows with unparseable tx_time are counted unfiltered but
-    excluded by any since filter (pinned semantics, R33 F5)."""
+    excluded by any since filter (pinned semantics, R34 F5)."""
     if since is not None and (not isinstance(since, str)
                               or _parse_ts(since) is None):
         raise WisdomError(INVALID_REQUEST,

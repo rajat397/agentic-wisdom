@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 
 from .canonical import canonical_bytes
 from .errors import CURSOR, WisdomError
-from .txlog import _parse_ts  # noqa: F401 - single shared ts parser (R33 F4)
+from .txlog import _parse_ts  # noqa: F401 - single shared ts parser (R34 F4)
 
 # Delivered text for an untrusted item is always demarcated as data.
 QUOTE_PREFIX = "[untrusted - quote only] "

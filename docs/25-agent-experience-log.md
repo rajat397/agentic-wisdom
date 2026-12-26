@@ -1461,3 +1461,22 @@ R-2/R-12, class fixes at the root sinks:
 - Pins strengthened: handoff valid-now acceptance, bench
   datetime/date acceptance, ttl date-instance sweep.
 483 tests green.
+
+
+## 2026-12-26 — Round-35 re-review: 0 P1 twenty-third time; sink closure
+
+**What happened.** Thirty-fifth review of 5a3c174: PARTIAL, 0 P1 / 0 P2 /
+3 P3. Probes re-run verbatim first: TxLog.append stored garbage
+tx_time verbatim; hook handle swallowed garbage now on no-op paths;
+round labels in code/tests said R33 for round-34 fixes. Dispositioned
+under R-2/R-12, class fixes at the root sinks:
+
+- TxLog.append normalizes now at the sink (normalize_now before
+  lease unwrap; malformed lease dicts raise typed INVALID_REQUEST
+  instead of KeyError) — the last unnormalized write path.
+- hook.handle normalizes now at entry before open/no-op returns
+  (direct API typed; CLI main remains fail-open by design).
+- _parse_ts single-sourced in txlog (paging imports it); dead
+  _as_aware removed; measure legacy-garbage semantics documented
+  and pinned (excluded only under active since filter).
+483 tests green.

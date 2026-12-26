@@ -438,9 +438,14 @@ class TxLog:
                idempotency_key=None, parent_tx=None, mark_imported=False,
                destroy_keys=()):
         """Append one transaction atomically and durably; return its receipt."""
-        if isinstance(lease_token, dict):
-            lease_token = lease_token["fencing_token"]
         tx_time = normalize_now(now) or utc_now()
+        if isinstance(lease_token, dict):
+            try:
+                lease_token = lease_token["fencing_token"]
+            except (KeyError, TypeError) as err:
+                raise WisdomError(
+                    INVALID_REQUEST,
+                    "lease_token must carry fencing_token") from err
         self.conn.execute("BEGIN IMMEDIATE")
         try:
             ids = [datom_id(d) for d in datoms]
