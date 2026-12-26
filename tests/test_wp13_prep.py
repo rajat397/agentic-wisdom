@@ -352,6 +352,65 @@ def test_helper_wrappers_delegate():
     assert mod._test_names() == pkg.test_names(mod.ROOT)
 
 
+def test_readme_states_quiesced_precondition():
+    """README procedure must state the quiesced-log precondition (R14 F1)."""
+    text = (ROOT / "interop" / "README.md").read_text().lower()
+    assert "quiesc" in text
+    assert "stop writers" in text
+
+
+def test_bench_cli_shape_malformed_no_traceback_no_project(tmp_path):
+    """Shape-malformed scenarios: JSON error, no traceback, no project (R14 F2)."""
+    lst = tmp_path / "list.json"
+    lst.write_text("[1,2,3]")
+    proj = tmp_path / "should-not-exist"
+    r = _cli("bench", "--project", str(proj), "--scenario", str(lst))
+    assert r.returncode != 0
+    assert "Traceback" not in r.stderr
+    assert json.loads(r.stdout)["error"]["code"]
+    assert not proj.exists()
+
+    bad_step = tmp_path / "badstep.jsonl"
+    bad_step.write_text('{"checkpoint": {"channel": "user_message"}}\n')
+    r = _cli("bench", "--project", str(proj), "--scenario", str(bad_step))
+    assert r.returncode != 0
+    assert "Traceback" not in r.stderr
+    assert json.loads(r.stdout)["error"]["code"]
+    assert not proj.exists()
+
+
+def test_differ_symlinked_db_key_from_link_side(project, tmp_path):
+    """Master key copies from the LINK side (TxLog location), wal from target (R14 F3)."""
+    import os
+
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    differ = _load_differ()
+    src = project / "src"
+    log = TxLog.open(src)
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "r15-symlink1",
+        "project_id": "project:test", "session_id": "session:t",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:s", "a": "wisdom.fact.claim",
+                          "v": "symlink fact"}],
+    }, now=NOW)
+    log.close()
+    # Orphan the db copy away from its keys; link project carries the key.
+    orphan = tmp_path / "elsewhere.db"
+    orphan.write_bytes((src / ".wisdom" / "wisdom.db").read_bytes())
+    link_proj = tmp_path / "linkproj"
+    (link_proj / ".wisdom" / "keys").mkdir(parents=True)
+    os.symlink(orphan, link_proj / ".wisdom" / "wisdom.db")
+    (link_proj / ".wisdom" / "keys" / "master.key").write_bytes(
+        (src / ".wisdom" / "keys" / "master.key").read_bytes())
+    result = differ.differ(link_proj, link_proj)
+    assert result["equal"] is True, result
+    assert result["counts"]["a"] > 0
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

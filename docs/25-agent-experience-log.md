@@ -1014,3 +1014,23 @@ ENFORCED-RULES.md + AGENTS.md index. Dispositioned under R-2:
   instead of silence; foreign-cwd default-root verify tested.
 - Helper wrappers delegation pinned by behavioral equivalence test.
 418 tests green.
+
+
+## 2026-12-26 — Round-15 re-review: 0 P1 fifth time; bench shape gate
+
+**What happened.** Fifteenth review of 4eeb43a: PARTIAL, 0 P1 / 0 P2 /
+3 P3. Probes re-run verbatim first: bench CLI on a top-level-list
+scenario tracebacked AND created the project dir (mutation before
+crash); README contained zero "quiesc" hits despite docs25 claiming
+the precondition documented. Dispositioned under R-2/R-12, fixed:
+
+- Bench shape pre-validation (_validate_scenario_shape) runs BEFORE
+  TxLog.open: non-object scenarios, non-list steps, and missing
+  required step keys are INVALID_REQUEST with no project created —
+  closing the mutation-then-crash class at the source, not the CLI.
+- Differ master key now copied from the LINK side (TxLog's key
+  location), wal still beside the resolved db target; symlinked-db
+  differ test with orphaned db + link-side key passes end-to-end.
+- interop README procedure now states the quiesced precondition
+  (stop writers / close log before differ), grep-pinned by test.
+421 tests green.

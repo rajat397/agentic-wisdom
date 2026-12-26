@@ -6,7 +6,7 @@ or freshness - the thing a memory product degrades to without authority.
 """
 
 from ..canonical import canonical_bytes
-from ..errors import WisdomError
+from ..errors import INVALID_REQUEST, WisdomError
 from ..ops import checkpoint, commit, handoff, recall
 from ..paging import freshness_of, word_tokens
 from ..txlog import TxLog, utc_now
@@ -24,8 +24,33 @@ def _envelope(session, harness, **extra):
     return req
 
 
+def _validate_scenario_shape(scenario):
+    """Shape gate before any project mutation (R14 F2): malformed
+    scenarios are INVALID_REQUEST, never tracebacks or partial writes."""
+    if not isinstance(scenario, dict):
+        raise WisdomError(INVALID_REQUEST, "scenario must be a JSON object")
+    steps = scenario.get("steps", [])
+    if not isinstance(steps, list):
+        raise WisdomError(INVALID_REQUEST, "scenario steps must be a list")
+    required = {"checkpoint": ("channel", "observations"),
+                  "recall": ("query", "budget"),
+                  "commit": ("action", "target_rung")}
+    for i, step in enumerate(steps):
+        if not isinstance(step, dict):
+            raise WisdomError(INVALID_REQUEST, f"step {i} must be an object")
+        for kind, keys in required.items():
+            if kind in step:
+                body = step[kind]
+                if not isinstance(body, dict) or any(k not in body for k in keys):
+                    raise WisdomError(
+                        INVALID_REQUEST,
+                        f"step {i} {kind} requires keys {keys}")
+                break
+
+
 def run_scenario(scenario, project_dir, now=None, session="session:bench",
                  harness="opencode"):
+    _validate_scenario_shape(scenario)
     now = now or utc_now()
     log = TxLog.open(project_dir)
     deliveries, promoted, rejected, handoffs = [], [], [], []

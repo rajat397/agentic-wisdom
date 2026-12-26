@@ -56,7 +56,9 @@ def projections(project_dir):
             if not wal.is_file():
                 raise ValueError(f"non-regular wal entry at {wal}")
             shutil.copy2(wal, dest_dir / (db.name + "-wal"))
-        master = real_db.parent / "keys" / "master.key"
+        # Master key lives beside the PROJECT (link side), matching
+        # TxLog/keys.py — not beside a symlinked db target (R14 F3).
+        master = db.parent / "keys" / "master.key"
         if master.is_file():
             (dest_dir / "keys").mkdir(parents=True, exist_ok=True)
             shutil.copy2(master, dest_dir / "keys" / "master.key")

@@ -30,7 +30,9 @@ python3 interop/differ.py <B> <C>   # exit 0 iff equal
 The differ is read-only and fail-closed: it copies each log to a
 throwaway location before opening (originals never mutated, missing
 paths never created), and missing/corrupt projects yield
-`{"equal": false, "error": ...}` with exit 1. Projection fields are
+`{"equal": false, "error": ...}` with exit 1. Precondition: quiesced
+logs — stop writers / close the log before running differ; the copy is
+point-in-time, not a live snapshot. Projection fields are
 exactly `canonical_projections`' — `(e, a, v, valid_from, valid_to,
 trust, rung, provenance_digest, conflicted)`. Freshness state and
 `parent_tx` linkage are not in the projection; they are covered by the
