@@ -581,6 +581,88 @@ def test_bench_cli_nan_rejected_at_load(tmp_path):
     assert not proj.exists()
 
 
+def _checkpoint_cli(project, payload):
+    return _cli("checkpoint", "--project", str(project), "--json",
+                inp=payload if isinstance(payload, str) else json.dumps(payload))
+
+
+def test_ops_checkpoint_garbage_temporal_rejected(project):
+    """Ops boundary rejects unparseable valid_from (R18 F1, all entry points)."""
+    _cli("init", "--project", str(project))
+    r = _checkpoint_cli(project, {
+        "protocol_version": "0.1", "idempotency_key": "r18-garbaget-1",
+        "project_id": "project:test", "session_id": "session:t",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:x", "a": "wisdom.fact.claim", "v": "y",
+                          "valid_from": "not-a-date"}]})
+    assert r.returncode != 0
+    assert "Traceback" not in r.stderr
+    assert json.loads(r.stdout)["error"]["code"] == "WISDOM_E_INVALID_REQUEST"
+
+
+def test_ops_checkpoint_nan_rejected(project):
+    """NaN observation values are INVALID_REQUEST, never tracebacks (R18 F2)."""
+    _cli("init", "--project", str(project))
+    raw = ('{"protocol_version":"0.1","idempotency_key":"r18-nancp-001",'
+           '"project_id":"project:test","session_id":"session:t",'
+           '"harness":{"id":"opencode","version":"1"},"boundary":"stop",'
+           '"channel":"user_message","observations":[{"e":"fact:x",'
+           '"a":"wisdom.fact.claim","v":NaN}]}')
+    r = _checkpoint_cli(project, raw)
+    assert r.returncode != 0
+    assert "Traceback" not in r.stderr
+    assert json.loads(r.stdout)["error"]["code"] == "WISDOM_E_INVALID_REQUEST"
+
+
+def test_run_scenario_direct_nan_rejected_preopen(project):
+    """Direct-API NaN fails in the validator walk before any project (R18 F2)."""
+    import pytest
+
+    from wisdom.bench import run_scenario
+    from wisdom.errors import WisdomError
+
+    with pytest.raises(WisdomError) as ei:
+        run_scenario({"steps": [{"checkpoint": {
+            "channel": "user_message",
+            "observations": [{"e": "fact:x", "a": "wisdom.fact.claim",
+                              "v": (float("nan"),)}]}}]}, project / "nope")
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    assert not (project / "nope").exists()
+
+
+def test_bench_cli_1e999_rejected(tmp_path):
+    """Exponent-overflow numbers rejected at load (R18 F3)."""
+    sc = tmp_path / "big.json"
+    sc.write_text('{"steps":[{"checkpoint":{"channel":"user_message",'
+                  '"observations":[{"e":"fact:x","a":"wisdom.fact.claim",'
+                  '"v":1e999}]}}]}')
+    proj = tmp_path / "proj-big"
+    r = _cli("bench", "--project", str(proj), "--scenario", str(sc))
+    assert r.returncode != 0
+    assert "Traceback" not in r.stderr
+    assert json.loads(r.stdout)["error"]["code"] == "WISDOM_E_INVALID_REQUEST"
+    assert not proj.exists()
+
+
+def test_mcp_nan_line_is_parse_error_not_crash(project):
+    """MCP stdio: NaN literal in a message -> JSON-RPC parse error, server lives (R18 F2)."""
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "wisdom", "serve", "--mcp", "stdio",
+         "--project", str(project)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        proc.stdin.write('{"jsonrpc":"2.0","id":1,"method":"tools/call",'
+                         '"params":{"name":"checkpoint","arguments":{"v":NaN}}}\n')
+        proc.stdin.flush()
+        resp = json.loads(proc.stdout.readline())
+        assert "error" in resp, resp
+        assert proc.poll() is None  # still alive after the malformed line
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=10)
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

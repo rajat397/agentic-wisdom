@@ -16,6 +16,7 @@ import tempfile
 from pathlib import Path
 
 from . import ops as _ops
+from .canonical import reject_nonfinite_constant, strict_float
 from .errors import PROJECT_NOT_FOUND, TARGET_NOT_FOUND, WisdomError
 from .txlog import TxLog
 
@@ -113,7 +114,8 @@ def serve_stdio(project_dir):
             if not line:
                 continue
             try:
-                msg = json.loads(line)
+                msg = json.loads(line, parse_constant=reject_nonfinite_constant,
+                                 parse_float=strict_float)
             except Exception:  # noqa: BLE001 - parse errors are JSON-RPC errors
                 try:
                     _error(None, -32700, "parse error")

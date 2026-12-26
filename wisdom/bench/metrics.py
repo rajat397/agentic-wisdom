@@ -12,7 +12,7 @@ import re
 import sqlite3
 from pathlib import Path
 
-from ..canonical import canonical_bytes
+from ..canonical import canonical_bytes, reject_nonfinite_constant, strict_float
 from ..paging import fts_query
 from ..txlog import TxLog, utc_now
 
@@ -228,7 +228,11 @@ def baseline_deliveries(log, queries):
 
 
 def _reject_constant(c):
-    raise ValueError(f"non-finite JSON constant: {c}")
+    return reject_nonfinite_constant(c)
+
+
+def _strict_float(s):
+    return strict_float(s)
 
 
 def load_scenario_jsonl(path):
@@ -236,7 +240,8 @@ def load_scenario_jsonl(path):
     for line in Path(path).read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
-        obj = json.loads(line, parse_constant=_reject_constant)
+        obj = json.loads(line, parse_constant=_reject_constant,
+                         parse_float=_strict_float)
         if "ground_truth" in obj:
             ground_truth.update(obj["ground_truth"])
         elif "name" in obj and "steps" not in obj and len(obj) == 1:

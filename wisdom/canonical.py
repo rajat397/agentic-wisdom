@@ -11,6 +11,19 @@ import unicodedata
 from decimal import Decimal
 
 
+def reject_nonfinite_constant(c):
+    """json parse_constant hook: NaN/Infinity literals are not valid JSON here."""
+    raise ValueError(f"non-finite JSON constant: {c}")
+
+
+def strict_float(s):
+    """json parse_float hook: exponent overflow to inf is rejected at load."""
+    v = float(s)
+    if not math.isfinite(v):
+        raise ValueError(f"non-finite JSON number: {s}")
+    return v
+
+
 def _normalize(value):
     """Apply NFC to every string (keys included); leave other JSON types alone."""
     if isinstance(value, str):

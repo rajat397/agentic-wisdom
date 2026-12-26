@@ -1096,3 +1096,25 @@ tracebacks post-open. Dispositioned under R-2/R-12, class fixes:
 - Validator docstring scope narrowed honestly (enumerated checks
   pre-open; deeper ops validation post-open WisdomError).
 430 tests green.
+
+
+## 2026-12-26 — Round-19 re-review: 0 P1 eighth time; ops-boundary gates
+
+**What happened.** Nineteenth review of c68d60c: PARTIAL, 0 P1 / 2 P2 /
+2 P3 — both P2s were the same classes on non-bench entry points
+(probes re-run verbatim: garbage valid_from accepted rc0 via CLI
+checkpoint; NaN stdin tracebacks in canonical post-open). Class-level
+fixes at the SHARED boundaries (R-2, no bench-only patching):
+
+- ops._build_datoms now validates temporal fields (str + _parse_ts)
+  and finite observation values (recursive walk, depth-capped) for
+  ALL entry points (CLI, MCP, direct API, bench) — bench validator
+  temporal check retained as pre-open no-project guarantee.
+- Strict JSON numbers at every text boundary: canonical helpers
+  reject_nonfinite_constant + strict_float wired into CLI _request,
+  bench scenario loads (json+jsonl), and MCP stdio line parsing
+  (parse errors are JSON-RPC errors, server stays alive — tested).
+- Bench validator finite-walk now covers dict keys too; 1e999
+  exponent overflow rejected at load via parse_float.
+- Pins strengthened (extra-key log_head, symlink entity pre-close).
+435 tests green.

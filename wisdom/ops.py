@@ -130,6 +130,23 @@ def _validate_budget(budget, default_max=None):
     return max_tokens
 
 
+def _reject_nonfinite(v, _depth=0):
+    """Finite-number gate for observation values (R18 F2)."""
+    if _depth > 100:
+        raise WisdomError(INVALID_REQUEST, "observation value too deeply nested")
+    if isinstance(v, float):
+        import math
+        if not math.isfinite(v):
+            raise WisdomError(INVALID_REQUEST,
+                              "observation value must be a finite number")
+    elif isinstance(v, dict):
+        for _val in v.values():
+            _reject_nonfinite(_val, _depth + 1)
+    elif isinstance(v, (list, tuple)):
+        for _val in v:
+            _reject_nonfinite(_val, _depth + 1)
+
+
 def _build_datoms(req):
     channel = req.get("channel")
     if not channel:
@@ -147,6 +164,17 @@ def _build_datoms(req):
         if "e" not in obs or "a" not in obs or "v" not in obs:
             raise WisdomError(INVALID_REQUEST, "observation needs e, a, v")
         _validate_assertion(obs["e"], obs["a"], obs["v"])
+        # Shared write-boundary gates (R18 F1/F2): temporal strings must
+        # parse as timestamps and values must be finite — bench validator
+        # mirrors these pre-open, ops enforces for CLI/MCP/direct callers.
+        for _vf in ("valid_from", "valid_to"):
+            _vv = obs.get(_vf)
+            if _vv is not None and (not isinstance(_vv, str)
+                                    or _parse_ts(_vv) is None):
+                raise WisdomError(
+                    INVALID_REQUEST,
+                    f"observation {_vf} must be an ISO timestamp or null")
+        _reject_nonfinite(obs["v"])
         if obs["a"] == "wisdom.rung" and obs["v"] not in ("observation", "belief", "wisdom"):
             raise WisdomError(INVALID_REQUEST, f"invalid rung {obs['v']!r}")
         secret = find_secret(obs["v"])

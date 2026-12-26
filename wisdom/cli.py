@@ -115,8 +115,11 @@ def _adapter_dest(args):
 def _request(args):
     raw = sys.stdin.read()
     try:
-        req = json.loads(raw) if raw.strip() else {}
-    except json.JSONDecodeError as err:
+        from .canonical import reject_nonfinite_constant, strict_float
+
+        req = json.loads(raw, parse_constant=reject_nonfinite_constant,
+                         parse_float=strict_float) if raw.strip() else {}
+    except ValueError as err:
         raise WisdomError(INVALID_REQUEST, f"request is not JSON: {err}") from err
     if not isinstance(req, dict):
         raise WisdomError(INVALID_REQUEST, "request must be a JSON object")
@@ -169,11 +172,12 @@ def main(argv=None):
 
                     scenario = load_scenario_jsonl(args.scenario)
                 else:
-                    from .bench.metrics import _reject_constant
+                    from .bench.metrics import _reject_constant, _strict_float
 
                     scenario = json.loads(
                         open(args.scenario, encoding="utf-8").read(),
-                        parse_constant=_reject_constant)
+                        parse_constant=_reject_constant,
+                        parse_float=_strict_float)
             except OSError as err:
                 raise WisdomError(STORAGE, f"cannot read scenario: {err}")
             except (ValueError, TypeError, AttributeError) as err:
