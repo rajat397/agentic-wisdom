@@ -867,3 +867,29 @@ blocked; rename decision recorded in PROGRAM-STATE (candidate
 - F6: jsonschema declared as optional test extra; cross-check extended
   to fallback report.
 386 tests green.
+
+
+## 2026-12-26 — Round-10 re-review: 0 P1 again; boundary completion II
+
+**What happened.** Tenth review of 8180847: PARTIAL-equivalent FAIL with
+0 P1 (second consecutive), 4 P2 / 4 P3. Probes re-run verbatim first:
+empty reproduce_cmd -> partially_reproduced exit 0 (truthiness gate);
+non-string cmds -> P0 fallback (shlex AttributeError on 3.10);
+int commit 1234567 earns pin credit via stringification; value=1e400
+emits non-strict `Infinity` (strict consumers cannot parse report).
+Dispositioned under R-2, class fixes:
+
+- Supplied-vs-absent: reproduce_cmd/baseline_cmd gates are `is not None`
+  (empty string now reaches _run_reproduce -> P1 empty, exit 1).
+- Launch class closed: non-string cmd pre-check -> P1 unparsable;
+  subprocess (OSError, ValueError, IndexError) -> P1 launch; decode
+  errors split out as their own P1 claim (UnicodeDecodeError first).
+- Pin mistypes fail closed: non-string commit/sha become sentinels
+  ("<non-string commit>") failing hex/sha gates — no pin credit by
+  stringification (1234567 test).
+- Emit strictness: allow_nan=False on both dumps (non-finite evidence
+  routes to clean fallback); last-resort emission is a minimal
+  schema-valid constant; CI installs .[test] extra so the jsonschema
+  crosscheck actually runs there; main argv element-types guarded
+  (argparse exit-2 contract documented in README).
+391 tests green.

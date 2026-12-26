@@ -1075,10 +1075,10 @@ def test_fallback_params_sanitized(tmp_path):
     rep = mod.check_report(good, repro_command=123, commit=["x"],
                            corpus_sha256=999)
     assert rep["verdict"] == "invalid"
-    # Boundary-sanitized to safe strings (hex gate fails closed, R9 F1);
-    # schema-valid either way — evidence preserved, never a bare int/list.
-    assert rep["candidate"]["commit"] == "['x']"
-    assert rep["corpus"]["sha256"] == "999"
+    # Non-string pins become sentinels that fail their gates (R10 F3):
+    # schema-valid strings, verdict invalid, no pin credit by mistype.
+    assert rep["candidate"]["commit"] == "<non-string commit>"
+    assert rep["corpus"]["sha256"] == "<non-string sha>"
     assert _mini_validate(rep, schema) == []
 
 
@@ -1174,6 +1174,71 @@ def test_padded_dc100_scale_follows_raw_name(tmp_path):
     env["ci95"] = [0.0, 1.0]
     r = _run_audit({"metrics": [env]}, tmp_path)
     assert r.returncode == 0, r.stdout  # scale 1.0 for trailing-space name
+
+
+def test_empty_reproduce_cmd_is_p1_not_absent(tmp_path):
+    """Supplied-but-empty reproduce_cmd != absent: P1 + not_reproduced (R10 F1)."""
+    mod = _load_audit_module()
+    rep = mod.check_report(_good_results(), repro_command="probe",
+                           reproduce_cmd="")
+    assert rep["verdict"] == "not_reproduced"
+    assert any(f["severity"] == "P1" and "empty" in f["claim"]
+               for f in rep["findings"])
+    p = tmp_path / "results.json"
+    p.write_text(json.dumps(_good_results()))
+    r = subprocess.run([sys.executable, str(AUDIT), str(p),
+                        "--reproduce-cmd", ""],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 1
+    assert json.loads(r.stdout)["verdict"] == "not_reproduced"
+
+
+def test_nonstring_reproduce_cmd_p1(tmp_path):
+    """Non-string cmd types -> P1 unparsable, never P0 fallback (R10 F2)."""
+    mod = _load_audit_module()
+    for cmd in (["echo", "hi"], b"echo hi", 123, Path("echo")):
+        rep = mod.check_report(_good_results(), repro_command="probe",
+                               reproduce_cmd=cmd)
+        assert rep["verdict"] == "not_reproduced", (cmd, rep["verdict"])
+        assert any(f["severity"] == "P1" and "unparsable" in f["claim"]
+                   for f in rep["findings"]), rep["findings"]
+
+
+def test_int_commit_gets_no_pin_credit(tmp_path):
+    """Int commit stringifying to hex digits must not satisfy the pin (R10 F3)."""
+    mod = _load_audit_module()
+    res = {**_good_results(), "candidate_commit": "1234567"}
+    rep = mod.check_report(res, repro_command="probe", commit=1234567)
+    assert rep["verdict"] == "invalid"
+    assert any(f["severity"] == "P0" for f in rep["findings"])
+
+
+def test_infinity_evidence_strict_json(tmp_path):
+    """1e400 evidence must not emit non-strict Infinity tokens (R10 F4)."""
+    p = tmp_path / "inf.json"
+    p.write_text('{"metrics":[{"metric":"M1","value":1e400,"k":1,"n":4,'
+                 '"ci95":[0,1],"denominator":"d","weighting":"u",'
+                 '"versions":{"system":"s","harness":"h","model":"m"},'
+                 '"date":"2026-01-01"}]}')
+    r = subprocess.run([sys.executable, str(AUDIT), str(p)],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 1
+    assert "Traceback" not in r.stderr
+
+    def _boom(c):
+        raise ValueError(c)
+    report = json.loads(r.stdout, parse_constant=_boom)  # strict: no Infinity/NaN
+    assert report["verdict"] == "invalid"
+
+
+def test_nonutf8_repro_output_labeled_decode(tmp_path):
+    """Non-UTF8 child output claims decode failure, not launch failure (R10 F8)."""
+    mod = _load_audit_module()
+    script = tmp_path / "repro-nonutf8.py"
+    script.write_text("import sys\nsys.stdout.buffer.write(b'\\xff\\xfe')\n")
+    rep = mod.check_report(_good_results(), repro_command="probe",
+                           reproduce_cmd=f"{sys.executable} {script}")
+    assert any("decod" in f["claim"] for f in rep["findings"]), rep["findings"]
 
 
 def test_prereg_corpus_hash_mismatch_rejected(tmp_path):

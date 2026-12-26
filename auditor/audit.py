@@ -165,6 +165,11 @@ def _validate_envelope(env, repro):
 
 def _run_reproduce(cmd, seeds, repro):
     """Run cmd `seeds` times; return (values-by-metric, findings, ran_ok)."""
+    if not isinstance(cmd, str):
+        return {}, [_finding("P1", "ALL", "reproduction command unparsable",
+                             f"cmd type {type(cmd).__name__}",
+                             "reproduction command is a string argv",
+                             repro)], False
     try:
         argv = shlex.split(cmd)
     except (ValueError, TypeError) as err:
@@ -181,6 +186,12 @@ def _run_reproduce(cmd, seeds, repro):
         try:
             r = subprocess.run(argv, capture_output=True, text=True,
                                check=False, timeout=60)
+        except UnicodeDecodeError as err:
+            findings.append(_finding(
+                "P1", "ALL", "reproduction output not decodable as UTF-8",
+                {"argv": argv, "error": f"{type(err).__name__}: {err}"[:300]},
+                "reproduction output is valid UTF-8", repro))
+            return {}, findings, False
         except (OSError, ValueError, IndexError) as err:
             findings.append(_finding(
                 "P1", "ALL", "reproduction command failed to launch",
@@ -360,9 +371,12 @@ def check_report(results, *, repro_command, corpus=None, corpus_sha256=None,
     the impl rather than leaking non-strings into the report).
     """
     repro_s = _safe_str(repro_command)
-    sha_s = None if corpus_sha256 is None else _safe_str(corpus_sha256)
+    # Non-string pins become sentinels that fail their gates (R10 F3):
+    # an int commit stringifying to hex digits must not earn pin credit.
+    sha_s = None if corpus_sha256 is None else (
+        corpus_sha256 if isinstance(corpus_sha256, str) else "<non-string sha>")
     commit_s = commit if (commit is None or isinstance(commit, str)) \
-        else _safe_str(commit)
+        else "<non-string commit>"
     try:
         return _check_report_impl(
             results, repro_command=repro_s, corpus=corpus,
@@ -426,7 +440,7 @@ def _check_report_impl(results, *, repro_command, corpus=None, corpus_sha256=Non
 
     audited, metric_verdicts = {}, {}
     baseline_reproduced = None
-    if baseline is not None and baseline_cmd:
+    if baseline is not None and baseline_cmd is not None:
         bf, benvs = [], []
         bmetrics = baseline.get("metrics") if isinstance(baseline, dict) else None
         if not isinstance(bmetrics, list) or not bmetrics:
@@ -466,7 +480,7 @@ def _check_report_impl(results, *, repro_command, corpus=None, corpus_sha256=Non
         baseline_reproduced = False
 
     cand_findings = []
-    if reproduce_cmd and valid:
+    if reproduce_cmd is not None and valid:
         rf, audited = _reproduce_against(valid, reproduce_cmd, seeds, repro_command)
         cand_findings.extend(rf)
         findings.extend(rf)
@@ -533,7 +547,7 @@ def _check_report_impl(results, *, repro_command, corpus=None, corpus_sha256=Non
                 metric_verdicts[ident] = "mismatch"
             else:
                 metric_verdicts[ident] = "insufficient"
-        elif not reproduce_cmd:
+        elif reproduce_cmd is None:
             metric_verdicts[ident] = "insufficient"
         elif ident in audited and any(f.get("_identity") == ident
                                       for f in cand_findings):
@@ -546,17 +560,17 @@ def _check_report_impl(results, *, repro_command, corpus=None, corpus_sha256=Non
     all_n0 = bool(valid) and all(e["n"] == 0 for e in valid)
     if any(f["severity"] == "P0" for f in findings) or baseline_reproduced is False:
         verdict = "invalid"
-    elif reproduce_cmd and cand_findings:
+    elif reproduce_cmd is not None and cand_findings:
         verdict = "not_reproduced"
-    elif reproduce_cmd and pins_ok and all_n0:
+    elif reproduce_cmd is not None and pins_ok and all_n0:
         verdict = "partially_reproduced"
         findings.append(_finding(
             "P1", "ALL", "all metrics n=0: no evidence to reproduce",
             {"metrics": [e["metric"] for e in valid]},
             "at least one metric with n>0 reproduced", repro_command))
-    elif reproduce_cmd and pins_ok:
+    elif reproduce_cmd is not None and pins_ok:
         verdict = "reproduced"
-    elif reproduce_cmd:
+    elif reproduce_cmd is not None:
         verdict = "partially_reproduced"
         findings.append(_finding(
             "P1", "ALL",
@@ -628,6 +642,8 @@ def _check_report_impl(results, *, repro_command, corpus=None, corpus_sha256=Non
 def main(argv=None):
     try:
         argv = list(sys.argv[1:] if argv is None else argv)
+        if not all(isinstance(a, str) for a in argv):
+            argv = []  # non-str elements -> argparse usage error (exit 2)
     except Exception:
         argv = []  # uniterable argv -> argparse usage error (exit 2, documented)
     parser = argparse.ArgumentParser(prog="audit.py")
@@ -666,15 +682,21 @@ def main(argv=None):
     # Guarded emit (R7 F1): serialization inside the guard's protection;
     # ensure_ascii escapes lone surrogates instead of crashing print.
     try:
-        out = json.dumps(report, ensure_ascii=True, sort_keys=True)
+        out = json.dumps(report, ensure_ascii=True, sort_keys=True,
+                         allow_nan=False)
     except Exception as err:
         try:
             out = json.dumps(_fallback_report(
                 repro_command, err, corpus=args.corpus,
                 corpus_sha256=corpus_sha, commit=args.commit),
-                ensure_ascii=True, sort_keys=True)
+                ensure_ascii=True, sort_keys=True, allow_nan=False)
         except Exception:
-            out = '{"verdict": "invalid"}'  # last-resort constant emission
+            # Last-resort constant: minimal schema-valid report (R10 F6).
+            out = ('{"verdict":"invalid","corpus":{"id":null,"sha256":null},'
+                   '"candidate":{"commit":null,"system":null},"metrics":[],'
+                   '"baseline_reproduced":null,"leakage_checks":[],'
+                   '"findings":[],"disputes":[],'
+                   '"environment":{"hardware":"","versions":{},"date":null}}')
         report = {"verdict": "invalid"}
     try:
         sys.stdout.write(out + "\n")
