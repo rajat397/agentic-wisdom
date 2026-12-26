@@ -35,10 +35,12 @@ forget       expire, redact, and prove erasure
 
 ## Status (honest)
 
-Pre-code protocol work plus a working Python slice: the five ops over an
-append-only bitemporal SQLite log, trust by channel, budgeted paging,
-conflict detection, as-of queries, signed cursors, an opencode adapter
-installed and dogfooding, and 45 tests. No public release yet.
+Working reference implementation: the five ops over an append-only
+bitemporal SQLite log (encrypted at rest), trust by channel, budgeted
+paging, conflict detection, as-of queries, signed cursors, portability
+export/import with offline verification, MCP stdio server, opencode and
+Claude Code hook adapters, and 304 tests. Public repo and Pages live;
+no packaged release yet (WP12).
 
 ## Start here
 

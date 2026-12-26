@@ -205,10 +205,29 @@ def rank_candidates(deliverable, eff, conflicts, limit=None):
             if c["did"] in _hit:
                 continue
             _tail.append(((-base_final(c, rung), c["did"]), c, rung))
+        _kept = list(selected)
         for _key, c, rung in sorted(_tail):
-            c["final_score"] = round(base_final(c, rung), 6)
-            c["redundancy"] = _red.get(c["did"], 0.0)
+            if c["did"] not in _sh_cache:
+                _sh_cache[c["did"]] = shingles(c["delivered"])
+            _sh = _sh_cache[c["did"]]
+            _red_t, _hit_t = 0.0, False
+            for _sdid, _ssh, _sothers in _kept:
+                _j = jaccard(_sh, _ssh)
+                _red_t = max(_red_t, _j)
+                _opp = (c["did"] in _sothers or _sdid in
+                        (conflicts.get(c["did"], {}).get("other_datom_ids") or []))
+                if _j >= 0.9 and not _opp:
+                    _hit_t = True
+            if _hit_t:
+                if c["did"] not in _hit:
+                    _hit.add(c["did"])
+                    deduped += 1
+                continue
+            c["final_score"] = round(base_final(c, rung) - _W_DUP * _red_t, 6)
+            c["redundancy"] = _red_t
             ranked.append((c, rung))
+            _kept.append((c["did"], _sh,
+                          conflicts.get(c["did"], {}).get("other_datom_ids") or []))
     return ranked, deduped
 
 

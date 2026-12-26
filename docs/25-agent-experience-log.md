@@ -487,3 +487,31 @@ migration early-return skipping backfill), redacted blobs still exported
 and tail dedupe missing. All fixed TDD-first together with WP10a bench
 metrics (M1/M2/M5/M6 + envelope/Wilson/JSONL/plain-FTS baseline; M3/M4/M7/M8
 remain WP10b). Crash-resume verified: HEAD==origin, 300 tests green.
+
+
+**Re-review addendum (fix batch `425f4c6` + deferred closures + WP9).**
+PARTIAL again: 2 P1 (legacy DBs could not open — index built before the
+column existed; redacted blobs still exported because refs were collected
+after key destruction), 5 P2 (dry-run repeat destroyed keys via heal;
+lease scope half-sound vs tokenless writers; tail dedupe missing for
+tail-vs-tail; record_outcome transaction/linkage defects; measure missing
+decision counters), 2 P3 bundles (stale README/docs counts, TS pid cache +
+structured output, master race, unbound resources, wheel exactness).
+All fixed TDD-first; lease scope decision recorded as multi-step ops
+fenced, single-append ops tokenless-legal per §12.3 text. WP10a bench
+metrics (M1/M2/M5/M6) landed alongside. Tests green at commit time (see
+PROGRAM-STATE count).
+
+
+**Fix-batch re-review addendum (commits `3a2ce6f`..`425f4c6` + deferred closures).**
+The re-review of the unreviewed fix range found: pre-`v_hash` databases
+could not open (index built before the column existed, migration
+early-return skipping backfill); redacted blobs still exported (refs
+collected after key destruction); dry-run repeat path healing keys;
+TS adapter never marking exposure (WP9 counters dead for opencode);
+snapshot-inconsistent exports; flattened tail dedupe; stale README/docs
+counts. All fixed TDD-first. WP10b then landed M3/M4/M7/M8 metric
+functions (scripted-counterfactual DC100/RC100, rubric handoff success,
+promotion rates, wisdom share) with the v1 envelope/Wilson machinery.
+Crash-resume verified tree == origin before resuming. Tests green at
+commit time (see PROGRAM-STATE count).

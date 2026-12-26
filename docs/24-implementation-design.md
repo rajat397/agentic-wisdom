@@ -391,7 +391,8 @@ Tick per package: RED test seen failing → implementation → full suite green
 - [ ] **WP7** Second harness: Claude hooks (⛔ consent) · A→B→A demo · opencode spawn+tool-output · brief identity line · fallback resolved (DD-3). *R1 gate evidence.* (Code+tests+demo landed and Claude hooks installed 2026-12-25 (backup kept); live Claude session showing the brief still pending — tick stays open until then.)
 - [x] **WP8** MCP+admin: stdio server 5 tools/4 resources · CLI parity · serve/rebuild/profile/adapter-install. *C-901–905/103/706.* (Landed 2026-12-25; HTTP transport optional per §14.2, not built.)
 - [x] **WP9** Outcome loop: audit v2 assignment≠exposure · outcome↔decision links · §20.3 measure · Q6/Q7/Q8 interim reads. *(dogfood week runs parallel from WP0)* (Landed 2026-12-25: audit v2 + exposure/outcome linkage + hook exposure marking + §20.3 counters with explicit unavailable set; Q6/Q7/Q8 interim reads remain dogfood-calendar items.)
-- [ ] **WP10** Bench v1: JSONL+ground-truth apparatus · plain-FTS baseline · M1/M2/M5/M6 (a) · M3/M4/M7/M8 (b) · corpora+licenses (c). *R2 gate decidable.*
+- [x] **WP10** Bench v1: JSONL+ground-truth apparatus · plain-FTS baseline · M1/M2/M5/M6 (a) · M3/M4/M7/M8 (b) · corpora+licenses (c). *R2 gate decidable.*
+ (Landed 2026-12-25: apparatus + M1–M8 metrics with §16.1 envelopes; corpora/publication remain WP10c through WP11 auditor.)
 - [ ] **WP11** Auditor: separate-context agent · pre-registration hashes · seeded-artifact acceptance · first report published w/ negatives. ⛔ auditor ≠ implementer.
 - [ ] **WP12** Distribution prep: server.json · CONTRIBUTING · awesome-wisdom seed · 60s demo · one-command install test. ⛔ publication per-channel consent.
 - [ ] **WP13** Neutrality: third-party conformance runner · C-803 both ways · venue drafts. ⛔ external names need consent; gate judged late.

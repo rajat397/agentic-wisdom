@@ -55,7 +55,7 @@ function call(directory: string, op: string, sessionID: string, request: unknown
   }
 }
 
-const briefs = new Map<string, string>()
+const briefs = new Map<string, { text: string; ids: string[] }>()
 const lastPrompt = new Map<string, string>()
 const pidCache = new Map<string, string>()
 
@@ -86,6 +86,17 @@ function baseRequest(directory: string, sessionID: string, key: string) {
   }
 }
 
+function recordExposure(directory: string, sessionID: string, ids: string[]) {
+  if (!ids.length) return
+  try {
+    execFileSync(CLI, ["record-exposure", "--project", directory,
+      "--session", sessionID, ...ids.flatMap((d) => ["--datom", d])],
+      { timeout: TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] })
+  } catch (e: any) {
+    log(`record-exposure failed: ${e?.message ?? e}`)
+  }
+}
+
 function primeBrief(directory: string, sessionID: string, query: string, allowEmpty = true) {
   try {
     if (!query.trim()) return
@@ -101,7 +112,8 @@ function primeBrief(directory: string, sessionID: string, query: string, allowEm
     const head = typeof page?.log_head === "string" ? page.log_head.slice(0, 12) : "?"
     const identity = `${BRIEF_MARK} ${resolvePid(directory, sessionID)} head:${head} unit:approx:chars/4`
     const body = items.length ? items.map((i: any) => i.text).join("\n") : "memory empty"
-    briefs.set(sessionID, `${identity}\n${body}`)
+    briefs.set(sessionID, { text: `${identity}\n${body}`,
+      ids: items.map((i: any) => i.datom_ids?.[0]).filter(Boolean) })
     log(`brief primed for ${sessionID}: ${items.length} item(s)`)
   } catch (e: any) {
     log(`primeBrief error: ${e?.message ?? e}`)
@@ -183,7 +195,10 @@ export const WisdomOpencode: Plugin = async ({ directory }) => {
           if (prompt) primeBrief(directory, sessionID, prompt)
         }
         const brief = briefs.get(sessionID)
-        if (brief) output.system.push(brief)
+        if (brief) {
+          output.system.push(brief.text)
+          if (brief.ids.length) recordExposure(directory, sessionID, brief.ids)
+        }
       } catch (e: any) {
         log(`system.transform error: ${e?.message ?? e}`)
       }

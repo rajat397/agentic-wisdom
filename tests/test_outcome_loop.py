@@ -218,3 +218,46 @@ def test_measure_decision_counters(project):
     assert m["decisions_linked"] >= 1
     assert m["decision_changed"] >= 1
     assert "decision_outcomes" not in m["unavailable"]
+
+
+def test_outcome_cross_session_rejected(project):
+    log = TxLog.open(project)
+    tid = _seed(log)
+    recall(log, _recall_req(), now=NOW)
+    record_exposure(log, "session:test", [tid])
+    receipt = commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp9-commit-006",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "record_decision",
+        "targets": [{"e": "decision:oc5", "a": "wisdom.fact.claim", "v": "use 8443"}],
+        "rationale": "outcome test",
+    }, now=NOW)
+    with pytest.raises(WisdomError):
+        record_outcome(log, "session:other", [tid],
+                       receipt["committed"][0]["datom_id"], "changed")
+
+
+def test_measure_shredded_rung_no_crash(project):
+    log = TxLog.open(project)
+    tid = _seed(log)
+    commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp9-commit-007",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [tid], "target_rung": "belief",
+        "rationale": "test",
+    }, now=NOW)
+    (rid,) = log.conn.execute(
+        "SELECT id FROM datom WHERE a='wisdom.rung'").fetchone()
+    from wisdom.ops import forget as _forget
+    _forget(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp9-forget-007",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "mode": "shred", "reason_code": "user_request",
+        "selectors": {"datom_ids": [rid]},
+        "authorization": {"principal": "user:rajat", "role": "owner"},
+    }, now=NOW)
+    m = measure(log)
+    assert isinstance(m["rungs"], dict)

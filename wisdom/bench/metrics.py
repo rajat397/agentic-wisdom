@@ -237,3 +237,96 @@ def load_scenario_jsonl(path):
         else:
             steps.append(obj)
     return {"name": name, "steps": steps, "ground_truth": ground_truth}
+
+
+def dc100(records):
+    """M4 DC100/RC100 (16.5). Records are scripted-counterfactual outcomes:
+    each carries tokens + changed/regressing flags from a removal rerun."""
+    total = sum(r.get("tokens", 0) for r in records)
+    changed = sum(1 for r in records if r.get("changed"))
+    regressing = sum(1 for r in records if r.get("regressing"))
+    dc = metric_envelope("M4-DC100", 100.0 * changed / total if total else 0.0,
+                         k=changed, n=total,
+                         denominator="exposed tokens",
+                         weighting="scripted-counterfactual")
+    dc["ci95"] = [round(x * 100.0, 6) for x in dc["ci95"]]
+    rc = metric_envelope("M4-RC100", 100.0 * regressing / total if total else 0.0,
+                         k=regressing, n=total,
+                         denominator="exposed tokens",
+                         weighting="scripted-counterfactual")
+    rc["ci95"] = [round(x * 100.0, 6) for x in rc["ci95"]]
+    return dc, rc
+
+
+def handoff_success(text, rubric_terms, token_budget):
+    """M3 rubric check (16.4): all terms must survive budget truncation."""
+    from ..paging import estimate_tokens
+
+    truncated = text[: token_budget * 4]
+    met = [t for t in rubric_terms if t in truncated]
+    return {"success": len(met) == len(rubric_terms),
+            "terms_met": len(met), "terms_total": len(rubric_terms),
+            "terms_missing": [t for t in rubric_terms if t not in truncated],
+            "tokens": estimate_tokens(text)}
+
+
+def promotion_rates(log):
+    """M7 rates from the log (16.8): PromR/CorrR/DemR with denominators."""
+    promotions = beliefs = demotions = 0
+    prev_rung = {}
+    corrective = 0
+    for did, ctext in log.conn.execute(
+            "SELECT id, content FROM datom WHERE a='wisdom.rung' ORDER BY tx_seq"):
+        v = log.plain_content(ctext, did).get("v")
+        e = log.plain_content(ctext, did).get("e")
+        if v in ("belief", "wisdom"):
+            promotions += 1
+            if v == "belief":
+                beliefs += 1
+        if v == "observation" and prev_rung.get(e) in ("belief", "wisdom"):
+            demotions += 1
+        prev_rung[e] = v
+    corrective += log.conn.execute(
+        "SELECT count(*) FROM datom WHERE op='retract'").fetchone()[0]
+    corrective += log.conn.execute(
+        "SELECT count(*) FROM datom WHERE a='wisdom.supersedes'").fetchone()[0]
+    for (ptext,) in log.conn.execute(
+            "SELECT provenance FROM datom WHERE op='assert'"):
+        try:
+            ch = json.loads(ptext).get("channel")
+        except Exception:  # noqa: BLE001 - corrupt provenance counts as unchanneled
+            ch = None
+        if ch == "user_correction":
+            corrective += 1
+    eligible = log.conn.execute(
+        "SELECT count(*) FROM datom WHERE op='assert' AND a='wisdom.fact.claim'"
+    ).fetchone()[0]
+    prom_r = metric_envelope(
+        "M7-PromR", promotions / eligible if eligible else 0.0,
+        k=promotions, n=eligible,
+        denominator="observation asserts (precondition proxy)")
+    corr_r = metric_envelope(
+        "M7-CorrR", corrective / beliefs if beliefs else 0.0,
+        k=corrective, n=beliefs,
+        denominator="beliefs promoted in window")
+    dem_r = metric_envelope(
+        "M7-DemR", demotions / beliefs if beliefs else 0.0,
+        k=demotions, n=beliefs,
+        denominator="beliefs promoted in window")
+    return {"promotions": promotions, "prom_r": prom_r, "corr_r": corr_r,
+            "dem_r": dem_r, "demotions": demotions,
+            "corrective_events": corrective}
+
+
+def wisdom_share(records):
+    """M8 (16.9): among decision-changing records, share by rung."""
+    changed = [r for r in records if r.get("changed")]
+    total = len(changed)
+    out = {}
+    for rung in ("observation", "belief", "wisdom"):
+        k = sum(1 for r in changed if r.get("rung") == rung)
+        env = metric_envelope(f"M8-{rung}", k / total if total else 0.0,
+                              k=k, n=total,
+                              denominator="decision-changing recalls")
+        out[rung] = env
+    return out

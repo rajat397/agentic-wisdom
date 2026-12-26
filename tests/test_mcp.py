@@ -316,3 +316,8 @@ def test_invalid_param_types(client):
     assert r["error"]["code"] == -32602
     r = client.call("resources/read", {"uri": 123})
     assert r["error"]["code"] == -32602
+
+
+def test_resources_list_unbound_empty(project, client):
+    r = client.call("resources/list")
+    assert r["result"]["resources"] == []

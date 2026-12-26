@@ -94,6 +94,9 @@ def export_log(log, out_dir):
     try:
         _snap_seq = log.conn.execute(
             "SELECT COALESCE(MAX(tx_seq), 0) FROM tx").fetchone()[0]
+        _blob_src0 = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256"
+        _snap_blobs = ({p.name for p in _blob_src0.iterdir() if p.is_file()}
+                       if _blob_src0.exists() else set())
         out = Path(out_dir)
         out.mkdir(parents=True, exist_ok=True)
         _holds = sorted(k[len("legal_hold:"):] for (k,) in log.conn.execute(
@@ -101,7 +104,8 @@ def export_log(log, out_dir):
         _redacted_ids = set()
         _ref_all = set()
         for _did9, _vtext in log.conn.execute(
-                "SELECT id, v_json FROM datom WHERE op='redact'"):
+                "SELECT id, v_json FROM datom WHERE op='redact' AND tx_seq <= ?",
+                (_snap_seq,)):
             try:
                 _pv9 = log.plain_v(json.loads(_vtext), _did9)
             except WisdomError:
@@ -168,7 +172,7 @@ def export_log(log, out_dir):
         if blob_src.exists():
             dest = out / "blobs" / "sha256"
             dest.mkdir(parents=True, exist_ok=True)
-            for name in sorted(p.name for p in blob_src.iterdir() if p.is_file()):
+            for name in sorted(_snap_blobs):
                 if name in _ref_all and name not in _keep_blobs:
                     continue  # referenced only by erased datoms: stays out (11.3)
                 shutil.copy2(blob_src / name, dest / name)

@@ -669,3 +669,34 @@ def test_tail_dedupe_across_pages(project):
     assert cursor is None
     # shared pair collapses across the page boundary too
     assert sum(1 for t in seen if t.startswith("port shared")) == 1
+
+
+def test_tail_dedupe_when_unique_ranks_first(project):
+    log = TxLog.open(project)
+    _seed(log, text="port wisdom unique fact", key="td9", entity="fact:td9")
+    # promote unique to wisdom so greedy picks it first under max_items=1
+    from wisdom.ops import commit as _commit
+    _tid = log.conn.execute(
+        "SELECT id FROM datom WHERE e='fact:td9'").fetchone()[0]
+    _commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-tail-commit-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [_tid], "target_rung": "wisdom",
+        "owner": "user:you", "rationale": "test",
+    }, now=NOW)
+    _shared = "port shared " + " ".join(f"w{i}" for i in range(19))
+    _seed(log, text=_shared, key="td10", entity="fact:td10")
+    _seed(log, text=_shared + " extra", key="td11", entity="fact:td11")
+    seen, cursor, pages = [], None, 0
+    while pages < 6:
+        page = _recall(log, "port",
+                       idempotency_key=f"wp4-tail2-{pages:03d}",
+                       budget={"max_tokens": 2000, "max_items": 1},
+                       cursor=cursor)
+        pages += 1
+        seen += [i["text"] for i in page["items"]]
+        cursor = page["cursor"]
+        if cursor is None:
+            break
+    assert sum(1 for t in seen if t.startswith("port shared")) == 1
