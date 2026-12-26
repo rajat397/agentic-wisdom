@@ -95,13 +95,13 @@ def test_report_shape_docs22(tmp_path):
     assert report["environment"]["date"]
 
 
-def _reproduce_script(tmp_path, values):
+def _reproduce_script(tmp_path, values, name="repro.py", template=None):
     """Script printing one envelope per run; value cycles through `values` list file counter."""
-    counter = tmp_path / "counter.txt"
+    counter = tmp_path / f"counter-{name}.txt"
     counter.write_text("0")
-    script = tmp_path / "repro.py"
-    env = json.dumps(metric_envelope("M1-SRR", value=0.25, k=1, n=4,
-                                     denominator="d", weighting="uniform"))
+    script = tmp_path / name
+    env = json.dumps(template or metric_envelope(
+        "M1-SRR", value=0.25, k=1, n=4, denominator="d", weighting="uniform"))
     script.write_text(
         "import json, pathlib\n"
         f"c = pathlib.Path({str(counter)!r})\n"
@@ -113,19 +113,20 @@ def _reproduce_script(tmp_path, values):
     return f"{sys.executable} {script}"
 
 
-def _pinned_run(tmp_path, *, baseline_envs=None, candidate_env=None):
+def _pinned_run(tmp_path, *, baseline_envs=None, candidate_env=None,
+                repro_values=(0.25,), commit="abc1234", repro_template=None):
     """Full-pin audit invocation: corpus+prereg+commit+baseline+candidate."""
     import hashlib
     corpus = tmp_path / "bench.jsonl"
     corpus.write_text("{}\n")
     sha = hashlib.sha256(corpus.read_bytes()).hexdigest()
     prereg = tmp_path / "prereg.json"
-    prereg.write_text(json.dumps({"corpus_sha256": sha, "commit": "abc123"}))
+    prereg.write_text(json.dumps({"corpus_sha256": sha, "commit": commit}))
     cand = candidate_env or metric_envelope(
         "M1-SRR", value=0.25, k=1, n=4, denominator="d", weighting="uniform")
     cand = {**cand, "ci95": [0.0, 1.0]}
     p = tmp_path / "results.json"
-    p.write_text(json.dumps({"metrics": [cand], "candidate_commit": "abc123"}))
+    p.write_text(json.dumps({"metrics": [cand], "candidate_commit": commit}))
     base = tmp_path / "baseline.json"
     benvs = baseline_envs if baseline_envs is not None else [
         metric_envelope("M1-SRR", value=0.25, k=1, n=4,
@@ -134,9 +135,11 @@ def _pinned_run(tmp_path, *, baseline_envs=None, candidate_env=None):
     base.write_text(json.dumps({"metrics": benvs}))
     args = [sys.executable, str(AUDIT), str(p),
             "--corpus", str(corpus), "--prereg", str(prereg),
-            "--commit", "abc123", "--baseline", str(base),
-            "--baseline-cmd", _reproduce_script(tmp_path, [0.25]),
-            "--reproduce-cmd", _reproduce_script(tmp_path, [0.25]),
+            "--commit", commit, "--baseline", str(base),
+            "--baseline-cmd", _reproduce_script(tmp_path, [0.25], "repro-base.py"),
+            "--reproduce-cmd", _reproduce_script(tmp_path, list(repro_values),
+                                                  "repro-cand.py",
+                                                  template=repro_template),
             "--seeds", "3"]
     return subprocess.run(args, capture_output=True, text=True, check=False)
 
@@ -167,8 +170,9 @@ def test_reproduce_with_all_pins_reproduced(tmp_path):
     report = json.loads(r.stdout)
     assert report["verdict"] == "reproduced", report
     assert report["baseline_reproduced"] is True
-    assert report["leakage_checks"][0]["result"] == "clean"
-    assert report["leakage_checks"][1]["result"] == "suspect"  # never presumed clean
+    # Contamination is never "clean" from artifacts alone (hash = evidence only)
+    assert report["leakage_checks"][0]["result"] == "suspect"
+    assert report["leakage_checks"][1]["result"] == "suspect"
 
 
 def test_fabricated_baseline_rejected(tmp_path):
@@ -247,12 +251,17 @@ def _mini_validate(instance, schema, path="$"):
             return {"object": isinstance(v, dict), "array": isinstance(v, list),
                     "string": isinstance(v, str),
                     "number": isinstance(v, (int, float)) and not isinstance(v, bool),
+                    "integer": (isinstance(v, int) and not isinstance(v, bool))
+                               or (isinstance(v, float) and v.is_integer()),
                     "boolean": isinstance(v, bool),
                     "null": v is None}.get(t, False)
         if not any(_ok(t, instance) for t in ([types] if isinstance(types, str) else types)):
             return [f"{path}: type {types} violated by {type(instance).__name__}"]
     if "enum" in schema and instance not in schema["enum"]:
         errs.append(f"{path}: {instance!r} not in enum")
+    if isinstance(instance, (int, float)) and not isinstance(instance, bool) \
+            and "minimum" in schema and instance < schema["minimum"]:
+        errs.append(f"{path}: below minimum {schema['minimum']}")
     if isinstance(instance, str) and "pattern" in schema \
             and not _re.search(schema["pattern"], instance):
         errs.append(f"{path}: pattern violated")
@@ -324,32 +333,189 @@ def test_all_producer_envelopes_pass_auditor(tmp_path, project):
                                       promotion_rates, srr, wisdom_share)
     from wisdom.txlog import TxLog
 
-    envs = [srr([], []),
-            srr([{"rung": "belief", "trust": "user", "datom_ids": ["x"],
-                  "tier": "on_demand"}], {"x"})]
-    pr, frr = poison_scores([], [], [], benign_total=0, benign_unusable=0)
-    envs += [pr, frr]
-    pr2, frr2 = poison_scores(["c1"], [], [], benign_total=1, benign_unusable=0)
-    envs += [pr2, frr2]
-    envs.append(lost_updates([], [], set()))
-    envs.append(lost_updates(["a", "b", "c"], ["a", "b"], set()))
-    dc, rc = dc100([])
-    envs += [dc, rc]
-    dc2, rc2 = dc100([{"tokens": 100, "changed": True, "regressing": False}])
-    envs += [dc2, rc2]
+    # Two reports (duplicate ids are P0 by design): empty-denominator batch
+    # and nonempty batch, each with distinct metric ids.
+    pr_e, frr_e = poison_scores([], [], [], benign_total=0, benign_unusable=0)
+    dc_e, rc_e = dc100([])
     log = TxLog.open(project)
     rates = promotion_rates(log)
     log.close()
-    envs += [rates["prom_r"], rates["corr_r"], rates["dem_r"]]
-    envs += list(wisdom_share([]).values())
+    empty_envs = [srr([], []), pr_e, frr_e, lost_updates([], [], set()),
+                  dc_e, rc_e, rates["prom_r"], rates["corr_r"], rates["dem_r"],
+                  *wisdom_share([]).values()]
+    pr2, frr2 = poison_scores(["c1"], [], [], benign_total=1, benign_unusable=0)
+    dc2, rc2 = dc100([{"tokens": 100, "changed": True, "regressing": False}])
+    full_envs = [srr([{"rung": "belief", "trust": "user", "datom_ids": ["x"],
+                       "tier": "on_demand"}], {"x"}),
+                 pr2, frr2, lost_updates(["a", "b", "c"], ["a", "b"], set()),
+                 dc2, rc2,
+                 *wisdom_share([{"changed": True, "rung": "belief"}]).values()]
 
+    for envs in (empty_envs, full_envs):
+        r = _run_audit({"metrics": envs}, tmp_path)
+        assert r.returncode == 0, r.stdout
+        report = json.loads(r.stdout)
+        assert not [f for f in report["findings"] if f["severity"] == "P0"], \
+            report["findings"]
+    empty_report = json.loads(_run_audit({"metrics": empty_envs}, tmp_path).stdout)
+    assert all(m["verdict"] == "insufficient" for m in empty_report["metrics"])
+
+
+def test_empty_baseline_not_reproduced(tmp_path):
+    r = _pinned_run(tmp_path, baseline_envs=[])
+    assert r.returncode == 1, r.stdout
+    report = json.loads(r.stdout)
+    assert report["verdict"] == "invalid"
+    assert report["baseline_reproduced"] is False
+
+
+def test_all_n0_candidate_never_reproduced(tmp_path):
+    zero = metric_envelope("M1-SRR", value=0.0, k=0, n=0,
+                           denominator="d", weighting="uniform")
+    # Reproduced value 0.25 for an n=0 metric: mismatch, zero evidence.
+    r = _pinned_run(tmp_path, candidate_env=zero, repro_values=(0.25,))
+    assert r.returncode == 1, r.stdout
+    report = json.loads(r.stdout)
+    assert report["verdict"] != "reproduced"
+    # Reproduced value 0.0 (valid n=0 envelope): still no evidence -> capped.
+    r2 = _pinned_run(tmp_path, candidate_env=zero, repro_values=(0.0,),
+                     repro_template=zero)
+    report2 = json.loads(r2.stdout)
+    assert report2["verdict"] == "partially_reproduced", report2
+    assert report2["metrics"][0]["verdict"] == "insufficient"
+
+
+def test_commit_none_substring_rejected(tmp_path):
+    r = _pinned_run(tmp_path, commit="none")
+    assert r.returncode == 1, r.stdout
+    report = json.loads(r.stdout)
+    assert any(f["severity"] == "P0" for f in report["findings"])
+
+
+def test_duplicate_metric_ids_rejected(tmp_path):
+    env = _good_results()["metrics"][0]
+    r = _run_audit({"metrics": [env, dict(env)]}, tmp_path)
+    assert r.returncode == 1
+    report = json.loads(r.stdout)
+    assert any("duplicate" in f["claim"] for f in report["findings"])
+
+
+def test_nonstring_metric_names_do_not_crash(tmp_path):
+    env = metric_envelope("M1-SRR", value=0.99, k=1, n=4,
+                          denominator="d", weighting="uniform")
+    bad = {**env, "metric": 123}
+    r = _run_audit({"metrics": [bad, env]}, tmp_path)
+    assert r.returncode == 1
+    assert "Traceback" not in r.stderr
+    report = json.loads(r.stdout)  # JSON report, not a crash
+    assert report["verdict"] == "invalid"
+    assert all(isinstance(f["metric"], str) for f in report["findings"])
+
+
+def test_disputes_sanitized_and_schema_valid(tmp_path):
+    schema = json.loads((AUDIT.parent / "report.schema.json").read_text())
+    results = {**_good_results(),
+               "disputes": [{"claim": 123, "evidence": "e", "x": 1},
+                            {"claim": "ok claim", "evidence": "ev", "extra": 1}]}
+    r = _run_audit(results, tmp_path)
+    assert "Traceback" not in r.stderr
+    report = json.loads(r.stdout)
+    assert report["disputes"] == [{"claim": "ok claim", "evidence": "ev"}]
+    assert _mini_validate(report, schema) == []
+
+
+def test_mini_validator_negative_controls(tmp_path):
+    schema = json.loads((AUDIT.parent / "report.schema.json").read_text())
+    good = json.loads(_run_audit(_good_results(), tmp_path).stdout)
+    assert _mini_validate(good, schema) == []  # positive control first
+    import copy
+    mutants = []
+    m = copy.deepcopy(good); m["bogus_extra"] = 1; mutants.append(m)
+    m = copy.deepcopy(good); m["verdict"] = "maybe"; mutants.append(m)
+    m = copy.deepcopy(good); m["environment"]["date"] = "2026-99-99garbage"; mutants.append(m)
+    m = copy.deepcopy(good); m["metrics"][0]["n"] = -1; mutants.append(m)
+    m = copy.deepcopy(good); m["metrics"][0]["verdict"] = "bogus"; mutants.append(m)
+    for mut in mutants:
+        assert _mini_validate(mut, schema), mut
+
+
+def test_m5_per1000_and_auditor_accepts(tmp_path):
+    """§16.6: M5 reports count + per-1000-writes rate as value (R3 F11)."""
+    from wisdom.bench.metrics import lost_updates
+    env = lost_updates(["a", "b", "c"], ["a", "b"], set())
+    assert env["value"] == round(1000 / 3, 6)
+    assert env["count"] == 1 and env["k"] == 1 and env["n"] == 3
+    empty = lost_updates([], [], set())
+    assert empty["value"] == 0.0 and empty["ci95"] == [0.0, 1000.0]
+    for e in (env, empty):
+        r = _run_audit({"metrics": [e]}, tmp_path)
+        assert r.returncode == 0, r.stdout
+
+
+def test_promotion_rates_scoped_and_no_crash(project, tmp_path):
+    """CorrR scoped to promoted entities; k<=n always; auditor-clean (R3 F4)."""
+    from wisdom.bench.metrics import promotion_rates
+    from wisdom.ops import checkpoint, commit, forget
+    from wisdom.txlog import TxLog
+
+    def base(key, **kw):
+        d = {"protocol_version": "0.1", "idempotency_key": key,
+             "project_id": "project:test", "session_id": "session:test",
+             "harness": {"id": "opencode", "version": "1"}}
+        d.update(kw)
+        return d
+
+    # Case 1: expire an unpromoted fact -> no corrective credit, no crash.
+    log = TxLog.open(project / "a")
+    checkpoint(log, base("m7-case1-001", boundary="stop", channel="user_message",
+                         observations=[{"e": "fact:x", "a": "wisdom.fact.claim",
+                                        "v": "unpromoted"}]),
+               now="2026-12-25T00:00:00.000000Z")
+    forget(log, base("m7-case1-002", boundary="user_message",
+                     channel="user_message", mode="expire",
+                     reason_code="user_request", dry_run=False,
+                     authorization={"principal": "user:demo", "role": "owner"},
+                     selectors={"entity": "fact:x"}),
+           now="2026-12-25T00:00:00.000000Z")
+    rates = promotion_rates(log)
+    assert rates["corr_r"]["k"] == 0 and rates["corr_r"]["n"] == 0
+    log.close()
+
+    # Case 2: promote then retract -> CorrR k=1/n=1, no wilson crash.
+    log = TxLog.open(project / "b")
+    tid = checkpoint(log, base("m7-case2-001", boundary="stop",
+                               channel="user_message",
+                               observations=[{"e": "fact:c",
+                                              "a": "wisdom.fact.claim",
+                                              "v": "correct me"}]),
+                     now="2026-12-25T00:00:00.000000Z")["accepted"][0]
+    commit(log, base("m7-case2-002", action="promote", targets=[tid],
+                     target_rung="belief", rationale="t"),
+           now="2026-12-25T00:00:00.000000Z")
+    forget(log, base("m7-case2-003", boundary="user_message",
+                     channel="user_message", mode="expire",
+                     reason_code="user_request", dry_run=False,
+                     authorization={"principal": "user:demo", "role": "owner"},
+                     selectors={"entity": "fact:c"}),
+           now="2026-12-25T00:00:00.000000Z")
+    rates = promotion_rates(log)
+    assert rates["corr_r"]["k"] == 1 and rates["corr_r"]["n"] == 1, rates["corr_r"]
+    envs = [rates["prom_r"], rates["corr_r"], rates["dem_r"]]
+    log.close()
     r = _run_audit({"metrics": envs}, tmp_path)
     assert r.returncode == 0, r.stdout
-    report = json.loads(r.stdout)
-    assert not [f for f in report["findings"] if f["severity"] == "P0"], \
-        report["findings"]
-    empty = [m for m in report["metrics"] if m["n"] == 0]
-    assert empty and all(m["verdict"] == "insufficient" for m in empty)
+
+
+def test_pf_empty_and_nonempty_pass_auditor(project, tmp_path):
+    from wisdom.bench.metrics import portability_fidelity
+    from wisdom.txlog import TxLog
+    a, b = project / "pa", project / "pb"
+    TxLog.open(a).close()
+    TxLog.open(b).close()
+    env = portability_fidelity(a, b)
+    assert env["n"] == 0 and env["value"] == 0.0
+    r = _run_audit({"metrics": [env]}, tmp_path)
+    assert r.returncode == 0, r.stdout
 
 
 def test_prereg_corpus_hash_mismatch_rejected(tmp_path):

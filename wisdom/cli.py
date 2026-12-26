@@ -127,6 +127,18 @@ def _out(document):
 def main(argv=None):
     args = _parser().parse_args(argv)
     try:
+        # WISDOM_NOW validated once at entry for every command (R3 F6);
+        # threading into ops happens at their call sites below.
+        pinned_now = os.environ.get("WISDOM_NOW") or None
+        if pinned_now:
+            import datetime as _dt
+
+            try:
+                _dt.datetime.fromisoformat(pinned_now.replace("Z", "+00:00"))
+            except ValueError:
+                raise WisdomError(
+                    INVALID_REQUEST,
+                    f"WISDOM_NOW is not an ISO timestamp: {pinned_now!r}")
         if args.command == "init":
             log = TxLog.open(args.project)
             log.close()
@@ -216,7 +228,8 @@ def main(argv=None):
             from .portability import import_export
 
             _out(import_export(log, args.src, role=args.role,
-                                 principal=args.principal, session=args.session))
+                                 principal=args.principal, session=args.session,
+                                 now=pinned_now))
             return 0
         if args.command == "endorse":
             bound = log.get_meta("project_id") or f"project:{Path(args.project).name or 'local'}"
@@ -228,7 +241,7 @@ def main(argv=None):
                    "project_id": bound}
             if args.cls:
                 req["class"] = args.cls
-            _out(endorse(log, req))
+            _out(endorse(log, req, now=pinned_now))
             return 0
         if args.command == "measure":
             from .measure import measure as measure_fn
@@ -273,15 +286,6 @@ def main(argv=None):
         request = _request(args)
         dispatch = {"checkpoint": checkpoint, "recall": recall, "commit": commit,
                     "handoff": handoff, "forget": forget}
-        pinned_now = os.environ.get("WISDOM_NOW") or None
-        if pinned_now:
-            import datetime as _dt
-
-            try:
-                _dt.datetime.fromisoformat(pinned_now.replace("Z", "+00:00"))
-            except ValueError:
-                raise WisdomError(INVALID_REQUEST,
-                                  f"WISDOM_NOW is not an ISO timestamp: {pinned_now!r}")
         result = (dispatch[args.command](log, request, now=pinned_now)
                   if pinned_now else dispatch[args.command](log, request))
         _out(result)

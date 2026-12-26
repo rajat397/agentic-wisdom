@@ -31,15 +31,20 @@ pre-registration is a JSON file: `{"corpus_sha256": "...", "commit": "..."}`.
    invalid` (docs/22 shape, `auditor/report.schema.json`). Envelope-valid
    but unreproduced is `partially_reproduced`, never a pass claim.
 
-Declared leakage checks (test-set contamination via corpus pinning;
-baseline/candidate same-party via separate baseline supply) are reported
-with evidence. Findings carry `claim`, `evidence`,
+Declared leakage checks are always `suspect` from artifacts alone:
+contamination is never certified clean by a hash match (the match is
+reported as evidence), and same-party production cannot be determined
+from supplied artifacts. Findings carry `claim`, `evidence`,
 `what_would_falsify_it`, and the exact `repro_command` (the audit argv).
+Reproduced payloads are validated whole — any invalid or duplicate
+entry fails reproduction (fail-closed), including helper metrics absent
+from the candidate set.
 
-Verdicts are deterministic: same inputs give identical verdicts and
-findings (docs/22 wording). Bytes differ across paths/hosts because
-`repro_command` embeds the invocation argv and `environment` carries
-host facts; environment date is the latest envelope date.
+Verdicts are deterministic: same inputs give identical verdicts
+(docs/22 wording); findings are identical except `repro_command` paths.
+Bytes differ across paths/hosts because `repro_command` embeds the
+invocation argv and `environment` carries host facts; environment date
+is the latest envelope date.
 
 Run: `python3 auditor/audit.py <results.json> [--corpus F] [--prereg F]
 [--commit SHA] [--reproduce-cmd CMD --seeds 3] [--baseline F --baseline-cmd CMD]`

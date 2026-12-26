@@ -101,7 +101,8 @@
             }
           },
           "n": {
-            "type": "number"
+            "type": "integer",
+            "minimum": 0
           },
           "verdict": {
             "type": "string",
@@ -226,7 +227,7 @@
             "string",
             "null"
           ],
-          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}"
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}.*)?$"
         }
       },
       "additionalProperties": false

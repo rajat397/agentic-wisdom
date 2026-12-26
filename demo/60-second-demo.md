@@ -79,9 +79,10 @@ echo "demo ok ($DEMO)"
 
 Notes:
 
-- `WISDOM_NOW` pins time for the five ops via the `wisdom` CLI dispatch
-  (checkpoint/recall/commit/handoff/forget; deterministic demo). Hook and
-  MCP-serve paths ignore it and use wall clock; real runs omit it.
+- `WISDOM_NOW` pins time for CLI ops (checkpoint/recall/commit/handoff/
+  forget/endorse/import; deterministic demo) and is validated at CLI
+  entry for every command. Hook and MCP-serve paths ignore it and use
+  wall clock; real runs omit it.
 - Undo everything: `rm -rf "$DEMO"`. Nothing outside it was touched.
 - The cross-harness version of this story (opencode writes, Claude reads)
   is `demo/portability-demo.md`.

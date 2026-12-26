@@ -25,6 +25,7 @@ import argparse
 import hashlib
 import json
 import platform
+import re
 import shlex
 import subprocess
 import sys
@@ -35,7 +36,7 @@ _REQUIRED = ("metric", "value", "k", "ci95", "n", "denominator",
 
 
 def _finding(severity, metric, claim, evidence, falsifier, repro):
-    return {"severity": severity, "metric": metric, "claim": claim,
+    return {"severity": severity, "metric": str(metric), "claim": claim,
             "evidence": evidence, "what_would_falsify_it": falsifier,
             "repro_command": repro}
 
@@ -45,12 +46,17 @@ def _is_num(x):
 
 
 def _scale(name):
-    return 100.0 if str(name).endswith(("DC100", "RC100")) else 1.0
+    if str(name).endswith(("DC100", "RC100")):
+        return 100.0
+    if str(name) == "M5-LU":
+        return 1000.0  # §16.6 per-1000-writes rate
+    return 1.0
 
 
 def _validate_envelope(env, repro):
     """Strict §16.1 honesty check. Returns (findings, normalized-or-None)."""
-    name = env.get("metric", "<unnamed>") if isinstance(env, dict) else "<unnamed>"
+    _raw = env.get("metric", "<unnamed>") if isinstance(env, dict) else "<unnamed>"
+    name = _raw if isinstance(_raw, str) else repr(_raw)
     out = []
     if not isinstance(env, dict):
         return [_finding("P0", name, "metric entry is not an object",
@@ -83,8 +89,8 @@ def _validate_envelope(env, repro):
     if isinstance(date, str) and len(date) >= 10:
         try:
             import datetime
-            datetime.date.fromisoformat(date[:10])
-            date_ok = date[4] == "-" and date[7] == "-"
+            datetime.datetime.fromisoformat(date.replace("Z", "+00:00"))
+            date_ok = True
         except ValueError:
             date_ok = False
     if "date" in env and not date_ok:
@@ -156,14 +162,22 @@ def _run_reproduce(cmd, seeds, repro):
                                      str(err), "stdout parses as metrics JSON", repro))
             return {}, findings, False
         entries = payload.get("metrics") if isinstance(payload, dict) else payload
+        seen_repro = set()
         for e in entries or []:
             # Reproduced envelopes face the same honesty gate as reported ones.
             vf, _ok = _validate_envelope(e, repro)
             for f in vf:
                 findings.append({**f, "severity": "P1",
                                  "claim": f"reproduced envelope invalid: {f['claim']}"})
-            if isinstance(e, dict) and "metric" in e and _is_num(e.get("value")):
-                by_metric.setdefault(e["metric"], []).append(e["value"])
+            if isinstance(e, dict) and isinstance(e.get("metric"), str):
+                if e["metric"] in seen_repro:
+                    findings.append(_finding(
+                        "P1", e["metric"],
+                        "duplicate metric id in reproduced payload",
+                        e["metric"], "each metric id appears once per run", repro))
+                seen_repro.add(e["metric"])
+                if _is_num(e.get("value")):
+                    by_metric.setdefault(e["metric"], []).append(e["value"])
     return by_metric, findings, True
 
 
@@ -191,6 +205,15 @@ def _reproduce_against(envs, cmd, seeds, repro):
             findings.append(_finding("P1", name, "reproduction not deterministic across seeds",
                                      {"values": vals},
                                      "identical value on every seed", repro))
+        if env["n"] == 0:
+            # No evidence: reproduced value must also be 0 (CI is maximally
+            # wide [0,scale], so CI containment alone would rubber-stamp).
+            if any(abs(v) > 1e-9 for v in vals):
+                findings.append(_finding(
+                    "P1", name, "n=0 metric reproduced with non-zero value",
+                    {"values": vals},
+                    "n=0 metrics reproduce as 0.0 (no evidence)", repro))
+            continue
         lo, hi = env["ci95"]
         if not (lo - 1e-9 <= vals[0] <= hi + 1e-9):
             findings.append(_finding("P1", name, "reproduced value outside reported CI95",
@@ -211,33 +234,64 @@ def check_report(results, *, repro_command, corpus=None, corpus_sha256=None,
                                  type(metrics_in).__name__,
                                  "non-empty metrics list", repro_command))
     else:
+        seen_ids = set()
         for env in metrics_in:
             f, ok = _validate_envelope(env, repro_command)
             findings.extend(f)
             if ok is not None:
+                if ok["metric"] in seen_ids:
+                    findings.append(_finding(
+                        "P0", ok["metric"], "duplicate metric id in candidate results",
+                        ok["metric"], "each metric id appears once", repro_command))
+                seen_ids.add(ok["metric"])
                 valid.append(ok)
 
-    disputes = results.get("disputes", []) if isinstance(results, dict) else []
-    if not isinstance(disputes, list) or any(
-            not (isinstance(d, dict) and d.get("claim") and d.get("evidence"))
-            for d in disputes):
-        findings.append(_finding("P1", "ALL", "disputes must be objects with claim+evidence",
-                                 disputes, "each dispute carries claim and evidence",
+    raw_disputes = results.get("disputes", []) if isinstance(results, dict) else []
+    disputes = []
+    if not isinstance(raw_disputes, list):
+        findings.append(_finding("P1", "ALL", "disputes must be a list",
+                                 type(raw_disputes).__name__,
+                                 "disputes is a list of claim+evidence objects",
                                  repro_command))
-        disputes = []
+    else:
+        dropped = 0
+        for d in raw_disputes:
+            if isinstance(d, dict) and isinstance(d.get("claim"), str) \
+                    and d["claim"] and "evidence" in d:
+                disputes.append({"claim": d["claim"], "evidence": d["evidence"]})
+            else:
+                dropped += 1
+        if dropped:
+            findings.append(_finding(
+                "P1", "ALL", f"malformed disputes dropped: {dropped}",
+                {"dropped": dropped},
+                "each dispute is an object with string claim and evidence",
+                repro_command))
 
     audited, metric_verdicts = {}, {}
     baseline_reproduced = None
     if baseline is not None and baseline_cmd:
         bf, benvs = [], []
         bmetrics = baseline.get("metrics") if isinstance(baseline, dict) else None
-        for env in bmetrics or []:
-            f, ok = _validate_envelope(env, repro_command)
-            bf.extend(f)
-            if ok is not None:
-                benvs.append(ok)
-        rf_b, _ = _reproduce_against(benvs, baseline_cmd, seeds, repro_command)
-        bf.extend(rf_b)  # merge: validation findings are never discarded
+        if not isinstance(bmetrics, list) or not bmetrics:
+            bf.append(_finding("P0", "ALL", "baseline carries no metrics",
+                               type(bmetrics).__name__,
+                               "non-empty baseline metrics list", repro_command))
+        else:
+            bseen = set()
+            for env in bmetrics:
+                f, ok = _validate_envelope(env, repro_command)
+                bf.extend(f)
+                if ok is not None:
+                    if ok["metric"] in bseen:
+                        bf.append(_finding(
+                            "P0", ok["metric"],
+                            "duplicate metric id in baseline results",
+                            ok["metric"], "each metric id appears once", repro_command))
+                    bseen.add(ok["metric"])
+                    benvs.append(ok)
+            rf_b, _ = _reproduce_against(benvs, baseline_cmd, seeds, repro_command)
+            bf.extend(rf_b)  # merge: validation findings are never discarded
         findings.extend(bf)
         baseline_reproduced = not bf
     elif baseline is not None:
@@ -271,10 +325,12 @@ def check_report(results, *, repro_command, corpus=None, corpus_sha256=None,
                                      {"prereg": prereg["commit"], "actual": commit},
                                      "candidate commit equals the pre-registered commit",
                                      repro_command))
-    commit_found = bool(commit) and (
-        (isinstance(results, dict) and results.get("candidate_commit") == commit)
-        or any(commit in str(v) for e in valid
-               for v in (e.get("versions") or {}).values()))
+    if commit and not re.fullmatch(r"[0-9a-f]{7,40}", commit):
+        findings.append(_finding("P0", "ALL", "commit must be 7-40 hex chars",
+                                 {"commit": commit},
+                                 "commit pin is a git short/full SHA", repro_command))
+    commit_found = bool(commit) and isinstance(results, dict) \
+        and results.get("candidate_commit") == commit
     if commit and not commit_found:
         findings.append(_finding("P0", "ALL", "candidate commit not found in results",
                                  {"commit": commit},
@@ -310,10 +366,17 @@ def check_report(results, *, repro_command, corpus=None, corpus_sha256=None,
         else:
             metric_verdicts[name] = "insufficient"
 
+    all_n0 = bool(valid) and all(e["n"] == 0 for e in valid)
     if any(f["severity"] == "P0" for f in findings) or baseline_reproduced is False:
         verdict = "invalid"
     elif reproduce_cmd and cand_findings:
         verdict = "not_reproduced"
+    elif reproduce_cmd and pins_ok and all_n0:
+        verdict = "partially_reproduced"
+        findings.append(_finding(
+            "P1", "ALL", "all metrics n=0: no evidence to reproduce",
+            {"metrics": [e["metric"] for e in valid]},
+            "at least one metric with n>0 reproduced", repro_command))
     elif reproduce_cmd and pins_ok:
         verdict = "reproduced"
     elif reproduce_cmd:
@@ -332,9 +395,10 @@ def check_report(results, *, repro_command, corpus=None, corpus_sha256=None,
     dates = [e["date"] for e in valid if isinstance(e.get("date"), str)]
     leakage = [{
         "check": "test-set contamination",
-        "result": "clean" if prereg_corpus_ok else "suspect",
-        "evidence": ("corpus sha256 matches pre-registered hash; contamination "
-                     "itself not directly tested" if prereg_corpus_ok
+        "result": "suspect",  # never "clean" from artifacts alone (hash = evidence, not proof)
+        "evidence": (f"corpus sha256 matches pre-registered hash ({corpus_sha256}); "
+                     "contamination itself not tested by this checker"
+                     if prereg_corpus_ok
                      else "contamination not tested: corpus not "
                           "pre-registration-matched"),
     }, {

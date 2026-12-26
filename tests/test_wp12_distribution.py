@@ -197,8 +197,11 @@ def test_adapter_remove_missing_dest_is_noop(project, tmp_path):
 
 
 def test_cli_wisdom_now_garbage_rejected(project):
+    # Validated at main() entry: every command rejects garbage WISDOM_NOW.
     env = {"WISDOM_NOW": "not-a-time"}
-    assert _cli("init", "--project", str(project), env=env).returncode == 0
+    r = _cli("init", "--project", str(project), env=env)
+    assert r.returncode != 0
+    assert json.loads(r.stdout)["error"]["code"] == "WISDOM_E_INVALID_REQUEST"
     ck = json.dumps({
         "protocol_version": "0.1", "idempotency_key": "wp12-nowbad-1",
         "project_id": "project:test", "session_id": "session:a",

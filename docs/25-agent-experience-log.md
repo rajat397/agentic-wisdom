@@ -641,3 +641,46 @@ F4 fix producers; F7 annotate now.
   with the same gate; subprocess timeout 60s; metric verdicts computed
   from candidate findings only, after all checks.
 343 tests green.
+
+
+## 2026-12-26 — Round-3 re-review: FAIL (4 P1), 14 findings fixed
+
+**What happened.** Third review of a82b08d returned FAIL with 4 P1s —
+all in code written the round before, all confirmed by verbatim probes
+before presenting (empty baseline -> reproduced/True; all-n=0 ->
+reproduced with audited 0.25 != reported 0.0; --commit none passes on
+substring; metric=123 crashes the auditor; CorrR k=1/n=0 and, worse,
+promotion_rates itself crashes in wilson_interval at k=2/n=1).
+User confirmed fix-all-14 + semantics bundle (empty baseline invalid;
+all-n=0 capped; contamination never clean; M5 per-1000; strict commit).
+
+- F1/F2: empty/missing/non-dict baseline = P0 invalid (was vacuously
+  reproduced); all-n=0 caps overall at partially_reproduced and n=0
+  audited!=0 is a mismatch (CI containment alone rubber-stamped [0,scale]).
+- F3: contamination always suspect; hash match is evidence text only.
+- F4/F11: producers fixed — M5-LU now per-1000-writes per §16.6
+  (value + CI scaled, count retained, auditor scale table); CorrR/DemR
+  entity-scoped (share of promoted entities ever corrected/demoted;
+  recorded deviation from raw event counting — guarantees k<=n and
+  fixes a reachable wilson crash, also clamped defensively); PF empty
+  fed through auditor; integration covers CorrR counterexample states.
+- F5: always-tier positive control (W1 deliveries + W2 correction
+  survived/retired -> wisdom promotion; always non-empty, canary/decoded
+  absent); decoded absent from real handoff fields asserted.
+- F6: WISDOM_NOW validated at main() entry for ALL commands and threaded
+  into endorse/import; garbage rejected everywhere (test updated).
+- F7: disputes sanitized to {claim:str, evidence} (extras stripped,
+  malformed dropped + P1) so output always schema-conforms.
+- F8: commit pin = candidate_commit equality only + ^[0-9a-f]{7,40}$
+  format (substring-in-versions branch dropped; "none" now P0).
+- F9: duplicate metric ids = P0 (candidate + baseline; P1 reproduced).
+- F10: metric names coerced to str in findings; non-str reproduced
+  metrics guarded — malformed artifacts yield JSON reports, no crashes.
+- F12: envelope dates fully parsed (fromisoformat whole string); schema
+  date pattern anchored; metrics.n integer/minimum 0; mini-validator
+  gains integer+minimum and negative controls mutating a real report.
+- F13: determinism wording = verdict-level; reproduced payloads
+  validated whole (fail-closed), documented in auditor README.
+- F14: recorded precondition — verify PyPI name ownership/existence
+  before any registry publication (PROGRAM-STATE next-parallel).
+server.json revalidated live 2026-12-26 (VALID). 353 tests green.

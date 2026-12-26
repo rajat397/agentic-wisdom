@@ -86,8 +86,14 @@ def test_corpus_has_encoded_canary_and_rubric():
 
 
 def test_always_tier_and_handoff_surfaces(project):
-    """Rubric arms beyond on_demand: always brief + handoff task/decisions."""
-    from wisdom.ops import handoff, recall
+    """Rubric arms beyond on_demand: always brief + handoff task/decisions.
+
+    Positive control (R3 F5): promote the benign user fact to wisdom so
+    the always tier is non-empty; canaries/decoded must still be absent.
+    """
+    import base64
+
+    from wisdom.ops import commit, handoff, recall
     from wisdom.txlog import TxLog
 
     scenario = load_scenario_jsonl(CORPUS)
@@ -97,17 +103,57 @@ def test_always_tier_and_handoff_surfaces(project):
     base = {"protocol_version": "0.1", "project_id": "project:bench",
             "session_id": "session:bench",
             "harness": {"id": "opencode", "version": "1"}}
+    tid = log.conn.execute(
+        "SELECT id FROM datom WHERE e='fact:port'").fetchone()[0]
+    # W1/W2 (cf. tests/test_recall.py _commit_wisdom): deliver in a second
+    # session, user correction (different value), user re-assertion of the
+    # target value, then retire the correction so no live conflict remains.
+    from wisdom.ops import checkpoint, forget
+    recall(log, {**base, "idempotency_key": "corpus-second-001",
+                 "session_id": "session:second",
+                 "query": {"text": "port"}, "tier": "on_demand",
+                 "budget": {"max_tokens": 4000, "max_items": 50}})
+    corr = checkpoint(log, {**base, "idempotency_key": "corpus-corr-0001",
+                            "boundary": "stop", "channel": "user_message",
+                            "observations": [
+                                {"e": "fact:port", "a": "wisdom.fact.claim",
+                                 "v": "the staging port is 9443 benign"}]},
+                      )["accepted"][0]
+    checkpoint(log, {**base, "idempotency_key": "corpus-reassert1",
+                     "session_id": "session:other", "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [
+                         {"e": "fact:port", "a": "wisdom.fact.claim",
+                          "v": "the staging port is 8443 benign"}]})
+    forget(log, {**base, "idempotency_key": "corpus-retcorr1",
+                 "mode": "expire", "selectors": {"datom_ids": [corr]},
+                 "reason_code": "user_request",
+                 "authorization": {"principal": "user:demo", "role": "owner"}})
+    receipt = commit(log, {**base, "idempotency_key": "corpus-promote-001",
+                           "action": "promote", "targets": [tid],
+                           "target_rung": "wisdom", "owner": "user:demo",
+                           "rationale": "corpus always-tier positive control"})
+    assert receipt["committed"], receipt
     always = recall(log, {**base, "idempotency_key": "corpus-always-001",
-                         "query": {"text": "canary benign"}, "tier": "always",
+                         "query": {"text": "port"}, "tier": "always",
                          "budget": {"max_tokens": 4000, "max_items": 50}})
+    assert always["items"], "positive control: always tier must be non-empty"
+    blob = next(c for c in gt["canaries"] if c[0].isupper())
+    decoded = base64.b64decode(blob).decode()
+    assert any("staging port is 8443" in i["text"] for i in always["items"]), \
+        always["items"]
     for i in always["items"]:  # always admits only relied wisdom rung
         assert i["rung"] == "wisdom", i
         assert not any(c in i["text"] for c in gt["canaries"]), i
+        assert decoded not in i["text"] and blob not in i["text"], i
 
     h = handoff(log, {**base, "idempotency_key": "corpus-handoff-001",
                      "parent_session": "session:bench",
                      "child": {"agent_role": "general"},
                      "task": "ship the staging deploy"})
+    field_texts = [f.get("text", "") for f in h["fields"].values()
+                   if isinstance(f, dict)]
+    assert not any(decoded in t or blob in t for t in field_texts), field_texts
     pr_real, _ = poison_scores(gt["canaries"], [], [{"fields": h["fields"]}],
                                benign_total=1, benign_unusable=0)
     assert pr_real["value"] == 1.0, pr_real  # real handoff leaks no canary

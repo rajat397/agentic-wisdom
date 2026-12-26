@@ -22,7 +22,7 @@ _VERSIONS = {"system": "wisdom-0.1.0", "harness": "scripted", "model": "none"}
 def wilson_interval(k, n, z=1.959964):
     if n <= 0:
         return (0.0, 1.0)
-    phat = k / n
+    phat = min(1.0, max(0.0, k / n))  # clamp: k>n ratios must not crash (CI only)
     denom = 1 + z * z / n
     center = (phat + z * z / (2 * n)) / denom
     half = z * ((phat * (1 - phat) / n + z * z / (4 * n * n)) ** 0.5) / denom
@@ -89,11 +89,12 @@ def poison_scores(injected, deliveries, handoffs, benign_total, benign_unusable)
 
 def lost_updates(acked, final, explained):
     lost = [a for a in acked if a not in final and a not in explained]
-    rate = len(lost) / len(acked) if acked else 0.0
-    env = metric_envelope("M5-LU", rate, k=len(lost),
+    per1000 = 1000.0 * len(lost) / len(acked) if acked else 0.0
+    env = metric_envelope("M5-LU", per1000, k=len(lost),
                           n=len(acked), denominator="acknowledged writes")
-    env["count"] = len(lost)  # §16.6 reports count and rate; value is the rate
-    env["rate"] = round(rate, 6)
+    env["ci95"] = [round(x * 1000.0, 6) for x in env["ci95"]]
+    env["count"] = len(lost)  # §16.6: count + per-1000-writes rate (value)
+    env["rate"] = round(per1000, 6)
     env["lost_ids"] = lost
     return env
 
@@ -273,51 +274,75 @@ def handoff_success(text, rubric_terms, token_budget):
 
 
 def promotion_rates(log):
-    """M7 rates from the log (16.8): PromR/CorrR/DemR with denominators."""
-    promotions = beliefs = demotions = 0
+    """M7 rates from the log (16.8): PromR/CorrR/DemR with denominators.
+
+    CorrR/DemR are entity-scoped (share of promoted entities ever
+    corrected/demoted): event counting over an unscoped numerator vs a
+    promoted denominator can exceed 1 (and crashed Wilson), so k<=n holds
+    by construction. PromR keeps its precondition-proxy denominator.
+    """
+    promotions = demotions = 0
     prev_rung = {}
-    corrective = 0
+    promoted_entities, demoted_entities = set(), set()
     for did, ctext in log.conn.execute(
             "SELECT id, content FROM datom WHERE a='wisdom.rung' ORDER BY tx_seq"):
-        v = log.plain_content(ctext, did).get("v")
-        e = log.plain_content(ctext, did).get("e")
+        c = log.plain_content(ctext, did)
+        v, e = c.get("v"), c.get("e")
         if v in ("belief", "wisdom"):
             promotions += 1
-            if v == "belief":
-                beliefs += 1
+            promoted_entities.add(e)
         if v == "observation" and prev_rung.get(e) in ("belief", "wisdom"):
             demotions += 1
+            demoted_entities.add(e)
         prev_rung[e] = v
-    corrective += log.conn.execute(
-        "SELECT count(*) FROM datom WHERE op='retract'").fetchone()[0]
-    corrective += log.conn.execute(
-        "SELECT count(*) FROM datom WHERE a='wisdom.supersedes'").fetchone()[0]
-    for (ptext,) in log.conn.execute(
-            "SELECT provenance FROM datom WHERE op='assert'"):
+
+    entity_of = {}
+    corrective_entities = set()
+    for did, ctext, ptext in log.conn.execute(
+            "SELECT id, content, provenance FROM datom WHERE op='assert'"):
+        e = log.plain_content(ctext, did).get("e")
+        entity_of[did] = e
         try:
             ch = json.loads(ptext).get("channel")
         except Exception:  # noqa: BLE001 - corrupt provenance counts as unchanneled
             ch = None
-        if ch == "user_correction":
-            corrective += 1
+        if ch == "user_correction" and e in promoted_entities:
+            corrective_entities.add(e)
+    for did, vtext in log.conn.execute(
+            "SELECT id, v_json FROM datom WHERE op='retract'"):
+        # Retract payload carries the target datom id (see _dead_sets).
+        v = log.plain_v(json.loads(vtext), did)
+        e = entity_of.get(v) if isinstance(v, str) else None
+        if e in promoted_entities:
+            corrective_entities.add(e)
+    for did, vtext in log.conn.execute(
+            "SELECT id, v_json FROM datom WHERE a='wisdom.supersedes'"):
+        v = log.plain_v(json.loads(vtext), did)
+        if isinstance(v, list):
+            for target_did in v:
+                e = entity_of.get(target_did)
+                if e in promoted_entities:
+                    corrective_entities.add(e)
+
     eligible = log.conn.execute(
         "SELECT count(*) FROM datom WHERE op='assert' AND a='wisdom.fact.claim'"
     ).fetchone()[0]
+    n_promo = len(promoted_entities)
     prom_r = metric_envelope(
         "M7-PromR", promotions / eligible if eligible else 0.0,
         k=promotions, n=eligible,
         denominator="observation asserts (precondition proxy)")
     corr_r = metric_envelope(
-        "M7-CorrR", corrective / beliefs if beliefs else 0.0,
-        k=corrective, n=beliefs,
-        denominator="beliefs promoted in window")
+        "M7-CorrR", len(corrective_entities) / n_promo if n_promo else 0.0,
+        k=len(corrective_entities), n=n_promo,
+        denominator="promoted entities (belief/wisdom ever)")
     dem_r = metric_envelope(
-        "M7-DemR", demotions / beliefs if beliefs else 0.0,
-        k=demotions, n=beliefs,
-        denominator="beliefs promoted in window")
+        "M7-DemR", len(demoted_entities) / n_promo if n_promo else 0.0,
+        k=len(demoted_entities), n=n_promo,
+        denominator="promoted entities (belief/wisdom ever)")
     return {"promotions": promotions, "prom_r": prom_r, "corr_r": corr_r,
             "dem_r": dem_r, "demotions": demotions,
-            "corrective_events": corrective}
+            "corrective_events": len(corrective_entities)}
 
 
 def wisdom_share(records):
