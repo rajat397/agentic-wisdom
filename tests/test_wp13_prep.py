@@ -2290,6 +2290,84 @@ def test_ttl_extremes_typed(project):
     log.close()
 
 
+def test_ttl_expiry_out_of_range_typed(project):
+    """Intermediate ttl passing timedelta bounds but overflowing the
+    expiry instant is INVALID_REQUEST at acquire-new/presented/renew (R38 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    with pytest.raises(WisdomError) as ei:
+        log.acquire_lease("holder-x", ttl_seconds=10**12)
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    lease = log.acquire_lease("holder-x", ttl_seconds=3600)
+    with pytest.raises(WisdomError) as ei:
+        log.acquire_lease("holder-x", ttl_seconds=10**12, lease=lease)
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    with pytest.raises(WisdomError) as ei:
+        log.renew_lease(lease, ttl_seconds=10**12)
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    log.close()
+
+
+def test_release_huge_token_typed(project):
+    """Out-of-int64 fencing tokens never reach a SQLite bind (R38 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    for tok in (10**20, 10**400):
+        with pytest.raises(WisdomError) as ei:
+            log.release_lease({"lease_id": "x", "fencing_token": tok})
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST", tok
+        with pytest.raises(WisdomError):
+            log.renew_lease({"lease_id": "x", "fencing_token": tok},
+                            ttl_seconds=60)
+    log.close()
+
+
+def test_checkpoint_recall_typing_pinned(project):
+    """Reviewer probes: mistyped observations/query selectors are typed
+    INVALID_REQUEST at the ops boundary, never TypeError (R38 F3/F4)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, recall
+    from wisdom.txlog import TxLog
+
+    def base(sid, **kw):
+        d = {"schema_version": 1, "request_id": f"r-{sid}",
+             "session_id": sid, "project_id": "p1", "mode": "live"}
+        d.update(kw)
+        return d
+
+    log = TxLog.open(project)
+    probes = [
+        lambda: checkpoint(log, base("r39-obs-int1", observations=123),
+                           now=NOW),
+        lambda: checkpoint(log, base("r39-obs-elem1", observations=[123]),
+                           now=NOW),
+        lambda: recall(log, base("r39-text-int1", query={"text": 123},
+                                 tier="on_demand",
+                                 budget={"max_tokens": 2000}), now=NOW),
+        lambda: recall(log, base("r39-ent-int1", query={"entities": 123},
+                                 tier="on_demand",
+                                 budget={"max_tokens": 2000}), now=NOW),
+        lambda: recall(log, base("r39-ent-str1", query={"entities": "fact:a"},
+                                 tier="on_demand",
+                                 budget={"max_tokens": 2000}), now=NOW),
+    ]
+    for fn in probes:
+        with pytest.raises(WisdomError) as ei:
+            fn()
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    log.close()
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

@@ -1505,7 +1505,7 @@ silently downgraded to unleashed. Dispositioned under R-2/R-12:
 
 ## 2026-12-26 — Round-37 re-review: 0 P1 twenty-fifth time; lease value typing
 
-**What happened.** Thirty-seventh review of b575c8f: PARTIAL, 0 P1 / 1 P2 /
+**What happened.** Thirty-seventh review of 0c88fe7: PARTIAL, 0 P1 / 1 P2 /
 3 P3. Probes re-run verbatim first: release_lease with list/surrogate
 lease_id crashed sqlite binds; acquire holder surrogate crashed bind;
 ttl_seconds="x" TypeError; hook valid-now pin proved only no-raise on
@@ -1544,6 +1544,32 @@ OverflowError raw. Dispositioned under R-2/R-12, class fixes:
 - Pins: alias matrix (presented True/1.0 -> LEASE_LOST; append
   1.0/True/"1"/list/dict-True -> INVALID_REQUEST; genuine int token
   still appends under lease).
-- Record correction: round-37 entry's reviewed hash corrected in
-  place above (e9c96df); test labels denote finding-origin rounds.
+- Record correction (round-39 audit): the round-27 entry's reviewed
+  hash corrected to e9c96df in place; the round-38 claim naming the
+  round-37 entry was itself corrected, and the round-37 entry now
+  reads 0c88fe7 (fix36, reviewed by round 37).
 490 tests green.
+
+
+## 2026-12-26 — Round-39 re-review: FAIL 1 P1; expiry-instant bound closes it
+
+**What happened.** Thirty-ninth review of 6486566: FAIL, 0 P0 / 1 P1 /
+3 P2 / 1 P3. Probes re-run verbatim first: ttl_seconds=10**13 crashed
+OverflowError at acquire-new AND renew (timedelta-representable but
+calendar-overflowing); release_lease with 10**400 token crashed the
+SQLite bind; checkpoint observations / recall query probes were
+already typed INVALID_REQUEST at the ops boundary (pinned as
+characterization, no code change); round-37 entry hash still read
+b575c8f. Dispositioned under R-2/R-12, class fixes:
+
+- _expiry_iso shared helper: now+timedelta OverflowError becomes
+  INVALID_REQUEST at all three expiry sites (acquire presented/new,
+  renew); pinned 10**12 at all three.
+- _lease_fields bounds fencing_token to SQLite int64 range before
+  any bind (release/renew huge tokens typed INVALID_REQUEST).
+- Pins: ttl-expiry trio, huge-token release/renew, checkpoint/recall
+  typing probes (reviewer F3/F4, already-typed characterization).
+- Provenance: round-37 entry hash corrected to 0c88fe7 in place;
+  round-38 entry's correction claim amended to match (its replace
+  had landed on the round-27 entry, now verified e9c96df).
+493 tests green.

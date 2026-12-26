@@ -185,6 +185,8 @@ def _lease_fields(lease):
                           "lease_id must be UTF-8 encodable") from err
     if not isinstance(tok, int) or isinstance(tok, bool):
         raise WisdomError(INVALID_REQUEST, "fencing_token must be an integer")
+    if tok < -9223372036854775808 or tok > 9223372036854775807:
+        raise WisdomError(INVALID_REQUEST, "fencing_token out of range")
     return lid, tok
 
 
@@ -207,6 +209,20 @@ def _validate_ttl(ttl_seconds):
     if not _ok:
         raise WisdomError(INVALID_REQUEST,
                           "ttl_seconds must be a non-negative number")
+
+
+def _expiry_iso(now, ttl_seconds):
+    """Lease expiry instant (R38 F1): a timedelta-representable ttl can
+    still overflow the calendar (now + 10**12s); that is INVALID_REQUEST,
+    never a raw OverflowError, at every acquire/renew site."""
+    from datetime import timedelta
+
+    try:
+        exp = _parse_ts(now) + timedelta(seconds=ttl_seconds)
+    except OverflowError as err:
+        raise WisdomError(INVALID_REQUEST,
+                          "ttl_seconds expiry out of range") from err
+    return exp.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def _lease_token_value(lease_token):
@@ -454,8 +470,7 @@ class TxLog:
                 if not _presented:
                     raise WisdomError(LEASE_LOST,
                                       f"lease held by {row[1]} until {row[2]}")
-                expires_at = (_parse_ts(now) + timedelta(seconds=ttl_seconds)) \
-                    .strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+                expires_at = _expiry_iso(now, ttl_seconds)
                 self.conn.execute(
                     "UPDATE leases SET expires_at = ? WHERE id = 1", (expires_at,))
                 self.conn.commit()
@@ -463,8 +478,7 @@ class TxLog:
                         "expires_at": expires_at, "fencing_token": row[3]}
             _hw = int(self.get_meta("lease_token_highwater", "0") or 0)
             token = max(_hw, row[3] if row else 0) + 1
-            expires_at = (_parse_ts(now) + timedelta(seconds=ttl_seconds)) \
-                .strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            expires_at = _expiry_iso(now, ttl_seconds)
             lease_id = uuid.uuid4().hex
             self.conn.execute(
                 "INSERT OR REPLACE INTO leases (id, lease_id, holder, expires_at,"
@@ -493,8 +507,7 @@ class TxLog:
             if (not row or row[0] != lid or row[3] != tok
                     or not (_parse_ts(row[2]) and _parse_ts(row[2]) > _parse_ts(now))):
                 raise WisdomError(LEASE_LOST, "lease no longer held")
-            expires_at = (_parse_ts(now) + timedelta(seconds=ttl_seconds)) \
-                .strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            expires_at = _expiry_iso(now, ttl_seconds)
             self.conn.execute(
                 "UPDATE leases SET expires_at = ? WHERE id = 1", (expires_at,))
             self.conn.commit()
