@@ -82,7 +82,7 @@ def measure(log, since=None):
             " (SELECT COALESCE(MAX(tx_seq), 0) FROM tx WHERE tx_digest = ?)",
             (_vh[0],)).fetchone()[0]
     else:
-        _lag = txs  # view never built: every tx is lag
+        _lag = conn.execute("SELECT count(*) FROM tx").fetchone()[0]  # unfiltered: lag is view state, not since-scoped
     return {
         "project_id": log.get_meta("project_id"),
         "log": {"txs": txs, "datoms": len(datoms), "head": log.head(),

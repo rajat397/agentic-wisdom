@@ -167,6 +167,23 @@ def normalize_now(now):
     raise WisdomError(INVALID_REQUEST, "now must be an ISO timestamp or null")
 
 
+def _lease_token_value(lease_token):
+    """Shared lease-dict unwrap (R35 F1): dicts must carry a non-None
+    fencing_token; scalars pass through (None means unleashed append)."""
+    if isinstance(lease_token, dict):
+        try:
+            tok = lease_token["fencing_token"]
+        except (KeyError, TypeError) as err:
+            raise WisdomError(
+                INVALID_REQUEST,
+                "lease_token must carry fencing_token") from err
+        if tok is None:
+            raise WisdomError(INVALID_REQUEST,
+                              "lease_token fencing_token must not be None")
+        return tok
+    return lease_token
+
+
 
 
 _INDEX_SCHEMA = """
@@ -357,6 +374,12 @@ class TxLog:
         presenting the current lease dict (treated as renewal, same token);
         any other acquisition while live raises LEASE_LOST. Expiry is
         store-side wall clock, never caller-supplied envelope time."""
+        if not isinstance(holder, str) or not holder:
+            raise WisdomError(INVALID_REQUEST,
+                              "holder must be a non-empty string")
+        if lease is not None and not isinstance(lease, dict):
+            raise WisdomError(INVALID_REQUEST,
+                              "lease must be an acquire_lease result")
         from datetime import timedelta
         now = utc_now()
         self.conn.commit()
@@ -401,6 +424,10 @@ class TxLog:
         """Extend a held lease; stale/expired leases raise LEASE_LOST."""
         from datetime import timedelta
         now = utc_now()
+        if not isinstance(lease, dict) or "lease_id" not in lease \
+                or "fencing_token" not in lease:
+            raise WisdomError(INVALID_REQUEST,
+                              "lease must be an acquire_lease result")
         lid, tok = lease["lease_id"], lease["fencing_token"]
         self.conn.commit()
         self.conn.execute("BEGIN IMMEDIATE")
@@ -421,6 +448,10 @@ class TxLog:
                 "expires_at": expires_at, "fencing_token": tok}
 
     def release_lease(self, lease):
+        if not isinstance(lease, dict) or "lease_id" not in lease \
+                or "fencing_token" not in lease:
+            raise WisdomError(INVALID_REQUEST,
+                              "lease must be an acquire_lease result")
         cur = self.conn.execute(
             "DELETE FROM leases WHERE id = 1 AND lease_id = ?"
             " AND fencing_token = ?",
@@ -439,13 +470,7 @@ class TxLog:
                destroy_keys=()):
         """Append one transaction atomically and durably; return its receipt."""
         tx_time = normalize_now(now) or utc_now()
-        if isinstance(lease_token, dict):
-            try:
-                lease_token = lease_token["fencing_token"]
-            except (KeyError, TypeError) as err:
-                raise WisdomError(
-                    INVALID_REQUEST,
-                    "lease_token must carry fencing_token") from err
+        lease_token = _lease_token_value(lease_token)
         self.conn.execute("BEGIN IMMEDIATE")
         try:
             ids = [datom_id(d) for d in datoms]
@@ -602,8 +627,7 @@ class TxLog:
         inside the write transaction before commit (12.3)."""
         _tok = None
         if lease_token is not None:
-            _tok = (lease_token["fencing_token"]
-                    if isinstance(lease_token, dict) else lease_token)
+            _tok = _lease_token_value(lease_token)
 
             def _check_lease():
                 _lrow = self._lease_row()

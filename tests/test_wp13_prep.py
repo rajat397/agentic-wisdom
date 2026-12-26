@@ -2107,6 +2107,81 @@ def test_measure_legacy_garbage_tx_time_semantics(project):
     log.close()
 
 
+def test_lease_helpers_typed(project):
+    """Lease surfaces reject mistyped leases typed, never raw crashes (R35 F1/F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    datom = {"e": "fact:tc", "a": "wisdom.fact.claim", "v": "y",
+             "valid_from": None, "valid_to": None, "op": "assert",
+             "trust": "user",
+             "provenance": {"channel": "user_message", "harness_id": "h",
+                            "session_id": "s", "actor": "a",
+                            "source_ref": None}}
+    calls = [
+        lambda: log.rebuild_views(lease_token={}),
+        lambda: log.renew_lease({}),
+        lambda: log.release_lease([]),
+        lambda: log.acquire_lease(["x"]),
+        lambda: log.acquire_lease("holder-x", lease=["not-a-dict"]),
+        lambda: log.append(op="checkpoint", writer_session_id="s",
+                           datoms=[datom],
+                           lease_token={"fencing_token": None}),
+    ]
+    for fn in calls:
+        with pytest.raises(WisdomError) as ei:
+            fn()
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    log.close()
+
+
+def test_hook_valid_now_delivers_on_real_project(project):
+    """Valid datetime now on a .wisdom project delivers the checkpoint (R35 F3)."""
+    from datetime import datetime, timezone
+
+    from wisdom.hook import handle
+    from wisdom.txlog import TxLog
+
+    TxLog.open(project).close()  # creates .wisdom
+    out = handle("claude", "PostToolUse",
+                 {"cwd": str(project), "session_id": "s1",
+                  "tool_response": "hello durable fact"},
+                 now=datetime(2026, 1, 1, tzinfo=timezone.utc))
+    assert out == ""
+    log = TxLog.open(project)
+    n = log.conn.execute("SELECT count(*) FROM datom").fetchone()[0]
+    log.close()
+    assert n >= 1
+
+
+def test_measure_index_lag_unfiltered(project):
+    """index_lag_tx is unfiltered even when since filters txs (R35 F3)."""
+    from wisdom.measure import measure
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "r35-lag-seed1",
+        "project_id": "project:test", "session_id": "session:t",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:lag", "a": "wisdom.fact.claim",
+                          "v": "lag fact"}],
+    }, now=NOW)
+    log.conn.execute("DROP TRIGGER IF EXISTS tx_no_update")
+    log.conn.execute("UPDATE tx SET tx_time = 'garbage' WHERE tx_seq = 1")
+    log.conn.execute("DELETE FROM view_head WHERE view = 'fts'")  # simulate never-built view
+    log.conn.commit()
+    filtered = measure(log, since="2026-01-01T00:00:00Z")
+    assert filtered["log"]["txs"] == 0
+    assert filtered["index_lag_tx"] >= 1, filtered
+    log.close()
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

@@ -1480,3 +1480,24 @@ under R-2/R-12, class fixes at the root sinks:
   _as_aware removed; measure legacy-garbage semantics documented
   and pinned (excluded only under active since filter).
 483 tests green.
+
+
+## 2026-12-26 — Round-36 re-review: 0 P1 twenty-fourth time; lease/sink typing
+
+**What happened.** Thirty-sixth review of b575c8f: PARTIAL, 0 P1 / 1 P2 /
+2 P3 — first P2-free-adjacent round after R35's zero-P2 (this round's
+P2 was the rebuild_views lease unwrap sibling). Probes re-run verbatim
+first: rebuild_views(lease_token={}) KeyError crash; renew/release/
+acquire mistyped leases raw crashes; append {"fencing_token": None}
+silently downgraded to unleashed. Dispositioned under R-2/R-12:
+
+- Shared _lease_token_value helper (txlog): dict leases must carry a
+  non-None fencing_token else typed INVALID_REQUEST; used by append
+  AND rebuild_views (one unwrap implementation, both sites typed).
+- Lease entry typing: acquire_lease requires non-empty str holder
+  and dict-or-None presented lease; renew/release require
+  acquire-shaped dicts — mistypes are INVALID_REQUEST, never raw
+  KeyError/TypeError/InterfaceError or silent unleashed writes.
+- measure index_lag_tx now unfiltered (lag is view state, not
+  since-scoped); legacy garbage-tx_time semantics pinned both ways.
+486 tests green.
