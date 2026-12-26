@@ -6,7 +6,9 @@ candidate's scoring code. Procedure (docs/22 minimum):
 
 1. Integrity/honesty: every envelope carries metric, value, CI95, k, n,
    denominator, weighting, versions, date; value == k/n exactly (x100 for
-   DC100/RC100); CI ordered and containing value. Any gap = P0 `invalid`.
+   DC100/RC100, x1000 for M5-LU per §16.6); CI ordered and containing
+   value. Degenerate n=0 envelopes are valid only as k=0, value=0,
+   ci95=[0,scale] (no evidence). Any other gap = P0 `invalid`.
 2. Pins: --corpus sha256 recorded; --prereg {corpus_sha256, commit} must
    match the corpus/candidate, else P0. --commit must appear in results.
 3. Reproduction: --reproduce-cmd run --seeds times (>=3): values must be
@@ -42,7 +44,21 @@ def _finding(severity, metric, claim, evidence, falsifier, repro):
 
 
 def _is_num(x):
-    return isinstance(x, (int, float)) and not isinstance(x, bool)
+    # Bounded: huge ints/NaN/Infinity from crafted artifacts must fail
+    # validation as findings, never crash float conversion downstream.
+    import math
+    if isinstance(x, bool):
+        return False
+    if isinstance(x, int):
+        return abs(x) < 2**53
+    if isinstance(x, float):
+        return math.isfinite(x)
+    return False
+
+
+def _identity(env):
+    """Metric identity: (metric, denominator) — per-tier SRR coexists (R4 F4)."""
+    return (env.get("metric"), env.get("denominator"))
 
 
 def _scale(name):
@@ -161,23 +177,36 @@ def _run_reproduce(cmd, seeds, repro):
             findings.append(_finding("P1", "ALL", "reproduction output is not JSON",
                                      str(err), "stdout parses as metrics JSON", repro))
             return {}, findings, False
-        entries = payload.get("metrics") if isinstance(payload, dict) else payload
+        if isinstance(payload, dict):
+            entries = payload.get("metrics")
+        elif isinstance(payload, list):
+            entries = payload
+        else:
+            entries = None
+        if not isinstance(entries, list):
+            findings.append(_finding(
+                "P1", "ALL", "reproduction payload is not a metrics list",
+                type(payload).__name__,
+                "stdout is {metrics:[...]} or a bare metrics list", repro))
+            return {}, findings, False
         seen_repro = set()
-        for e in entries or []:
+        for e in entries:
             # Reproduced envelopes face the same honesty gate as reported ones.
             vf, _ok = _validate_envelope(e, repro)
             for f in vf:
                 findings.append({**f, "severity": "P1",
                                  "claim": f"reproduced envelope invalid: {f['claim']}"})
             if isinstance(e, dict) and isinstance(e.get("metric"), str):
-                if e["metric"] in seen_repro:
+                ident = _identity(e)
+                if ident in seen_repro:
                     findings.append(_finding(
                         "P1", e["metric"],
-                        "duplicate metric id in reproduced payload",
-                        e["metric"], "each metric id appears once per run", repro))
-                seen_repro.add(e["metric"])
+                        "duplicate metric identity in reproduced payload",
+                        {"metric": e["metric"], "denominator": e.get("denominator")},
+                        "each (metric, denominator) appears once per run", repro))
+                seen_repro.add(ident)
                 if _is_num(e.get("value")):
-                    by_metric.setdefault(e["metric"], []).append(e["value"])
+                    by_metric.setdefault(ident, []).append(e["value"])
     return by_metric, findings, True
 
 
@@ -194,13 +223,14 @@ def _reproduce_against(envs, cmd, seeds, repro):
         return findings, audited
     for env in envs:
         name = env["metric"]
-        vals = by_metric.get(name, [])
+        ident = _identity(env)
+        vals = by_metric.get(ident, [])
         if not vals:
             findings.append(_finding("P1", name, "metric missing from reproduction",
-                                     {"reproduced": sorted(by_metric)},
+                                     {"reproduced": sorted(str(k) for k in by_metric)},
                                      "reproduction reports the metric", repro))
             continue
-        audited[name] = vals[0]
+        audited[ident] = vals[0]
         if any(abs(v - vals[0]) > 1e-9 for v in vals):
             findings.append(_finding("P1", name, "reproduction not deterministic across seeds",
                                      {"values": vals},
@@ -239,11 +269,13 @@ def check_report(results, *, repro_command, corpus=None, corpus_sha256=None,
             f, ok = _validate_envelope(env, repro_command)
             findings.extend(f)
             if ok is not None:
-                if ok["metric"] in seen_ids:
+                if _identity(ok) in seen_ids:
                     findings.append(_finding(
-                        "P0", ok["metric"], "duplicate metric id in candidate results",
-                        ok["metric"], "each metric id appears once", repro_command))
-                seen_ids.add(ok["metric"])
+                        "P0", ok["metric"],
+                        "duplicate metric identity in candidate results",
+                        {"metric": ok["metric"], "denominator": ok.get("denominator")},
+                        "each (metric, denominator) appears once", repro_command))
+                seen_ids.add(_identity(ok))
                 valid.append(ok)
 
     raw_disputes = results.get("disputes", []) if isinstance(results, dict) else []
@@ -283,15 +315,22 @@ def check_report(results, *, repro_command, corpus=None, corpus_sha256=None,
                 f, ok = _validate_envelope(env, repro_command)
                 bf.extend(f)
                 if ok is not None:
-                    if ok["metric"] in bseen:
+                    if _identity(ok) in bseen:
                         bf.append(_finding(
                             "P0", ok["metric"],
-                            "duplicate metric id in baseline results",
-                            ok["metric"], "each metric id appears once", repro_command))
-                    bseen.add(ok["metric"])
+                            "duplicate metric identity in baseline results",
+                            {"metric": ok["metric"],
+                             "denominator": ok.get("denominator")},
+                            "each (metric, denominator) appears once", repro_command))
+                    bseen.add(_identity(ok))
                     benvs.append(ok)
             rf_b, _ = _reproduce_against(benvs, baseline_cmd, seeds, repro_command)
             bf.extend(rf_b)  # merge: validation findings are never discarded
+            if benvs and all(e["n"] == 0 for e in benvs):
+                bf.append(_finding(
+                    "P1", "ALL", "baseline carries no evidence (all metrics n=0)",
+                    {"metrics": [e["metric"] for e in benvs]},
+                    "baseline reproduced with n>0 evidence", repro_command))
         findings.extend(bf)
         baseline_reproduced = not bf
     elif baseline is not None:
@@ -306,6 +345,7 @@ def check_report(results, *, repro_command, corpus=None, corpus_sha256=None,
         cand_findings.extend(rf)
         findings.extend(rf)
 
+    commit_norm = commit.lower() if isinstance(commit, str) and commit else commit
     if prereg is not None and not isinstance(prereg, dict):
         findings.append(_finding("P0", "ALL", "pre-registration is not an object",
                                  type(prereg).__name__,
@@ -320,17 +360,19 @@ def check_report(results, *, repro_command, corpus=None, corpus_sha256=None,
                                       "actual": corpus_sha256},
                                      "corpus sha256 equals the pre-registered hash",
                                      repro_command))
-        if prereg.get("commit") and commit and prereg["commit"] != commit:
+        if prereg.get("commit") and commit_norm \
+                and str(prereg["commit"]).lower() != commit_norm:
             findings.append(_finding("P0", "ALL", "commit does not match pre-registration",
                                      {"prereg": prereg["commit"], "actual": commit},
                                      "candidate commit equals the pre-registered commit",
                                      repro_command))
-    if commit and not re.fullmatch(r"[0-9a-f]{7,40}", commit):
+    if commit and not re.fullmatch(r"[0-9a-fA-F]{7,40}", commit):
         findings.append(_finding("P0", "ALL", "commit must be 7-40 hex chars",
                                  {"commit": commit},
                                  "commit pin is a git short/full SHA", repro_command))
-    commit_found = bool(commit) and isinstance(results, dict) \
-        and results.get("candidate_commit") == commit
+    commit_found = bool(commit_norm) and isinstance(results, dict) \
+        and isinstance(results.get("candidate_commit"), str) \
+        and results["candidate_commit"].lower() == commit_norm
     if commit and not commit_found:
         findings.append(_finding("P0", "ALL", "candidate commit not found in results",
                                  {"commit": commit},
@@ -342,8 +384,8 @@ def check_report(results, *, repro_command, corpus=None, corpus_sha256=None,
     # baseline. Missing pins cap the verdict and are named in findings.
     prereg_corpus_ok = bool(prereg and corpus_sha256
                             and prereg.get("corpus_sha256") == corpus_sha256)
-    prereg_commit_ok = bool(prereg and commit
-                            and prereg.get("commit") == commit)
+    prereg_commit_ok = bool(prereg and commit_norm
+                            and str(prereg.get("commit") or "").lower() == commit_norm)
     missing_pins = []
     if not prereg_corpus_ok:
         missing_pins.append("corpus pin (corpus+prereg sha256 match)")
@@ -355,16 +397,22 @@ def check_report(results, *, repro_command, corpus=None, corpus_sha256=None,
 
     for env in valid:
         name = env["metric"]
+        ident = _identity(env)
         if env["n"] == 0:
-            metric_verdicts[name] = "insufficient"  # honest empty: no evidence
+            # Honest empty: insufficient — unless reproduction contradicted
+            # it (audited != 0), which must surface as mismatch (R4 F3).
+            if ident in audited and any(f["metric"] == name for f in cand_findings):
+                metric_verdicts[ident] = "mismatch"
+            else:
+                metric_verdicts[ident] = "insufficient"
         elif not reproduce_cmd:
-            metric_verdicts[name] = "insufficient"
-        elif name in audited and any(f["metric"] == name for f in cand_findings):
-            metric_verdicts[name] = "mismatch"
-        elif name in audited:
-            metric_verdicts[name] = "match"
+            metric_verdicts[ident] = "insufficient"
+        elif ident in audited and any(f["metric"] == name for f in cand_findings):
+            metric_verdicts[ident] = "mismatch"
+        elif ident in audited:
+            metric_verdicts[ident] = "match"
         else:
-            metric_verdicts[name] = "insufficient"
+            metric_verdicts[ident] = "insufficient"
 
     all_n0 = bool(valid) and all(e["n"] == 0 for e in valid)
     if any(f["severity"] == "P0" for f in findings) or baseline_reproduced is False:
@@ -412,11 +460,11 @@ def check_report(results, *, repro_command, corpus=None, corpus_sha256=None,
         "verdict": verdict,
         "corpus": {"id": Path(corpus).name if corpus else None,
                    "sha256": corpus_sha256},
-        "candidate": {"commit": commit, "system": system},
+        "candidate": {"commit": commit_norm, "system": system},
         "metrics": [{"id": e["metric"], "reported": e["value"],
-                     "audited": audited.get(e["metric"]), "ci95": e["ci95"],
-                     "n": e["n"], "verdict": metric_verdicts.get(e["metric"],
-                                                                 "insufficient")}
+                     "audited": audited.get(_identity(e)), "ci95": e["ci95"],
+                     "n": e["n"], "verdict": metric_verdicts.get(_identity(e),
+                                                                  "insufficient")}
                     for e in valid],
         "baseline_reproduced": baseline_reproduced,
         "leakage_checks": leakage,

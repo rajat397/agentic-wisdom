@@ -684,3 +684,36 @@ all-n=0 capped; contamination never clean; M5 per-1000; strict commit).
 - F14: recorded precondition — verify PyPI name ownership/existence
   before any registry publication (PROGRAM-STATE next-parallel).
 server.json revalidated live 2026-12-26 (VALID). 353 tests green.
+
+
+## 2026-12-26 — Round-4 re-review: FAIL (2 P1), 13 findings fixed
+
+**What happened.** Fourth review of 18f5690: FAIL, 2 P1 / 5 P2 / 6 P3 —
+defect count falling (4 P1 -> 4 P1 -> 2 P1) but still converging through
+the fix code. Falsifier probes re-run verbatim first (empty-baseline
+was fixed; n=0 BASELINE still vacuous; reproduce payload `123` and huge
+int `10**400` crash the auditor; garbage WISDOM_NOW kills the fail-open
+hook). User confirmed fix-all-13 + semantics bundle a-g.
+
+- F1: all-n=0 baseline -> P1 finding, baseline_reproduced=False.
+- F2: PromR numerator = distinct promoted entities (belief->wisdom
+  two-step no longer k>n); producer arm tests cover DemR contradiction,
+  user_correction channel, and resolve_conflict supersede at k>0.
+- F3: reproduced means every n>0 metric matched and n=0 metrics audited
+  == 0; n=0 mismatch now surfaces per-metric as `mismatch`.
+- F4: auditor identity = (metric, denominator) — per-tier SRR envelopes
+  coexist instead of duplicate-P0.
+- F5: crash-proofing — reproduced container must be a list (else P1,
+  no traceback); numeric guard bounds ints <2^53 / finite floats.
+- F6: candidate_commit assembly documented in auditor README + e2e test
+  from real producer envelopes and `git rev-parse HEAD` (no helper
+  injection); commit format case-insensitive hex 7-40, normalized.
+- F7: WISDOM_NOW validated only for consuming commands (hook/serve/init
+  exempt, hook fail-open restored — garbage env now rc=0 silent);
+  bench threaded with pinned now.
+- F8-F13: narrow-CI outside test; M5-x1000 + n=0 documented in auditor
+  docstring/README; schema date pattern anchored + n integer/minimum,
+  mini-validator negative controls on real-report mutants; §16.8 spec
+  amended to the entity-scoped definitions (deviation now normative);
+  determinism = verdict-level wording retained from round 3.
+362 tests green.

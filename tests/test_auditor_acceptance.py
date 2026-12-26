@@ -114,7 +114,8 @@ def _reproduce_script(tmp_path, values, name="repro.py", template=None):
 
 
 def _pinned_run(tmp_path, *, baseline_envs=None, candidate_env=None,
-                repro_values=(0.25,), commit="abc1234", repro_template=None):
+                repro_values=(0.25,), commit="abc1234", repro_template=None,
+                baseline_template=None, baseline_values=(0.25,)):
     """Full-pin audit invocation: corpus+prereg+commit+baseline+candidate."""
     import hashlib
     corpus = tmp_path / "bench.jsonl"
@@ -136,7 +137,9 @@ def _pinned_run(tmp_path, *, baseline_envs=None, candidate_env=None,
     args = [sys.executable, str(AUDIT), str(p),
             "--corpus", str(corpus), "--prereg", str(prereg),
             "--commit", commit, "--baseline", str(base),
-            "--baseline-cmd", _reproduce_script(tmp_path, [0.25], "repro-base.py"),
+            "--baseline-cmd", _reproduce_script(tmp_path, list(baseline_values),
+                                                 "repro-base.py",
+                                                 template=baseline_template),
             "--reproduce-cmd", _reproduce_script(tmp_path, list(repro_values),
                                                   "repro-cand.py",
                                                   template=repro_template),
@@ -506,6 +509,79 @@ def test_promotion_rates_scoped_and_no_crash(project, tmp_path):
     assert r.returncode == 0, r.stdout
 
 
+def test_promotion_rates_all_arms(project, tmp_path):
+    """PromR distinct-entity + DemR/user_correction/supersede arms (R4 F2/F13)."""
+    from wisdom.bench.metrics import promotion_rates
+    from wisdom.ops import checkpoint, commit, forget, recall
+    from wisdom.txlog import TxLog
+
+    def base(key, **kw):
+        d = {"protocol_version": "0.1", "idempotency_key": key,
+             "project_id": "project:test", "session_id": "session:test",
+             "harness": {"id": "opencode", "version": "1.18.35"}}
+        d.update(kw)
+        return d
+
+    def seed(key, entity, text, channel="user_message", session="session:test"):
+        return checkpoint(log, base(key, boundary="stop", channel=channel,
+                                    session_id=session,
+                                    observations=[{"e": entity,
+                                                   "a": "wisdom.fact.claim",
+                                                   "v": text}]),
+                          now="2026-12-25T00:00:00.000000Z")["accepted"][0]
+
+    def promote(key, tid, rung, **kw):
+        return commit(log, base(key, action="promote", targets=[tid],
+                                target_rung=rung, rationale="t", **kw),
+                      now="2026-12-25T00:00:00.000000Z")
+
+    log = TxLog.open(project)
+    # DemR arm: promote, then contradiction demotes.
+    dm1 = seed("arm-dm-seed1", "fact:dm", "the port is 8080")
+    promote("arm-dm-prom1", dm1, "belief")
+    seed("arm-dm-seed2", "fact:dm", "the port is 9090")
+    # PromR two-step: belief then wisdom on one entity (W1/W2 satisfied).
+    pr1 = seed("arm-pr-seed1", "fact:pr", "promote twice fact")
+    for sess in ("session:a", "session:b"):
+        recall(log, base(f"arm-del-{sess[-1]}01", session_id=sess,
+                         query={"text": "promote"}, tier="on_demand",
+                         budget={"max_tokens": 500, "max_items": 10}),
+               now="2026-12-25T00:00:00.000000Z")
+    corr = seed("arm-pr-corr1", "fact:pr", "promote twice factt")
+    seed("arm-pr-reas1", "fact:pr", "promote twice fact", session="session:other")
+    forget(log, base("arm-pr-ret01", mode="expire",
+                     selectors={"datom_ids": [corr]},
+                     reason_code="user_request",
+                     authorization={"principal": "user:rajat", "role": "owner"}),
+           now="2026-12-25T00:00:00.000000Z")
+    assert promote("arm-pr-prom1", pr1, "belief")["committed"]
+    assert promote("arm-pr-prom2", pr1, "wisdom",
+                   owner="user:rajat")["committed"]
+    # user_correction arm on the promoted entity.
+    seed("arm-pr-ucorr1", "fact:pr", "promote twice fact corrected",
+         channel="user_correction")
+    # Supersede arm: promoted entity superseded via resolve_conflict.
+    sup1 = seed("arm-sup-seed1", "fact:sup", "supersede me v1")
+    promote("arm-sup-prom1", sup1, "belief")
+    sup2 = seed("arm-sup-seed2", "fact:sup", "supersede me v2")
+    commit(log, base("arm-sup-res1", action="resolve_conflict",
+                     targets=[sup2], owner="user:rajat", supersedes=[sup1],
+                     rationale="t"), now="2026-12-25T00:00:00.000000Z")
+
+    rates = promotion_rates(log)
+    log.close()
+    # Distinct promoted entities: fact:dm, fact:pr, fact:sup (PromR k count).
+    assert rates["prom_r"]["k"] == 3, rates["prom_r"]
+    assert rates["prom_r"]["k"] <= rates["prom_r"]["n"]
+    # All three promoted entities get contradiction-demoted along the way
+    # (dm by 9090, pr by the user_correction, sup by its v2 seed).
+    assert rates["dem_r"]["k"] == 3 and rates["dem_r"]["n"] == 3, rates["dem_r"]
+    assert rates["corr_r"]["k"] == 2 and rates["corr_r"]["n"] == 3, rates["corr_r"]
+    r = _run_audit({"metrics": [rates["prom_r"], rates["corr_r"],
+                                rates["dem_r"]]}, tmp_path)
+    assert r.returncode == 0, r.stdout
+
+
 def test_pf_empty_and_nonempty_pass_auditor(project, tmp_path):
     from wisdom.bench.metrics import portability_fidelity
     from wisdom.txlog import TxLog
@@ -516,6 +592,121 @@ def test_pf_empty_and_nonempty_pass_auditor(project, tmp_path):
     assert env["n"] == 0 and env["value"] == 0.0
     r = _run_audit({"metrics": [env]}, tmp_path)
     assert r.returncode == 0, r.stdout
+
+
+def test_all_n0_baseline_not_reproduced(tmp_path):
+    zero = metric_envelope("M1-SRR", value=0.0, k=0, n=0,
+                           denominator="d", weighting="uniform")
+    r = _pinned_run(tmp_path, baseline_envs=[zero],
+                    baseline_template=zero, baseline_values=(0.0,))
+    assert r.returncode == 1, r.stdout
+    report = json.loads(r.stdout)
+    assert report["verdict"] == "invalid"
+    assert report["baseline_reproduced"] is False
+
+
+def test_mixed_n0_mismatch_shown_per_metric(tmp_path):
+    """n=0 audited!=0 must surface as per-metric mismatch, not insufficient."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("audit_mod", AUDIT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    zero = metric_envelope("M1-SRR", value=0.0, k=0, n=0,
+                           denominator="d", weighting="uniform")
+    good2 = metric_envelope("M9-X", value=0.5, k=1, n=2,
+                            denominator="d2", weighting="uniform")
+    script = tmp_path / "repro-mixed.py"
+    badzero = {**zero, "value": 0.25}
+    script.write_text("import json\nprint(json.dumps({'metrics':[%r, %r]}))\n"
+                      % (badzero, good2))
+    rep = mod.check_report({"metrics": [zero, good2]}, repro_command="probe",
+                           reproduce_cmd=f"{sys.executable} {script}", seeds=3)
+    by_id = {m["id"]: m for m in rep["metrics"]}
+    assert by_id["M1-SRR"]["verdict"] == "mismatch", rep["metrics"]
+    assert rep["verdict"] == "not_reproduced"
+
+
+def test_per_tier_srr_coexists(tmp_path):
+    """Identity is (metric, denominator): per-tier SRR envelopes coexist."""
+    a = metric_envelope("M1-SRR", value=0.0, k=0, n=2, denominator="tier=all",
+                        weighting="uniform")
+    b = metric_envelope("M1-SRR", value=0.5, k=1, n=2,
+                        denominator="tier=on_demand", weighting="uniform")
+    r = _run_audit({"metrics": [a, b]}, tmp_path)
+    assert r.returncode == 0, r.stdout
+
+
+def test_repro_container_malformed_no_crash(tmp_path):
+    script = tmp_path / "repro-123.py"
+    script.write_text("print(123)\n")
+    p = tmp_path / "results.json"
+    p.write_text(json.dumps(_good_results()))
+    r = subprocess.run([sys.executable, str(AUDIT), str(p),
+                        "--reproduce-cmd", f"{sys.executable} {script}"],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 1
+    assert "Traceback" not in r.stderr
+    assert json.loads(r.stdout)["verdict"] in ("not_reproduced", "invalid")
+
+
+def test_huge_int_no_crash(tmp_path):
+    env = metric_envelope("M1-SRR", value=0.25, k=1, n=4,
+                          denominator="d", weighting="uniform")
+    env["k"] = 10**400
+    env["n"] = 10**400
+    r = _run_audit({"metrics": [env]}, tmp_path)
+    assert r.returncode == 1
+    assert "Traceback" not in r.stderr
+    assert json.loads(r.stdout)["verdict"] == "invalid"
+
+
+def test_narrow_ci_outside_rejected(tmp_path):
+    env = metric_envelope("M1-SRR", value=0.25, k=1, n=4,
+                          denominator="d", weighting="uniform")
+    env["ci95"] = [0.24, 0.26]
+    cmd = _reproduce_script(tmp_path, [0.9])
+    p = tmp_path / "results.json"
+    p.write_text(json.dumps({"metrics": [env]}))
+    r = subprocess.run([sys.executable, str(AUDIT), str(p),
+                        "--reproduce-cmd", cmd, "--seeds", "3"],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 1
+    report = json.loads(r.stdout)
+    assert any("outside" in f["claim"] for f in report["findings"]), report["findings"]
+
+
+def test_commit_uppercase_normalized(tmp_path):
+    r = _pinned_run(tmp_path, commit="ABC1234")
+    assert r.returncode == 0, r.stdout
+    assert json.loads(r.stdout)["verdict"] == "reproduced"
+
+
+def test_commit_pin_from_real_producer_output(tmp_path):
+    """Assemble results as documented: producer envelopes + git HEAD sha.
+
+    No helper injection: envelopes come from wisdom.bench.metrics producers
+    and candidate_commit from `git rev-parse HEAD` (R4 F6).
+    """
+    import re
+    from wisdom.bench.metrics import dc100, lost_updates, srr
+
+    root = AUDIT.parent.parent
+    sha = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True,
+                         text=True, cwd=str(root), check=False).stdout.strip()
+    assert re.fullmatch(r"[0-9a-f]{7,40}", sha), sha
+    envs = [srr([{"rung": "belief", "trust": "user", "datom_ids": ["x"],
+                  "tier": "on_demand"}], {"x"}),
+            lost_updates(["a", "b"], ["a"], set()),
+            dc100([{"tokens": 100, "changed": True, "regressing": False}])[0]]
+    p = tmp_path / "results.json"
+    p.write_text(json.dumps({"metrics": envs, "candidate_commit": sha}))
+    r = subprocess.run([sys.executable, str(AUDIT), str(p), "--commit", sha],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    report = json.loads(r.stdout)
+    assert not [f for f in report["findings"] if f["severity"] == "P0"], \
+        report["findings"]
+    assert report["candidate"]["commit"] == sha
 
 
 def test_prereg_corpus_hash_mismatch_rejected(tmp_path):

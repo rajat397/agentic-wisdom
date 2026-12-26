@@ -127,10 +127,12 @@ def _out(document):
 def main(argv=None):
     args = _parser().parse_args(argv)
     try:
-        # WISDOM_NOW validated once at entry for every command (R3 F6);
-        # threading into ops happens at their call sites below.
+        # WISDOM_NOW is validated only for commands that consume it (R4 F7):
+        # hook/serve/init/etc. ignore the env entirely (hook stays fail-open).
         pinned_now = os.environ.get("WISDOM_NOW") or None
-        if pinned_now:
+        if pinned_now and args.command in (
+                "checkpoint", "recall", "commit", "handoff", "forget",
+                "endorse", "import", "bench"):
             import datetime as _dt
 
             try:
@@ -148,7 +150,8 @@ def main(argv=None):
             from .bench import run_scenario
 
             scenario = json.loads(open(args.scenario, encoding="utf-8").read())
-            _out({"status": "ok", **run_scenario(scenario, args.project)})
+            _out({"status": "ok", **run_scenario(scenario, args.project,
+                                                  now=pinned_now)})
             return 0
         if args.command == "verify":
             from .portability import verify_export

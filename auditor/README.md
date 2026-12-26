@@ -15,7 +15,8 @@ pre-registration is a JSON file: `{"corpus_sha256": "...", "commit": "..."}`.
 
 1. **Honesty (P0):** every envelope carries `metric`, `value`, `k`,
    `ci95`, `n`, `denominator`, `weighting`, `versions`, `date`;
-   `value == k/n` exactly (×100 for DC100/RC100); `ci95` ordered,
+   `value == k/n` exactly (×100 for DC100/RC100, ×1000 for M5-LU per
+   §16.6; degenerate n=0 only as k=0/value=0/ci95=[0,scale]); `ci95` ordered,
    containing `value`, within `[0, scale]`; types valid, `0 <= k <= n`.
    A fabricated envelope (e.g. missing `k`, invented `value`) is `invalid`.
 2. **Pins (P0):** `--corpus <file>` records its sha256; `--prereg <file>`
@@ -49,6 +50,17 @@ is the latest envelope date.
 Run: `python3 auditor/audit.py <results.json> [--corpus F] [--prereg F]
 [--commit SHA] [--reproduce-cmd CMD --seeds 3] [--baseline F --baseline-cmd CMD]`
 (exit 0 iff reproduced/partially_reproduced, else 1).
+
+## Assembling a results file
+
+The results JSON is `{"metrics": [<envelopes>], "candidate_commit": "<sha>"}`
+where envelopes come from the `wisdom.bench.metrics` producers and
+`candidate_commit` is the candidate's git commit (`git rev-parse HEAD`,
+7–40 hex chars, case-insensitive). `--commit` must equal that field
+(structured pin) and the pre-registration's commit. Without a pre-reg
+matching corpus/commit and a reproduced baseline, the verdict caps at
+`partially_reproduced` (fail-closed): a bare `--commit` alone never
+yields `reproduced`.
 
 ## Status
 

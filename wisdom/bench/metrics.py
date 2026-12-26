@@ -329,8 +329,8 @@ def promotion_rates(log):
     ).fetchone()[0]
     n_promo = len(promoted_entities)
     prom_r = metric_envelope(
-        "M7-PromR", promotions / eligible if eligible else 0.0,
-        k=promotions, n=eligible,
+        "M7-PromR", len(promoted_entities) / eligible if eligible else 0.0,
+        k=len(promoted_entities), n=eligible,
         denominator="observation asserts (precondition proxy)")
     corr_r = metric_envelope(
         "M7-CorrR", len(corrective_entities) / n_promo if n_promo else 0.0,
