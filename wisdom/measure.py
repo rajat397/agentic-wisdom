@@ -15,9 +15,15 @@ def measure(log, since=None):
         raise WisdomError(INVALID_REQUEST,
                           "since must be an ISO timestamp or null")
     conn = log.conn
-    tx_filter = "WHERE tx_time >= ?" if since else ""
-    args = (since,) if since else ()
-    txs = conn.execute(f"SELECT count(*) FROM tx {tx_filter}", args).fetchone()[0]
+    if since:
+        # Parse-compare by instant, not lexical SQL text compare: stored
+        # tx_time forms vary (Z / naive / date-only) while instants are
+        # equal at boundaries (R32 F4).
+        _since_dt = _parse_ts(since)
+        txs = sum(1 for (tt,) in conn.execute("SELECT tx_time FROM tx")
+                  if (_dt := _parse_ts(tt)) is not None and _dt >= _since_dt)
+    else:
+        txs = conn.execute("SELECT count(*) FROM tx").fetchone()[0]
     datoms = conn.execute(
         "SELECT d.trust, json_extract(d.provenance, '$.channel') FROM datom d"
     ).fetchall()

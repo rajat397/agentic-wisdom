@@ -216,20 +216,11 @@ def _actor_of(req, field="actor", default="agent:unknown"):
 
 
 def _normalize_now(now):
-    """Shared now-param normalization (R31 F1/F2): None passes through,
-    datetime/date normalize to ISO strings, strings must parse via
-    _parse_ts; anything else is INVALID_REQUEST before any use."""
-    if now is None:
-        return None
-    from datetime import date as _date, datetime as _datetime
+    # Canonical implementation lives in txlog (shared with portability/bench);
+    # wrapper kept so existing call sites/tests importing ops._normalize_now work.
+    from .txlog import normalize_now
 
-    if isinstance(now, _datetime):
-        return now.isoformat().replace("+00:00", "Z")
-    if isinstance(now, _date):
-        return now.isoformat()
-    if isinstance(now, str) and _parse_ts(now) is not None:
-        return now
-    raise WisdomError(INVALID_REQUEST, "now must be an ISO timestamp or null")
+    return normalize_now(now)
 
 
 def _gate_assertion_fields(v, valid_from, valid_to):
@@ -1343,6 +1334,7 @@ def handoff(log, req, now=None):
 
     _validate_envelope(req)
     _check_project(log, req)
+    now = _normalize_now(now)  # validated for contract consistency; unused below
     if not isinstance(req.get("task"), str) or not req["task"]:
         raise WisdomError(INVALID_REQUEST, "task is required")
     if not req.get("parent_session"):
@@ -1541,9 +1533,13 @@ def forget(log, req, now=None):
     if sel.get("older_than") is not None:
         if not isinstance(sel["older_than"], str) or _parse_ts(sel["older_than"]) is None:
             raise WisdomError(INVALID_REQUEST, "selectors.older_than must be an ISO timestamp")
-        _add([r[0] for r in log.conn.execute(
-            "SELECT d.id FROM datom d JOIN tx t ON t.tx_seq = d.tx_seq"
-            " WHERE d.op='assert' AND t.tx_time < ?", (sel["older_than"],))])
+        _cut = _parse_ts(sel["older_than"])
+        for _did, _tt in log.conn.execute(
+                "SELECT d.id, t.tx_time FROM datom d JOIN tx t"
+                " ON t.tx_seq = d.tx_seq WHERE d.op='assert'"):
+            _td = _parse_ts(_tt)
+            if _td is not None and _cut is not None and _td < _cut:
+                _add([_did])
     _vr = sel.get("valid_time_range")
     if _vr is not None:
         if (not isinstance(_vr, list) or len(_vr) != 2

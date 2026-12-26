@@ -9,12 +9,12 @@ import hashlib
 import json
 import sqlite3
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from .canonical import canonical_bytes
 from .datom import datom_id
-from .errors import IDEMPOTENCY_MISMATCH, LEASE_LOST, STORAGE, WisdomError
+from .errors import IDEMPOTENCY_MISMATCH, INVALID_REQUEST, LEASE_LOST, STORAGE, WisdomError
 from .keys import decrypt_value, encrypt_value, load_or_create_master
 
 TX_DOMAIN = b"wisdom-tx-v1\n"
@@ -150,6 +150,26 @@ def _parse_ts(value):
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt
+
+
+def normalize_now(now):
+    """Shared now-param normalization (R32 F1): None passes through,
+    datetime/date normalize to ISO strings, strings must parse via
+    _parse_ts; anything else is INVALID_REQUEST before any use."""
+    if now is None:
+        return None
+    if isinstance(now, datetime):
+        return now.isoformat().replace("+00:00", "Z")
+    if isinstance(now, date):
+        return now.isoformat()
+    if isinstance(now, str) and _parse_ts(now) is not None:
+        return now
+    raise WisdomError(INVALID_REQUEST, "now must be an ISO timestamp or null")
+
+
+def _as_aware(dt):
+    """Parse/compare helper: naive datetimes are UTC (repo-wide rule)."""
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 _INDEX_SCHEMA = """
 CREATE INDEX IF NOT EXISTS idx_datom_ea ON datom(e, a, tx_seq);

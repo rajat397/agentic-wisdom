@@ -1417,3 +1417,24 @@ Dispositioned under R-2/R-12, class fixes at the shared ops boundary:
   flag: record_outcome always gates decision_id (None -> typed
   INVALID_REQUEST, no private-sentinel bypass by import).
 473 tests green.
+
+
+## 2026-12-26 — Round-33 re-review: 0 P1 twenty-first time; normalize_now shared
+
+**What happened.** Thirty-third review of 08abddb: PARTIAL, 0 P1 / 0 P2 /
+5 P3. Probes re-run verbatim first: mixed naive/aware dates collapsed
+the whole audit via env-date max TypeError (now normalized);
+handoff/bench/import now-params swallowed garbage or crashed canonical.
+Dispositioned under R-2/R-12, class fixes at shared boundaries:
+
+- normalize_now moved to txlog (shared plumbing): ops entries keep
+  wrapper alias; portability import_exportEntry and handoff entry
+  normalize too; bench run_scenario normalizes before shape gate.
+  Garbage clocks are INVALID_REQUEST everywhere, falsy clocks never
+  silently become wall clock on writing paths (ttl None default kept).
+- Sentinel replaced by require_decision flag (round 31) verified:
+  explicit decision_id=None is typed INVALID_REQUEST, no bypass.
+- Lexical SQL time compares replaced with parse-compares by instant
+  at measure(since) and forget(older_than): date-only/naive/Z stored
+  forms order correctly at exact boundaries (pinned tests).
+478 tests green.

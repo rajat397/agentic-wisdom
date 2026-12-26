@@ -1840,6 +1840,143 @@ def test_ttl_sweep_datetime_normalized(project):
     log.close()
 
 
+def test_import_export_now_typed(project, tmp_path):
+    """import_export now= garbage -> INVALID_REQUEST; datetime works (R32 F1)."""
+    import pytest
+    from datetime import datetime, timezone
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint
+    from wisdom.portability import export_log, import_export
+    from wisdom.txlog import TxLog
+
+    def base(key, **kw):
+        d = {"protocol_version": "0.1", "idempotency_key": key,
+             "project_id": "project:test", "session_id": "session:t",
+             "harness": {"id": "opencode", "version": "1"}}
+        d.update(kw)
+        return d
+
+    src = TxLog.open(project / "src")
+    checkpoint(src, base("r32-seed-001", boundary="stop",
+                         channel="user_message",
+                         observations=[{"e": "fact:x",
+                                        "a": "wisdom.fact.claim",
+                                        "v": "orig"}]),
+               now=NOW)
+    out = tmp_path / "exp"
+    export_log(src, str(out))
+    src.close()
+    dest = TxLog.open(project / "dst")
+    with pytest.raises(WisdomError) as ei:
+        import_export(dest, str(out), role="owner", principal="user:demo",
+                      session="s", now="not-a-date")
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    r = import_export(dest, str(out), role="owner", principal="user:demo",
+                      session="s", now=datetime(2026, 1, 1, tzinfo=timezone.utc))
+    assert r["imported"] >= 1, r
+    dest.close()
+
+
+def test_handoff_now_typed(project):
+    """handoff(now=garbage) -> INVALID_REQUEST even though unused (R32 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import handoff
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    with pytest.raises(WisdomError) as ei:
+        handoff(log, {
+            "protocol_version": "0.1", "idempotency_key": "r32-hand-001",
+            "project_id": "project:test", "session_id": "session:t",
+            "harness": {"id": "opencode", "version": "1"},
+            "parent_session": "session:t",
+            "child": {"agent_role": "general"}, "task": "ship it",
+        }, now="not-a-date")
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    log.close()
+
+
+def test_bench_now_falsy_and_garbage_rejected(project):
+    """run_scenario(now=0/garbage) INVALID_REQUEST pre-open (R32 F3)."""
+    import pytest
+
+    from wisdom.bench import run_scenario
+    from wisdom.errors import WisdomError
+
+    for bad in (0, False, "", ["x"]):
+        with pytest.raises(WisdomError) as ei:
+            run_scenario({"steps": [{"handoff": {"task": "t"}}]},
+                         project / "nope", now=bad)
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST", bad
+        assert not (project / "nope").exists()
+
+
+def test_normalize_now_semantics():
+    """_normalize_now: naive/+05:00/date normalize deterministically (R32 F5)."""
+    from datetime import date, datetime, timedelta, timezone
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import _normalize_now
+
+    assert _normalize_now(None) is None
+    assert _normalize_now(datetime(2026, 1, 1)) == "2026-01-01T00:00:00"
+    assert _normalize_now(datetime(2026, 1, 1, tzinfo=timezone.utc)) == \
+        "2026-01-01T00:00:00Z"
+    assert _normalize_now(datetime(
+        2026, 1, 1, tzinfo=timezone(timedelta(hours=5)))) == \
+        "2026-01-01T00:00:00+05:00"
+    assert _normalize_now(date(2026, 1, 1)) == "2026-01-01"
+    assert _normalize_now("2026-01-01") == "2026-01-01"
+    with pytest.raises(WisdomError):
+        _normalize_now("not-a-date")
+    with pytest.raises(WisdomError):
+        _normalize_now(["x"])
+
+
+def test_measure_and_forget_boundary_parse_compare(project):
+    """Date-only tx_time compares by instant at measure/older_than (R32 F4)."""
+    from wisdom.measure import measure
+    from wisdom.ops import checkpoint, forget
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    tid = checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "r32-bound-001",
+        "project_id": "project:test", "session_id": "session:t",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:x", "a": "wisdom.fact.claim",
+                          "v": "boundary"}],
+    }, now="2026-01-01")["accepted"][0]
+    # measure: tx at exactly midnight counts for since=midnightZ
+    assert measure(log, since="2026-01-01T00:00:00Z")["log"]["txs"] >= 1
+    # forget older_than=midnightZ: equal instant is NOT older -> not selected
+    r = forget(log, {
+        "protocol_version": "0.1", "idempotency_key": "r32-bound-002",
+        "project_id": "project:test", "session_id": "session:t",
+        "harness": {"id": "opencode", "version": "1"},
+        "mode": "expire", "reason_code": "user_request", "dry_run": True,
+        "authorization": {"principal": "user:demo", "role": "owner"},
+        "selectors": {"older_than": "2026-01-01T00:00:00Z"},
+    }, now=NOW)
+    assert tid not in r["targets"]
+    r2 = forget(log, {
+        "protocol_version": "0.1", "idempotency_key": "r32-bound-003",
+        "project_id": "project:test", "session_id": "session:t",
+        "harness": {"id": "opencode", "version": "1"},
+        "mode": "expire", "reason_code": "user_request", "dry_run": True,
+        "authorization": {"principal": "user:demo", "role": "owner"},
+        "selectors": {"older_than": "2026-01-02T00:00:00Z"},
+    }, now=NOW)
+    assert tid in r2["targets"]
+    log.close()
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

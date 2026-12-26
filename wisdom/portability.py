@@ -24,7 +24,7 @@ from .channel import TRUST_ORDER, trust_rank
 from .datom import datom_id
 from .errors import INVALID_REQUEST, PROJECT_NOT_FOUND, UNAUTHORIZED, WisdomError
 from .scope import find_secret
-from .txlog import GENESIS, _parse_ts, tx_digest, utc_now
+from .txlog import GENESIS, _parse_ts, normalize_now, tx_digest, utc_now
 
 
 def _loads_strict(text):
@@ -334,6 +334,7 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
     """Owner-only import (D11). Validate everything, then append atomically per tx."""
     if role != "owner":
         raise WisdomError(UNAUTHORIZED, "import requires the owner role")
+    now = normalize_now(now)
     verdict = verify_export(out_dir)
     if not verdict["ok"]:
         raise WisdomError(INVALID_REQUEST, f"export failed verification ({verdict['reason']})")

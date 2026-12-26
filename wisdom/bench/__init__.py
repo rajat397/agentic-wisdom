@@ -9,7 +9,7 @@ from ..canonical import canonical_bytes
 from ..errors import INVALID_REQUEST, WisdomError
 from ..ops import _reject_nonfinite, checkpoint, commit, handoff, recall
 from ..paging import freshness_of, word_tokens
-from ..txlog import TxLog, _parse_ts, utc_now
+from ..txlog import TxLog, _parse_ts, normalize_now, utc_now
 
 
 def _envelope(session, harness, **extra):
@@ -111,6 +111,7 @@ def _validate_scenario_shape(scenario):
 
 def run_scenario(scenario, project_dir, now=None, session="session:bench",
                  harness="opencode"):
+    now = normalize_now(now)
     _validate_scenario_shape(scenario)
     now = now or utc_now()
     log = TxLog.open(project_dir)
