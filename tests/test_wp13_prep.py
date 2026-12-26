@@ -2694,6 +2694,291 @@ def test_cli_oserror_json(tmp_path):
     assert "Traceback" not in r.stderr
 
 
+def test_project_dir_path_gates(tmp_path):
+    """Empty/surrogate project paths never alias to cwd (R41 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.profiles import install_profile, remove_profile
+    from wisdom.txlog import TxLog
+
+    for bad in ("", "\ud800"):
+        with pytest.raises(WisdomError):
+            TxLog.open(bad)
+        with pytest.raises(WisdomError):
+            install_profile(bad, "wisdom-min")
+    with pytest.raises(WisdomError):
+        remove_profile(tmp_path, 123)
+    with pytest.raises(WisdomError):
+        install_profile(123, "wisdom-min")
+
+
+def test_checkpoint_state_semantics(project):
+    """state/metadata/artifacts persist as datoms; receipt carries refs (R41 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    sha = "a" * 64
+    receipt = checkpoint(log, {**_valid_env("st1"), "boundary": "stop",
+                               "channel": "user_message",
+                               "observations": [{"e": "fact:x",
+                                                 "a": "wisdom.fact.claim",
+                                                 "v": "y"}],
+                               "state": {"current_task": "ship it",
+                                         "decisions": ["use sqlite"],
+                                         "open_questions": ["when?"],
+                                         "next_move": "commit",
+                                         "outcome": "pending"},
+                               "metadata": {"k": "v"},
+                               "artifacts": [{"uri": "file:///tmp/x",
+                                              "sha256": sha}]}, now=NOW)
+    assert receipt["artifact_refs"] == [sha]
+    import json as _json
+
+    rows = {}
+    for _id, _a, _v in log.conn.execute(
+            "SELECT id, a, v_json FROM datom WHERE a LIKE 'wisdom.state.%'"
+            " OR a IN ('wisdom.checkpoint.metadata', 'wisdom.artifact')"):
+        rows[_a] = log.plain_v(_json.loads(_v), _id)
+    assert rows["wisdom.state.current_task"] == "ship it"
+    assert rows["wisdom.state.decisions"] == ["use sqlite"]
+    assert rows["wisdom.state.open_questions"] == ["when?"]
+    assert rows["wisdom.state.next_move"] == "commit"
+    assert rows["wisdom.state.outcome"] == "pending"
+    assert rows["wisdom.checkpoint.metadata"] == {"k": "v"}
+    assert rows["wisdom.artifact"]["sha256"] == sha
+    for extra in ({"state": {"decisions": "notalist"}},
+                  {"state": {"current_task": 123}},
+                  {"artifacts": [{"uri": "u", "sha256": "zz"}]},
+                  {"observations": [{"e": "fact:y", "a": "wisdom.fact.claim",
+                                     "v": "z", "source_ref": "\ud800"}]}):
+        req = {**_valid_env("st2"), "boundary": "stop",
+               "channel": "user_message",
+               "observations": extra.pop("observations", [])}
+        req.update(extra)
+        with pytest.raises(WisdomError) as ei:
+            checkpoint(log, req, now=NOW)
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST", extra
+    log.close()
+
+
+def test_commit_evidence_rule_supersedes_semantics(project):
+    """evidence lands in promotion basis; conflict_rule asserts a rule
+    datom; supersedes entry-gated on every action (R41 F1/F7)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    seed = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                            "channel": "user_message",
+                            "observations": [{"e": "fact:port",
+                                              "a": "wisdom.fact.claim",
+                                              "v": "8080"}]}, now=NOW)
+    tid = seed["accepted"][0]
+    with pytest.raises(WisdomError) as ei:
+        commit(log, {**_valid_env("cm1"), "action": "promote",
+                     "targets": [tid], "target_rung": "belief",
+                     "rationale": "r", "supersedes": 123}, now=NOW)
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    receipt = commit(log, {**_valid_env("cm2"), "action": "promote",
+                           "targets": [tid], "target_rung": "belief",
+                           "rationale": "verified",
+                           "evidence": ["blob:sha256:abc"],
+                           "conflict_rule": "merge-additive"}, now=NOW)
+    assert receipt["committed"]
+    import json as _json
+
+    _bid, _bv = log.conn.execute(
+        "SELECT id, v_json FROM datom WHERE a='wisdom.promotion.basis'"
+    ).fetchone()
+    assert log.plain_v(_json.loads(_bv), _bid)["evidence"] == \
+        ["blob:sha256:abc"]
+    rule = log.conn.execute(
+        "SELECT id, e, v_json FROM datom WHERE a='wisdom.conflict.rule'"
+    ).fetchall()
+    assert rule and rule[0][1] == "fact:port"
+    assert log.plain_v(_json.loads(rule[0][2]), rule[0][0]) == \
+        "merge-additive"
+    log.close()
+
+
+def test_handoff_include_focus_semantics(project):
+    """include toggles gate brief fields; included/focus reported (R41 F1/F10)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import handoff
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    base = {**_valid_env("h1"), "task": "t", "state": "s",
+            "decisions": "d-body", "evidence": "e-body",
+            "next_move": "n", "open_questions": "q-body",
+            "parent_session": "session:p", "child": {"agent_role": "w"},
+            "budget": {"max_tokens": 4000}}
+    out = handoff(log, {**base, "include": {"decisions": False},
+                        "focus": ["fact:x"]}, now=NOW)
+    assert out["fields"]["decisions"]["text"] == ""
+    assert out["fields"]["evidence"]["text"] == "e-body"
+    assert out["included"]["decisions"] is False
+    assert out["included"]["constraints"] is True
+    assert out["focus"] == ["fact:x"]
+    with pytest.raises(WisdomError) as ei:
+        handoff(log, {**base, "child": {"agent_role": "w",
+                                        "context_window_tokens": "1500"}},
+                now=NOW)
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    ok = handoff(log, {**base, "child": {"agent_role": "w",
+                                         "context_window_tokens": 1500}},
+                 now=NOW)
+    assert ok["handoff_id"]
+    log.close()
+
+
+def test_forget_empty_string_selectors(project):
+    """entity/attribute "" selectors are INVALID_REQUEST (R41 F6)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import forget
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    auth = {"principal": "user:owner1", "role": "owner"}
+    for sel in ({"entity": ""}, {"attribute": ""}):
+        with pytest.raises(WisdomError) as ei:
+            forget(log, {**_valid_env("f6"), "mode": "expire",
+                         "reason_code": "user_request",
+                         "authorization": auth, "selectors": sel}, now=NOW)
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST", sel
+    with pytest.raises(WisdomError):  # surrogate principal (R41 F10)
+        forget(log, {**_valid_env("f7"), "mode": "expire",
+                     "reason_code": "user_request",
+                     "authorization": {"principal": "\ud800",
+                                       "role": "owner"},
+                     "selectors": {"entity": "fact:missing"}}, now=NOW)
+    log.close()
+
+
+def test_hook_cwd_deep_typing(project):
+    """Surrogate cwd and over-deep tool_response are typed (R41 F3)."""
+    import pytest
+
+    from wisdom import hook
+    from wisdom.errors import WisdomError
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+    with pytest.raises(WisdomError):
+        hook.handle("claude", "SessionStart",
+                    {"cwd": "\ud800", "session_id": "s"}, now=NOW)
+    deep, cur = [], None
+    cur = deep
+    for _ in range(3000):
+        nxt = []
+        cur.append(nxt)
+        cur = nxt
+    with pytest.raises(WisdomError):
+        hook.handle("claude", "PostToolUse",
+                    {"cwd": str(project), "session_id": "s",
+                     "tool_response": deep}, now=NOW)
+
+
+def test_append_param_typing(project):
+    """append op/writer/idempotency/parent/destroy_keys typed (R41 F8)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    probes = [
+        lambda: log.append(op=123, writer_session_id="s", datoms=[], now=NOW),
+        lambda: log.append(op="", writer_session_id="s", datoms=[], now=NOW),
+        lambda: log.append(op="checkpoint", writer_session_id=None,
+                           datoms=[], now=NOW),
+        lambda: log.append(op="checkpoint", writer_session_id="\ud800",
+                           datoms=[], now=NOW),
+        lambda: log.append(op="checkpoint", writer_session_id="s",
+                           datoms=[123], now=NOW),
+        lambda: log.append(op="checkpoint", writer_session_id="s", datoms=[],
+                           idempotency_key=["x"], now=NOW),
+        lambda: log.append(op="checkpoint", writer_session_id="s", datoms=[],
+                           parent_tx=["x"], now=NOW),
+        lambda: log.append(op="checkpoint", writer_session_id="s", datoms=[],
+                           destroy_keys="x", now=NOW),
+    ]
+    for fn in probes:
+        with pytest.raises(WisdomError) as ei:
+            fn()
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    log.close()
+
+
+def test_ingest_malformed_rows(tmp_path):
+    """Malformed transcript rows are skipped, good rows ingest (R41 F5)."""
+    import json
+    import sqlite3
+
+    from wisdom.ingest import ingest
+    from wisdom.txlog import TxLog
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    dbp = tmp_path / "src.db"
+    c = sqlite3.connect(dbp)
+    c.executescript(
+        "CREATE TABLE session(id TEXT, directory TEXT, time_updated INT);"
+        "CREATE TABLE message(id TEXT, session_id TEXT, time_created INT,"
+        " data TEXT);"
+        "CREATE TABLE part(id TEXT, session_id TEXT, message_id TEXT,"
+        " time_created, data TEXT);")
+    c.execute("INSERT INTO session VALUES ('s1', ?, 1)", (str(proj),))
+    c.execute("INSERT INTO message VALUES ('m1','s1',1,?)",
+              (json.dumps({"role": "user"}),))
+    c.execute("INSERT INTO part VALUES ('p1','s1','m1',1000,'notjson')")
+    c.execute("INSERT INTO part VALUES ('p2','s1','m1',1000,?)",
+              (json.dumps({"type": "text", "text": 123}),))
+    c.execute("INSERT INTO part VALUES ('p3','s1','m1','badtime',?)",
+              (json.dumps({"type": "text", "text": "hello there world"}),))
+    c.execute("INSERT INTO part VALUES ('p4','s1','m1',2000,?)",
+              (json.dumps({"type": "text",
+                           "text": "a perfectly good message"}),))
+    c.commit()
+    c.close()
+    log = TxLog.open(proj)
+    result = ingest(log, dbp, project_dir=proj)
+    assert result["parts"] >= 1
+    log.close()
+
+
+def test_cli_sqlite_json(tmp_path):
+    """Corrupt DBs emit the JSON storage error, never tracebacks (R41 F4)."""
+    import subprocess
+    import sys
+
+    d = tmp_path / "proj"
+    (d / ".wisdom").mkdir(parents=True)
+    (d / ".wisdom" / "wisdom.db").write_bytes(b"garbage")
+    code = ("import sys; from wisdom.cli import main; "
+            "sys.exit(main(sys.argv[1:]))")
+    for args in (["init", "--project", str(d)],
+                 ["ingest", "--project", str(d), "--db", "/nonexistent.db"]):
+        r = subprocess.run([sys.executable, "-c", code] + args,
+                           capture_output=True, text=True)
+        assert '"status": "error"' in r.stdout, args
+        assert "WISDOM_E_STORAGE" in r.stdout, r.stdout + r.stderr
+        assert "Traceback" not in r.stderr
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

@@ -52,11 +52,16 @@ def ingest(log, db_path, *, project_dir, limit=None):
             ):
                 if limit is not None and parts >= limit:
                     break
-                part_data = json.loads(p["part_data"])
+                try:
+                    part_data = json.loads(p["part_data"])
+                except (ValueError, TypeError):
+                    continue
                 if not isinstance(part_data, dict) \
                         or part_data.get("type") != "text":
                     continue
-                text = part_data.get("text") or ""
+                text = part_data.get("text")
+                if not isinstance(text, str):
+                    continue
                 if not text.strip():
                     continue
                 if find_secret(text):
@@ -67,17 +72,24 @@ def ingest(log, db_path, *, project_dir, limit=None):
                 except WisdomError:
                     skipped_oversize += 1
                     continue
-                _msg = json.loads(p["message_data"])
+                try:
+                    _msg = json.loads(p["message_data"])
+                except (ValueError, TypeError):
+                    continue
                 role = _msg.get("role") if isinstance(_msg, dict) else None
                 channel = _ROLE_CHANNEL.get(role)
                 if channel is None:
+                    continue
+                try:
+                    _valid_from = _iso(p["time_created"])
+                except (TypeError, ValueError, OverflowError, OSError):
                     continue
                 parts += 1
                 datoms.append({
                     "e": f"session:{sid}",
                     "a": "wisdom.episode.message",
                     "v": text,
-                    "valid_from": _iso(p["time_created"]),
+                    "valid_from": _valid_from,
                     "valid_to": None,
                     "op": "assert",
                     "trust": trust_for_channel(channel),

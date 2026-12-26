@@ -70,9 +70,21 @@ def load_profile(name):
     return data
 
 
+def _project_dir(project_dir):
+    if not isinstance(project_dir, (str, Path)) or not str(project_dir):
+        raise WisdomError(INVALID_REQUEST,
+                          "project_dir must be a non-empty path")
+    try:
+        str(project_dir).encode("utf-8")
+    except UnicodeEncodeError as err:
+        raise WisdomError(INVALID_REQUEST,
+                          "project_dir must be UTF-8 encodable") from err
+    return Path(project_dir)
+
+
 def install_profile(project_dir, name):
+    dest_dir = _project_dir(project_dir) / ".wisdom"
     data = load_profile(name)
-    dest_dir = Path(project_dir) / ".wisdom"
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / "profile.json"
     tmp = dest.with_suffix(".json.tmp")
@@ -82,9 +94,9 @@ def install_profile(project_dir, name):
 
 
 def remove_profile(project_dir, name):
-    if not _NAME_RE.fullmatch(name or ""):
+    if not isinstance(name, str) or not _NAME_RE.fullmatch(name):
         raise WisdomError(INVALID_REQUEST, f"invalid profile name {name!r}")
-    dest = Path(project_dir) / ".wisdom" / "profile.json"
+    dest = _project_dir(project_dir) / ".wisdom" / "profile.json"
     if not dest.exists():
         return False
     try:

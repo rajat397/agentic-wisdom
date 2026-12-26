@@ -47,6 +47,12 @@ def handle(harness, event, doc, now=None):
     if doc.get("cwd") is not None \
             and not isinstance(doc.get("cwd"), (str, os.PathLike)):
         raise WisdomError(INVALID_REQUEST, "cwd must be a path")
+    if isinstance(doc.get("cwd"), (str, os.PathLike)):
+        try:
+            str(doc["cwd"]).encode("utf-8")
+        except UnicodeEncodeError as err:
+            raise WisdomError(INVALID_REQUEST,
+                              "cwd must be UTF-8 encodable") from err
     if doc.get("prompt") is not None \
             and not isinstance(doc.get("prompt"), str):
         raise WisdomError(INVALID_REQUEST, "prompt must be a string")
@@ -83,7 +89,8 @@ def handle(harness, event, doc, now=None):
                 else:
                     text = ""
                 text = text.encode("utf-8")[:12000].decode("utf-8", "ignore").strip()
-            except (UnicodeEncodeError, ValueError, TypeError) as err:
+            except (UnicodeEncodeError, ValueError, TypeError,
+                    RecursionError) as err:
                 raise WisdomError(
                     INVALID_REQUEST,
                     "tool_response must be JSON-encodable") from err

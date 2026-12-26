@@ -283,9 +283,15 @@ def tx_digest(envelope):
 
 class TxLog:
     def __init__(self, project_dir):
-        if not isinstance(project_dir, (str, Path)):
+        if not isinstance(project_dir, (str, Path)) \
+                or not str(project_dir):
             raise WisdomError(INVALID_REQUEST,
-                              "project_dir must be a path")
+                              "project_dir must be a non-empty path")
+        try:
+            str(project_dir).encode("utf-8")
+        except UnicodeEncodeError as err:
+            raise WisdomError(INVALID_REQUEST,
+                              "project_dir must be UTF-8 encodable") from err
         self.project_dir = Path(project_dir)
         self.db_path = self.project_dir / ".wisdom" / "wisdom.db"
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -540,12 +546,52 @@ class TxLog:
                destroy_keys=()):
         """Append one transaction atomically and durably; return its receipt."""
         tx_time = normalize_now(now) or utc_now()
-        if not isinstance(datoms, list):
-            raise WisdomError(INVALID_REQUEST, "datoms must be a list")
-        if writer_session_id is not None \
-                and not isinstance(writer_session_id, str):
+        if not isinstance(datoms, list) or not all(
+                isinstance(d, dict) for d in datoms):
             raise WisdomError(INVALID_REQUEST,
-                              "writer_session_id must be a string")
+                              "datoms must be a list of objects")
+        if not isinstance(op, str) or not op:
+            raise WisdomError(INVALID_REQUEST,
+                              "op must be a non-empty string")
+        if not isinstance(writer_session_id, str) or not writer_session_id:
+            raise WisdomError(INVALID_REQUEST,
+                              "writer_session_id must be a non-empty string")
+        for _label, _s in (("op", op),
+                           ("writer_session_id", writer_session_id),
+                           ("idempotency_key", idempotency_key)):
+            if _s is None:
+                continue
+            if not isinstance(_s, str):
+                raise WisdomError(INVALID_REQUEST,
+                                  f"{_label} must be a string")
+            try:
+                _s.encode("utf-8")
+            except UnicodeEncodeError as err:
+                raise WisdomError(
+                    INVALID_REQUEST,
+                    f"{_label} must be UTF-8 encodable") from err
+        if parent_tx is not None:
+            if isinstance(parent_tx, dict):
+                if not all(isinstance(k, str) for k in parent_tx):
+                    raise WisdomError(
+                        INVALID_REQUEST,
+                        "parent_tx keys must be strings")
+            elif isinstance(parent_tx, bool) \
+                    or not isinstance(parent_tx, (int, str)):
+                raise WisdomError(
+                    INVALID_REQUEST,
+                    "parent_tx must be an integer, string, or object")
+            elif isinstance(parent_tx, str):
+                try:
+                    parent_tx.encode("utf-8")
+                except UnicodeEncodeError as err:
+                    raise WisdomError(
+                        INVALID_REQUEST,
+                        "parent_tx must be UTF-8 encodable") from err
+        if not isinstance(destroy_keys, (list, tuple)) or not all(
+                isinstance(k, str) for k in destroy_keys):
+            raise WisdomError(INVALID_REQUEST,
+                              "destroy_keys must be a list of strings")
         lease_token = _lease_token_value(lease_token)
         self.conn.execute("BEGIN IMMEDIATE")
         try:

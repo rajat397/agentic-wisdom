@@ -1646,3 +1646,41 @@ R-2/R-12, class fixes:
   ingest part/message dict gates.
 - CLI: OSError → WISDOM_E_STORAGE JSON error (exit 4).
 504 tests green.
+
+
+## 2026-12-26 — Round-42 re-review: FAIL 2 P1; F7 semantics implemented, aliases closed
+
+**What happened.** Forty-second review of 99295b0: FAIL, 0 P0 / 2 P1 /
+5 P2 / 3 P3. Parent re-ran all probes verbatim first (valid
+envelopes, subprocess CLI): project_dir "" aliased to cwd in TxLog
+and profiles; hook deep tool_response RecursionError (cwd surrogate
+proved already-safe empirically, gated anyway); sqlite3.Error
+escaped the CLI JSON contract (garbage DB, both init and ingest);
+ingest crashed on malformed rows before the R41 dict gates; forget
+entity/attribute "" returned noop-ok; commit supersedes mistype
+ignored off-branch; append params mistyped raw; F7 semantics ruled
+INCOMPLETE on parent disposition alone — so the feasible semantics
+were implemented (R-2: decide + record; R-1: no feasible skip):
+
+- checkpoint: state components persist as wisdom.state.* datoms
+  (typed/secret-scanned), metadata as wisdom.checkpoint.metadata,
+  artifacts as wisdom.artifact refs (sha256 64-hex enforced);
+  receipt gains artifact_refs.
+- commit: evidence lands in the promotion basis; conflict_rule
+  asserts wisdom.conflict.rule datoms in all four action branches
+  (consumer already existed in recall); supersedes entry-gated.
+- handoff: include toggles blank decisions/evidence/open_questions
+  fields; receipt gains included{} + focus[]; child
+  .context_window_tokens integer-gated.
+- recall: summaries=false excludes derived-summary candidates
+  (producer itself remains residual deferred, narrowed in
+  PROGRAM-STATE).
+- project paths: TxLog/profiles non-empty encodable gates.
+- hook: cwd encodability gate; RecursionError caught.
+- CLI: sqlite3.Error → WISDOM_E_STORAGE JSON (exit 4).
+- ingest: malformed JSON rows, non-str text, bad timestamps
+  skipped per-row.
+- forget: entity/attribute non-empty gates; principal encodable.
+- append: op/writer/idempotency_key/parent_tx/destroy_keys entry
+  typing (parent_tx also accepts the internal import dict shape).
+513 tests green.

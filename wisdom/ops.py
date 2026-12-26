@@ -291,6 +291,8 @@ def _build_datoms(req):
                 and not isinstance(obs.get("source_ref"), str):
             raise WisdomError(INVALID_REQUEST,
                               "observation source_ref must be a string or null")
+        if isinstance(obs.get("source_ref"), str):
+            _require_encodable(obs["source_ref"], "observation source_ref")
         # Gate BEFORE _validate_assertion (which canonicalizes): crafted
         # values fail as INVALID_REQUEST, never canonical TypeError (R20 F2).
         _gate_assertion_fields(obs["v"], obs.get("valid_from"),
@@ -318,6 +320,57 @@ def _build_datoms(req):
             "trust": derived,
             "provenance": provenance,
         })
+    # F1 semantics (spec 9.3): state stored as observations, metadata
+    # stored, artifacts stored by hash — same tx, channel trust.
+    def _synthetic(attr, value):
+        _validate_assertion(req["session_id"], attr, value)
+        datoms.append({
+            "e": req["session_id"], "a": attr, "v": value,
+            "valid_from": None, "valid_to": None, "op": "assert",
+            "trust": derived,
+            "provenance": provenance,
+        })
+
+    _state = req.get("state")
+    if _state is not None:
+        _reject_nonfinite(_state)
+        for _k, _attr, _kind in (
+                ("current_task", "wisdom.state.current_task", "str"),
+                ("decisions", "wisdom.state.decisions", "list"),
+                ("open_questions", "wisdom.state.open_questions", "list"),
+                ("next_move", "wisdom.state.next_move", "str"),
+                ("outcome", "wisdom.state.outcome", "str")):
+            if _k not in _state:
+                continue
+            _v = _state[_k]
+            if _kind == "str":
+                if not isinstance(_v, str):
+                    raise WisdomError(
+                        INVALID_REQUEST, f"state.{_k} must be a string")
+                _vals = [_v]
+            else:
+                if not isinstance(_v, list) or not all(
+                        isinstance(s, str) for s in _v):
+                    raise WisdomError(
+                        INVALID_REQUEST, f"state.{_k} must be a list of strings")
+                _vals = _v
+            for _sv in _vals:
+                _sec = find_secret(_sv)
+                if _sec:
+                    raise WisdomError(
+                        SECRET_BLOCKED,
+                        f"a {_sec}-shaped secret was blocked at the write boundary")
+            _synthetic(_attr, _v)
+    if req.get("metadata") is not None:
+        _reject_nonfinite(req["metadata"])
+        _synthetic("wisdom.checkpoint.metadata", req["metadata"])
+    for _art in (req.get("artifacts") or []):
+        if not re.fullmatch(r"[0-9a-f]{64}", _art["sha256"]):
+            raise WisdomError(INVALID_REQUEST,
+                              "artifacts sha256 must be 64 hex characters")
+        _synthetic("wisdom.artifact", {
+            k: _art[k] for k in
+            ("uri", "sha256", "media_type", "content_ref") if k in _art})
     return datoms
 
 
@@ -349,6 +402,7 @@ def checkpoint(log, req, now=None):
         "log_head": log.head(),
         "accepted": result["datom_ids"],
         "rejected": [],
+        "artifact_refs": [a["sha256"] for a in (req.get("artifacts") or [])],
     }
 
 
@@ -733,6 +787,10 @@ def recall(log, req, now=None, record_delivery=True):
         if watermark is not None and tx_seq > watermark:
             continue  # cursor snapshot: newer writes wait for a fresh query
         content = log.plain_content(content_text, did)
+        if (_include or {}).get("summaries") is False and (
+                content.get("derived_summary")
+                or str(content.get("a", "")).startswith("wisdom.summary")):
+            continue  # derived summaries excluded on request (10.6)
         if did in superseded:
             _sup_by_ea.setdefault((content["e"], content["a"]), []).append(did)
             continue  # supersession collapse: attach ids to the winner (10.4.2)
@@ -1162,6 +1220,11 @@ def commit(log, req, now=None):
     _tr = req.get("target_rung")
     if _tr is not None and _tr not in ("belief", "wisdom"):
         raise WisdomError(INVALID_REQUEST, "target_rung has unknown value")
+    _sup_any = req.get("supersedes")
+    if _sup_any is not None and (not isinstance(_sup_any, list)
+            or not all(isinstance(s, str) for s in _sup_any)):
+        raise WisdomError(INVALID_REQUEST,
+                          "supersedes must be a list of datom id strings")
     action = req.get("action")
     if action not in ("promote", "correct", "resolve_conflict", "record_decision"):
         raise WisdomError(INVALID_REQUEST, f"unknown commit action {action!r}")
@@ -1191,6 +1254,14 @@ def commit(log, req, now=None):
     channel, promoter_trust = _promoter(req)
     eff = effective_trusts(log)
     datoms, committed, denied, resolved = [], [], [], []
+
+    def _rule_datom(entity, tag):
+        return {
+            "e": entity, "a": "wisdom.conflict.rule", "v": _rule,
+            "valid_from": None, "valid_to": None, "op": "assert",
+            "trust": promoter_trust,
+            "provenance": _provenance(req, channel, tag),
+        }
 
     if action == "promote":
         rung = req.get("target_rung")
@@ -1224,9 +1295,13 @@ def commit(log, req, now=None):
                 "trust": promoter_trust,
                 "provenance": _provenance(req, channel, f"promote:{tid}"),
             })
+            _basis_v = {"target": tid, "rung": rung,
+                        "rationale": req.get("rationale", "")}
+            if req.get("evidence") is not None:
+                _basis_v["evidence"] = req["evidence"]
             datoms.append({
                 "e": content["e"], "a": "wisdom.promotion.basis",
-                "v": {"target": tid, "rung": rung, "rationale": req.get("rationale", "")},
+                "v": _basis_v,
                 "valid_from": None, "valid_to": None, "op": "assert",
                 "trust": promoter_trust,
                 "provenance": _provenance(req, channel, f"basis:{tid}"),
@@ -1238,6 +1313,9 @@ def commit(log, req, now=None):
                     "trust": promoter_trust,
                     "provenance": _provenance(req, channel, f"owner:{tid}"),
                 })
+            if _rule is not None:
+                datoms.append(_rule_datom(content["e"],
+                                          f"conflict-rule:{tid}"))
 
     elif action == "correct":
         # Structural element gate (R22 F2a): non-str/non-dict elements are
@@ -1265,6 +1343,9 @@ def commit(log, req, now=None):
                 "trust": promoter_trust,
                 "provenance": _provenance(req, channel, f"correct:{tid}"),
             })
+            if _rule is not None:
+                datoms.append(_rule_datom(content["e"],
+                                          f"conflict-rule:{tid}"))
         for assertion in assertions:
             if not all(k in assertion for k in ("e", "a", "v")):
                 raise WisdomError(INVALID_REQUEST, "correct assertion needs e, a, v")
@@ -1279,6 +1360,9 @@ def commit(log, req, now=None):
                 "op": "assert", "trust": promoter_trust,
                 "provenance": _provenance(req, channel, "correct:new"),
             })
+            if _rule is not None:
+                datoms.append(_rule_datom(assertion["e"],
+                                          "conflict-rule:new"))
 
     elif action == "resolve_conflict":
         supersedes = req.get("supersedes")
@@ -1312,6 +1396,8 @@ def commit(log, req, now=None):
                 "trust": promoter_trust,
                 "provenance": _provenance(req, channel, "resolve_conflict"),
             })
+            if _rule is not None:
+                datoms.append(_rule_datom(entity, "conflict-rule:resolve"))
             cid = "conflict:" + hashlib.sha256(
                 "".join(sorted(set(loaded) | set(supersedes))).encode()
             ).hexdigest()[:16]
@@ -1342,6 +1428,8 @@ def commit(log, req, now=None):
                 "trust": promoter_trust,
                 "provenance": _provenance(req, channel, "decision:rationale"),
             })
+            if _rule is not None:
+                datoms.append(_rule_datom(e, "conflict-rule:decision"))
             committed.append({"datom_id": datom_id(text_d), "rung": "observation"})
 
     for _d in datoms:
@@ -1410,6 +1498,12 @@ def handoff(log, req, now=None):
             or not req["child"]["agent_role"]:
         raise WisdomError(INVALID_REQUEST, "child.agent_role is required")
     _require_encodable(req["child"]["agent_role"], "child.agent_role")
+    _cwt = req["child"].get("context_window_tokens")
+    if _cwt is not None and (isinstance(_cwt, bool)
+                             or not isinstance(_cwt, int) or _cwt < 0):
+        raise WisdomError(
+            INVALID_REQUEST,
+            "child.context_window_tokens must be a non-negative integer")
     _hinc = req.get("include")
     if _hinc is not None:
         if not isinstance(_hinc, dict):
@@ -1432,6 +1526,10 @@ def handoff(log, req, now=None):
         "next_move": {"text": _render(req.get("next_move")), "authority": "rely"},
         "open_questions": {"text": _render(req.get("open_questions")), "authority": "caution"},
     }
+    _inc = req.get("include") or {}
+    for _fk in ("decisions", "evidence", "open_questions"):
+        if _inc.get(_fk) is False:
+            fields[_fk]["text"] = ""
     brief = canonical_bytes({k: v["text"] for k, v in fields.items()}).decode("utf-8")
     used = estimate_tokens(brief) + 64  # envelope estimate
     if used > max_tokens:
@@ -1450,6 +1548,10 @@ def handoff(log, req, now=None):
         "brief": brief,
         "fields": fields,
         "budget": {"unit": "approx:chars/4", "max": max_tokens, "used": used},
+        "included": {k: _inc.get(k, True) for k in
+                     ("decisions", "evidence", "open_questions",
+                      "constraints")},
+        "focus": list(req.get("focus") or []),
         "log_head": log.head(),
     }
 
@@ -1578,6 +1680,8 @@ def forget(log, req, now=None):
     if _princ is not None and (not isinstance(_princ, str) or not _princ):
         raise WisdomError(INVALID_REQUEST,
                           "authorization.principal must be a non-empty string")
+    if isinstance(_princ, str):
+        _require_encodable(_princ, "authorization.principal")
     if not auth.get("principal") or auth.get("role") not in ("owner", "user"):
         raise WisdomError(UNAUTHORIZED, "erasure needs an owner or user principal")
     sel = req.get("selectors") or {}
@@ -1609,14 +1713,16 @@ def forget(log, req, now=None):
                 _seen.add(_i)
                 targets.append(_i)
     if sel.get("entity") is not None:
-        if not isinstance(sel["entity"], str):
-            raise WisdomError(INVALID_REQUEST, "selectors.entity must be a string")
+        if not isinstance(sel["entity"], str) or not sel["entity"]:
+            raise WisdomError(INVALID_REQUEST,
+                              "selectors.entity must be a non-empty string")
         _require_encodable(sel["entity"], "selectors.entity")
         _add([r[0] for r in log.conn.execute(
             "SELECT id FROM datom WHERE op='assert' AND e = ?", (sel["entity"],))])
     if sel.get("attribute") is not None:
-        if not isinstance(sel["attribute"], str):
-            raise WisdomError(INVALID_REQUEST, "selectors.attribute must be a string")
+        if not isinstance(sel["attribute"], str) or not sel["attribute"]:
+            raise WisdomError(INVALID_REQUEST,
+                              "selectors.attribute must be a non-empty string")
         _require_encodable(sel["attribute"], "selectors.attribute")
         _add([r[0] for r in log.conn.execute(
             "SELECT id FROM datom WHERE op='assert' AND a = ?", (sel["attribute"],))])
