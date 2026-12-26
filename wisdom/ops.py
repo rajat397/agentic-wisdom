@@ -1501,6 +1501,12 @@ def forget(log, req, now=None):
             if any(h in _vals or f"blob:sha256:{h}" in _vals for h in _hashes):
                 _add([_did])
     channel = req.get("channel", "user_message")
+    # Forget provenance inputs are embedded in every retract/redact datom
+    # (inline dicts, not _provenance): probe before any canonical call (R25 F1).
+    if isinstance(channel, str):
+        _require_encodable(channel, "channel")
+    if isinstance(req.get("actor"), str):
+        _require_encodable(req["actor"], "actor")
     if now is None:
         from .txlog import utc_now
         now = utc_now()

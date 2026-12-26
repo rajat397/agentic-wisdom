@@ -1219,7 +1219,7 @@ accepts. Dispositioned under R-2/R-12, class fixes:
 450 tests green.
 
 
-## 2026-12-26 — Round-24 re-review: 0 P1 twelfth time; surrogate class closed
+## 2026-12-26 — Round-24 re-review: 0 P1 twelfth time; surrogate gates (commit/recall scope)
 
 **What happened.** Twenty-fourth review of 960ad5e: PARTIAL, 0 P1 / 2 P2 /
 2 P3 — surrogate-string crashes on recall query (canonical encode) and
@@ -1246,7 +1246,7 @@ boundaries:
 453 tests green.
 
 
-## 2026-12-26 — Round-25 re-review: 0 P1 thirteenth time; surrogate class closed
+## 2026-12-26 — Round-25 re-review: 0 P1 thirteenth time; sibling ops + CLI emit gates
 
 **What happened.** Twenty-fifth review of 2f577ad: PARTIAL, 0 P1 / 1 P2 /
 2 P3. Probes re-run verbatim first: forget/endorse/legal-hold/channel
@@ -1267,3 +1267,25 @@ R-2/R-12, class fixes at the shared boundaries:
   claim is corrected by this entry's scope (commit/recall gates were
   round 24; forget/endorse/legal-hold/envelope/provenance close here).
 456 tests green.
+
+
+## 2026-12-26 — Round-26 re-review: 0 P1 fourteenth time; surrogate closure completed
+
+**What happened.** Twenty-sixth review of 5c0933f: PARTIAL, 0 P1 / 2 P2 /
+4 P3. Probes re-run verbatim first: forget channel/actor surrogates
+crashed raw (inline provenance dicts bypass _provenance); MCP emit
+sites still ensure_ascii=False (record_decision surrogate echo
+recovered only via generic internal-error path). Dispositioned under
+R-2/R-12, class fixes at the remaining shared boundaries:
+
+- forget() probes channel+actor strings at entry (its inline
+  provenance dicts never called _provenance).
+- MCP emit: all three dumps sites ensure_ascii=True (_send,
+  tools/call text, resource text) — surrogate echoes return
+  parseable JSON-RPC results, server stays alive (tested).
+- _validate_datom probes provenance string encodability (crafted
+  exports fail verify with reasons, never uncomputable-id crashes).
+- Docs headings qualified to their true scopes (round-24 commit/
+  recall gates; round-25 sibling ops + CLI emit); round ordinals in
+  titles are historical labels — counts/hashes in bodies govern.
+460 tests green.

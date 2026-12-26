@@ -78,7 +78,7 @@ class _Gone(Exception):
 
 def _send(payload):
     try:
-        sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        sys.stdout.write(json.dumps(payload, ensure_ascii=True) + "\n")
         sys.stdout.flush()
     except (BrokenPipeError, OSError):
         raise _Gone() from None
@@ -171,7 +171,7 @@ def serve_stdio(project_dir):
                     result = fn(log, args)
                     _reply(mid, {
                         "content": [{"type": "text",
-                                     "text": json.dumps(result, ensure_ascii=False)}],
+                                     "text": json.dumps(result, ensure_ascii=True)}],
                         "structuredContent": result,
                         "isError": result.get("status") not in (None, "ok"),
                     })
@@ -258,7 +258,7 @@ def _read_resource(log, uri):
                "valid_from": content.get("valid_from"),
                "valid_to": content.get("valid_to"), "op": content.get("op")}
         return {"uri": uri, "mimeType": "application/json",
-                "text": json.dumps(doc, ensure_ascii=False)}
+                "text": json.dumps(doc, ensure_ascii=True)}
     if rest.startswith("blob/"):
         sha = rest[len("blob/"):]
         if not re.fullmatch(r"[0-9a-f]{64}", sha):

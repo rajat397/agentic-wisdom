@@ -1285,6 +1285,150 @@ def test_record_decision_surrogate_echo_cli_safe(project):
     assert doc["status"] == "denied"
 
 
+def test_forget_channel_actor_surrogates_rejected(project):
+    """forget() provenance channel/actor surrogates -> INVALID_REQUEST (R25 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, forget
+    from wisdom.txlog import TxLog
+
+    def base(key, **kw):
+        d = {"protocol_version": "0.1", "idempotency_key": key,
+             "project_id": "project:test", "session_id": "session:t",
+             "harness": {"id": "opencode", "version": "1"}}
+        d.update(kw)
+        return d
+
+    log = TxLog.open(project)
+    tid = checkpoint(log, base("r25-seed-001", boundary="stop",
+                               channel="user_message",
+                               observations=[{"e": "fact:x",
+                                              "a": "wisdom.fact.claim",
+                                              "v": "orig"}]),
+                     now=NOW)["accepted"][0]
+    for label, kw in [("channel", {"channel": "\ud800x"}),
+                      ("actor", {"actor": "\ud800y"})]:
+        with pytest.raises(WisdomError) as ei:
+            forget(log, base(f"r25-forget-{label}1", mode="expire",
+                             reason_code="user_request", dry_run=False,
+                             authorization={"principal": "user:demo",
+                                            "role": "owner"},
+                             selectors={"datom_ids": [tid]}, **kw),
+                   now=NOW)
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST", label
+    log.close()
+
+
+def test_sibling_probe_matrix_extended(project):
+    """Envelope/provenance/selector surrogate sites all typed-fail (R25 F4)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit, endorse, forget
+    from wisdom.txlog import TxLog
+
+    def base(key, **kw):
+        d = {"protocol_version": "0.1", "idempotency_key": key,
+             "project_id": "project:test", "session_id": "session:t",
+             "harness": {"id": "opencode", "version": "1"}}
+        d.update(kw)
+        return d
+
+    log = TxLog.open(project)
+    tid = checkpoint(log, base("r25-matrix-seed", boundary="stop",
+                               channel="user_message",
+                               observations=[{"e": "fact:x",
+                                              "a": "wisdom.fact.claim",
+                                              "v": "orig"}]),
+                     now=NOW)["accepted"][0]
+    obs = [{"e": "fact:y", "a": "wisdom.fact.claim", "v": "z"}]
+    probes = [
+        lambda: checkpoint(log, base("r25-m-proj01", boundary="stop",
+                                     channel="user_message",
+                                     project_id="\ud800proj",
+                                     observations=obs), now=NOW),
+        lambda: checkpoint(log, base("r25-m-harn01", boundary="stop",
+                                     channel="user_message",
+                                     harness={"id": "\ud800h",
+                                              "version": "1"},
+                                     observations=obs), now=NOW),
+        lambda: checkpoint(log, base("r25-m-actor1", boundary="stop",
+                                     channel="user_message",
+                                     actor="\ud800a",
+                                     observations=obs), now=NOW),
+        lambda: checkpoint(log, base("r25-m-srcrf1", boundary="stop",
+                                     channel="user_message",
+                                     source_ref="\ud800s",
+                                     observations=obs), now=NOW),
+        lambda: commit(log, base("r25-m-cactor", action="promote",
+                                 targets=[tid], target_rung="belief",
+                                 actor="\ud800a", rationale="t"), now=NOW),
+        lambda: forget(log, base("r25-m-ent001", mode="expire",
+                                 reason_code="user_request", dry_run=False,
+                                 authorization={"principal": "user:demo",
+                                                "role": "owner"},
+                                 selectors={"entity": "\ud800e"}), now=NOW),
+        lambda: forget(log, base("r25-m-att001", mode="expire",
+                                 reason_code="user_request", dry_run=False,
+                                 authorization={"principal": "user:demo",
+                                                "role": "owner"},
+                                 selectors={"attribute": "\ud800a"}), now=NOW),
+        lambda: endorse(log, base("r25-m-princ1", role="owner",
+                                  principal="\ud800p", targets=[tid]),
+                        now=NOW),
+    ]
+    for fn in probes:
+        with pytest.raises(WisdomError) as ei:
+            fn()
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    log.close()
+
+
+def test_mcp_surrogate_echo_parseable(project):
+    """MCP emit escapes surrogates: parseable JSON-RPC, server stays alive (R25 F2)."""
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "wisdom", "serve", "--mcp", "stdio",
+         "--project", str(project)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        bad = ('{"jsonrpc":"2.0","id":1,"method":"tools/call",'
+               '"params":{"name":"wisdom_commit","arguments":'
+               '{"protocol_version":"0.1","idempotency_key":"r25-mcp-rec1",'
+               '"project_id":"project:test","session_id":"session:t",'
+               '"harness":{"id":"opencode","version":"1"},'
+               '"action":"record_decision","targets":["\\ud800bad"],'
+               '"rationale":"t"}}}\n')
+        proc.stdin.write(bad)
+        proc.stdin.flush()
+        resp = json.loads(proc.stdout.readline())  # strict-parseable line
+        assert "result" in resp or "error" in resp, resp
+        assert proc.poll() is None
+        proc.stdin.write('{"jsonrpc":"2.0","id":2,"method":"ping"}\n')
+        proc.stdin.flush()
+        resp2 = json.loads(proc.stdout.readline())
+        assert resp2["id"] == 2
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=10)
+
+
+def test_portability_provenance_surrogate_rejected():
+    """_validate_datom rejects surrogate provenance strings as problems (R25 F6)."""
+    from wisdom.portability import _validate_datom
+
+    base = {"e": "fact:x", "a": "wisdom.fact.claim", "v": "y", "op": "assert",
+            "trust": "user",
+            "provenance": {"channel": "user_message", "harness_id": "h",
+                           "session_id": "s", "actor": "a",
+                           "source_ref": None},
+            "valid_from": None, "valid_to": None}
+    assert _validate_datom(base) is None
+    bad = {**base, "provenance": {**base["provenance"], "actor": "\ud800a"}}
+    problem = _validate_datom(bad)
+    assert problem is not None and "provenance" in problem
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

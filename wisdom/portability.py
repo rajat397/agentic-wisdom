@@ -85,8 +85,17 @@ def _validate_datom(d):
     for field in ("channel", "harness_id", "session_id", "actor"):
         if not isinstance(prov[field], str) or not prov[field]:
             return f"provenance {field} must be a non-empty string"
+        try:
+            prov[field].encode("utf-8")
+        except UnicodeEncodeError:
+            return f"provenance {field} is not UTF-8 encodable"
     if prov["source_ref"] is not None and not isinstance(prov["source_ref"], str):
         return "provenance source_ref must be a string or null"
+    if isinstance(prov["source_ref"], str):
+        try:
+            prov["source_ref"].encode("utf-8")
+        except UnicodeEncodeError:
+            return "provenance source_ref is not UTF-8 encodable"
     try:
         text = d["v"] if isinstance(d["v"], str) else _vbytes.decode("utf-8")
     except (ValueError, TypeError, UnicodeDecodeError):
