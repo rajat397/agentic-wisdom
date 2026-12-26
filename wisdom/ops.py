@@ -870,7 +870,10 @@ def recall(log, req, now=None, record_delivery=True):
     }
 
 
-def _gate_record_args(session_id, datom_ids, decision_id=None):
+_DECISION_NOT_GIVEN = object()
+
+
+def _gate_record_args(session_id, datom_ids, decision_id=_DECISION_NOT_GIVEN):
     """Positional-arg typing for record helpers (R29 F1/F5): every bind
     value must be an encodable string before any sqlite call."""
     if not isinstance(session_id, str) or not session_id:
@@ -883,7 +886,7 @@ def _gate_record_args(session_id, datom_ids, decision_id=None):
                           "datom_ids must be a list of strings")
     for _d in datom_ids:
         _require_encodable(_d, "datom_id")
-    if decision_id is not None:
+    if decision_id is not _DECISION_NOT_GIVEN:
         if not isinstance(decision_id, str) or not decision_id:
             raise WisdomError(INVALID_REQUEST,
                               "decision_id must be a non-empty string")
@@ -1390,7 +1393,10 @@ def ttl_sweep(log, now=None):
     # Lazy expiry is on-read (freshness); this is the ttl_tick entry point
     # (11.1): append retracts for live asserts past valid_to or TTL-by-rung.
     # Plumbing meta-datoms are never swept; the rung map reads live rung
-    # datoms only, as of `now`.
+    #     datoms only, as of `now`.
+    if now is not None and _parse_ts(now) is None:
+        raise WisdomError(INVALID_REQUEST,
+                          "now must be an ISO timestamp or null")
     from .txlog import utc_now
     now = now or utc_now()
     now_dt = _parse_ts(now)

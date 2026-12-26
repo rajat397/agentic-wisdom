@@ -1731,6 +1731,39 @@ def test_measure_since_typed(project):
     log.close()
 
 
+def test_record_outcome_none_decision_rejected(project):
+    """Explicit decision_id=None is INVALID_REQUEST, not TARGET_NOT_FOUND (R30 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import record_outcome
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    with pytest.raises(WisdomError) as ei:
+        record_outcome(log, "s", ["sha256:abc"], None, "changed")
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    log.close()
+
+
+def test_ttl_sweep_now_typed(project):
+    """ttl_sweep(now=...) must be None or parseable; garbage never sweeps silently (R30 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import ttl_sweep
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    for bad in ("not-a-date", 0, "", ["x"], False):
+        with pytest.raises(WisdomError) as ei:
+            ttl_sweep(log, now=bad)
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST", bad
+    assert ttl_sweep(log, now=None)["swept"] == 0
+    assert ttl_sweep(log, now="2026-01-01T00:00:00Z")["swept"] == 0
+    log.close()
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

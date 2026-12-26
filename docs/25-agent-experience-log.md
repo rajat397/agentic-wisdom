@@ -1378,3 +1378,21 @@ Dispositioned under R-2/R-12, entry gates at the helper boundaries:
 - measure(since) must be None or a parseable ISO timestamp string —
   garbage filters are INVALID_REQUEST instead of silent zero counts.
 469 tests green.
+
+
+## 2026-12-26 — Round-31 re-review: 0 P1 nineteenth time; sentinel + clock gates
+
+**What happened.** Thirty-first review of 54f9616: PARTIAL, 0 P1 / 0 P2 /
+2 P3 — first zero-P2 round. Probes re-run verbatim first:
+record_outcome(decision_id=None) fell through the gate to
+TARGET_NOT_FOUND; ttl_sweep(now="not-a-date"/0/["x"]) silently swept 0
+(and falsy now substituted wall clock). Dispositioned under R-2/R-12:
+
+- _gate_record_args decision check now uses a dedicated sentinel
+  (_DECISION_NOT_GIVEN): record_exposure omits decision (skip),
+  record_outcome always gates it — explicit None is INVALID_REQUEST,
+  never a sentinel collision or TARGET_NOT_FOUND.
+- ttl_sweep validates now at entry (None or parseable timestamp,
+  datetime-aware via _parse_ts): garbage/falsy/list clocks are
+  INVALID_REQUEST before any sweep decision, mirroring measure(since).
+471 tests green.
