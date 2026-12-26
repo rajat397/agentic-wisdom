@@ -271,7 +271,8 @@ class TxLog:
             log.conn.execute("ALTER TABLE datom ADD COLUMN v_hash TEXT")
             log.conn.commit()
         _needs_mig = log.get_meta("enc_version") != "1" or log.conn.execute(
-            "SELECT 1 FROM datom WHERE v_hash IS NULL LIMIT 1").fetchone()
+            "SELECT 1 FROM datom WHERE v_hash IS NULL AND"
+            " id IN (SELECT datom_id FROM datom_keys) LIMIT 1").fetchone()
         if _needs_mig:
             log._migrate_encrypt()
         if not log.conn.execute("SELECT 1 FROM view_head WHERE view='fts'").fetchone():
@@ -297,8 +298,10 @@ class TxLog:
                 content = json.loads(ctext)
                 v = content.get("v")
                 if isinstance(v, dict) and set(v) == {"enc"}:
-                    _vh = hashlib.sha256(canonical_bytes(
-                        self.plain_v(v, did))).hexdigest()
+                    _pv = self.plain_v(v, did)
+                    if isinstance(_pv, dict) and _pv.get("shredded"):
+                        continue  # key destroyed: original hash unrecoverable; stays NULL
+                    _vh = hashlib.sha256(canonical_bytes(_pv)).hexdigest()
                     self.conn.execute(
                         "UPDATE datom SET v_hash = ? WHERE id = ?", (_vh, did))
                     continue
@@ -569,8 +572,17 @@ class TxLog:
             h.update(f"{did}\t{text}\n".encode("utf-8"))
         return "sha256:" + h.hexdigest()
 
-    def rebuild_views(self):
-        """Drop nothing, rebuild every derived view from the log alone."""
+    def rebuild_views(self, lease_token=None):
+        """Drop nothing, rebuild every derived view from the log alone.
+        With a lease_token, fencing is rechecked before any DELETE."""
+        if lease_token is not None:
+            _tok = (lease_token["fencing_token"]
+                    if isinstance(lease_token, dict) else lease_token)
+            _lrow = self._lease_row()
+            _exp = _parse_ts(_lrow[2]) if _lrow else None
+            if (not _lrow or _lrow[3] != _tok or _exp is None
+                    or _exp <= _parse_ts(utc_now())):
+                raise WisdomError(LEASE_LOST, "stale or expired lease token")
         self.conn.executescript(_VIEW_SCHEMA)
         self.conn.execute("DELETE FROM fts_doc")
         _dead = set()

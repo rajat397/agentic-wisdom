@@ -463,3 +463,17 @@ exposure, `measure` emits the §20.3 catalogue with an explicit
 `unavailable` set instead of silent zeros. Brief/scan measurements at
 10^6: recall p95 92.0 ms, brief 28.0 ms (bench/perf_results.md).
 289 tests green.
+
+**Re-review addendum (same day, commits `3d3b120`..`d3498a2` + fix batch).**
+PARTIAL again: 2 P1 (redacted blobs still exported — refs collected after
+key destruction; TS adapter never marked exposure), 5 P2 (lease scope
+half-sound vs tokenless writers, silent export-scan failure, tail dedupe
+missing, record_outcome transaction/semantics defects, measure missing
+decision counters), 1 P3 bundle (docs honesty, master race, unbound
+resources, wheel lock). All fixed TDD-first: tombstones carry blob_refs
+and redact unlinks like shred; snapshot-consistent exports; record-exposure
+CLI verb + TS injection marking; validated all-or-nothing outcome linkage
+(exposed-only, decision-typed, no overwrite); §20.3 decision counters;
+recursive $ref inlining; legacy-DB upgrade ordering. Lease scope decision
+recorded: multi-step ops (import/forget/sweep/export/rebuild) hold leases;
+single-append ops stay tokenless-legal per §12.3's scope list. 294 tests green.

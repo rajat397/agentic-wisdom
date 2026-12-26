@@ -316,3 +316,29 @@ def test_dry_run_repeat_shred_does_not_destroy_keys(project):
                                   selectors={"datom_ids": [tid]}), now=NOW)
     assert out["dry_run"] is True
     assert log.has_key(tid) is True  # dry-run repeat must not heal-destroy
+
+
+def test_redact_blob_unlinked_and_export_excluded(project, tmp_path):
+    import hashlib as _hl
+
+    blob_bytes = b"zebra-redact-blob-777"
+    h = _hl.sha256(blob_bytes).hexdigest()
+    blob_dir = project / ".wisdom" / "blobs" / "sha256"
+    blob_dir.mkdir(parents=True, exist_ok=True)
+    (blob_dir / h).write_bytes(blob_bytes)
+    log = TxLog.open(project)
+    tid = checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp5b-seed-rblob1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:rblob", "a": "wisdom.fact.claim",
+                          "v": {"blob_ref": f"blob:sha256:{h}"}}],
+    }, now=NOW)["accepted"][0]
+    forget(log, _forget_req(selectors={"datom_ids": [tid]}), now=NOW)
+    assert not (blob_dir / h).exists()
+    exp = tmp_path / "exp-rblob"
+    export_log(log, str(exp))
+    shipped = b"".join(q.read_bytes() for q in exp.rglob("*") if q.is_file())
+    assert b"zebra-redact-blob-777" not in shipped
+    assert verify_export(str(exp))["ok"] is True

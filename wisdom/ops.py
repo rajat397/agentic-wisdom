@@ -771,25 +771,49 @@ def record_exposure(log, session_id, datom_ids):
 
 def record_outcome(log, session_id, datom_ids, decision_id, outcome):
     """Link delivered datoms to a decision record + outcome (16.1).
-    Orphan outcomes (no assignment row) are rejected."""
+
+    All-or-nothing: every datom must have an exposed, unlinked assignment
+    row in this session, and decision_id must name a decision datom.
+    Validation happens before any write; failures roll back.
+    """
     if outcome not in ("changed", "unchanged"):
         raise WisdomError(INVALID_REQUEST,
                           "outcome must be changed or unchanged")
-    if not log.conn.execute(
-            "SELECT 1 FROM datom WHERE id = ?", (decision_id,)).fetchone():
+    _drow = log.conn.execute(
+        "SELECT content FROM datom WHERE id = ?", (decision_id,)).fetchone()
+    if _drow is None:
         raise WisdomError(TARGET_NOT_FOUND, decision_id)
-    updated = 0
-    for did in datom_ids:
-        cur = log.conn.execute(
-            "UPDATE delivery_audit SET decision_id = ?, outcome = ?"
-            " WHERE session_id = ? AND datom_id = ?",
-            (decision_id, outcome, session_id, did))
-        updated += cur.rowcount
-    if not updated:
+    _dcontent = log.plain_content(_drow[0], decision_id)
+    if _dcontent.get("a") != "wisdom.decision.text":
         raise WisdomError(INVALID_REQUEST,
-                          "orphan outcome: no assignment for these datoms in this session")
-    log.conn.commit()
+                          "decision_id does not name a decision record")
+    _ids = list(dict.fromkeys(datom_ids))
+    for did in _ids:
+        _n = log.conn.execute(
+            "SELECT count(*) FROM delivery_audit WHERE session_id = ?"
+            " AND datom_id = ? AND exposed = 1 AND outcome IS NULL",
+            (session_id, did)).fetchone()[0]
+        if not _n:
+            raise WisdomError(
+                INVALID_REQUEST,
+                f"orphan outcome: {did} was not exposed unlinked in this session")
+    try:
+        updated = 0
+        for did in _ids:
+            cur = log.conn.execute(
+                "UPDATE delivery_audit SET decision_id = ?, outcome = ?"
+                " WHERE session_id = ? AND datom_id = ?"
+                " AND exposed = 1 AND outcome IS NULL",
+                (decision_id, outcome, session_id, did))
+            updated += cur.rowcount
+        if not updated:
+            raise WisdomError(INVALID_REQUEST, "orphan outcome")
+        log.conn.commit()
+    except Exception:
+        log.conn.rollback()
+        raise
     return {"updated": updated}
+
 
 def _load_datoms(log, target_ids):
     loaded = []
@@ -1416,9 +1440,12 @@ def forget(log, req, now=None):
                     if "fts" not in locations:
                         locations.append("fts")
                     break
-        _dec = ("undecryptable" if _mode in ("redact", "shred") and ids
-                and all(not log.has_key(_i) for _i in ids)
-                else "n/a-no-key-material")
+        if _mode == "expire":
+            _dec = "retained-by-design"
+        elif _mode in ("redact", "shred") and ids and all(not log.has_key(_i) for _i in ids):
+            _dec = "undecryptable"
+        else:
+            _dec = "n/a-no-key-material"
         return ({"chain_ok": chain_ok, "fts_absent": fts_absent,
                  "canary_absent": canary_absent,
                  "decryption": _dec},
@@ -1474,7 +1501,9 @@ def forget(log, req, now=None):
                 "e": _content["e"], "a": _content["a"],
                 "v": {"redacted": True, "redaction_id": _rid,
                       "original_id": _tid, "reason_class": reason_code,
-                      "shredded": True},
+                      "shredded": True,
+                      **({"blob_refs": sorted(_blob_refs(_content.get("v")))}
+                         if _blob_refs(_content.get("v")) else {})},
                 "valid_from": now, "valid_to": None, "op": "redact",
                 "trust": trust_for_channel(channel),
                 "provenance": {
@@ -1567,7 +1596,9 @@ def forget(log, req, now=None):
                 "e": content["e"],
                 "a": content["a"],
                 "v": {"redacted": True, "redaction_id": _rid,
-                      "original_id": tid, "reason_class": reason_code},
+                      "original_id": tid, "reason_class": reason_code,
+                      **({"blob_refs": sorted(_blob_refs(content.get("v")))}
+                         if _blob_refs(content.get("v")) else {})},
                 "valid_from": now,
                 "valid_to": None,
                 "op": "redact",
@@ -1593,6 +1624,22 @@ def forget(log, req, now=None):
         )
     finally:
         log.release_lease(_lease)
+    _deleted_r = 0
+    if mode == "redact" and todo:
+        _refs_r = set()
+        for _tid, _content, _, _ in loaded:
+            _refs_r |= _blob_refs(_content.get("v"))
+        _remaining_r = set()
+        for _oid, _ovtext in log.conn.execute(
+                "SELECT id, v_json FROM datom WHERE op='assert'"):
+            if _oid in set(todo) or _oid in _redact_by or _oid in _retract_by:
+                continue
+            _remaining_r |= _blob_refs(log.plain_v(json.loads(_ovtext), _oid))
+        for _h in sorted(_refs_r - _remaining_r):
+            _fp = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256" / _h
+            if _fp.exists():
+                _fp.unlink()
+                _deleted_r += 1
     verification, locations = _verify(loaded, todo, mode)
     if locations:
         _partial(locations, result["tx_seq"],
@@ -1603,6 +1650,7 @@ def forget(log, req, now=None):
                     redaction_ids=sorted(set(result["datom_ids"])
                                          | set(existing.values())),
                     targets=todo,
+                    blobs_shredded=_deleted_r,
                     indexes_purged=["fts"] if _fts_pre else [],
                     remaining_copies=(["exports"] if mode == "redact"
                                       else ["log", "exports"]),

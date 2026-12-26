@@ -92,6 +92,8 @@ def _project_id(log):
 def export_log(log, out_dir):
     _lease = log.acquire_lease("export", ttl_seconds=30)
     try:
+        _snap_seq = log.conn.execute(
+            "SELECT COALESCE(MAX(tx_seq), 0) FROM tx").fetchone()[0]
         out = Path(out_dir)
         out.mkdir(parents=True, exist_ok=True)
         _holds = sorted(k[len("legal_hold:"):] for (k,) in log.conn.execute(
@@ -102,15 +104,23 @@ def export_log(log, out_dir):
                 "SELECT id, v_json FROM datom WHERE op='redact'"):
             try:
                 _pv9 = log.plain_v(json.loads(_vtext), _did9)
-                _oid = _pv9.get("original_id") if isinstance(_pv9, dict) else None
-            except Exception:
-                continue
+            except WisdomError:
+                raise
+            except Exception as _err:
+                raise WisdomError(STORAGE,
+                                  f"corrupt tombstone in export scan: {_err}") from _err
+            _oid = _pv9.get("original_id") if isinstance(_pv9, dict) else None
+            if isinstance(_pv9, dict):
+                _ref_all.update(_pv9.get("blob_refs") or [])
             if _oid:
                 _redacted_ids.add(_oid)
         lines = []
+        _last_digest = "GENESIS"
         for (tx_seq, envelope_text, digest) in log.conn.execute(
-            "SELECT tx_seq, envelope, tx_digest FROM tx ORDER BY tx_seq"
+            "SELECT tx_seq, envelope, tx_digest FROM tx WHERE tx_seq <= ? ORDER BY tx_seq",
+            (_snap_seq,)
         ):
+            _last_digest = digest
             envelope = json.loads(envelope_text)
             full = []
             for did in envelope["datoms"]:
@@ -131,8 +141,8 @@ def export_log(log, out_dir):
                         _stack.extend(_o)
                 content["id"] = did
                 if did in _redacted_ids:
-                    # Interim (b): payload scrubbed from exports; the log itself
-                    # keeps plaintext until WP5b encryption-at-rest (DD-1).
+                    # Payload scrubbed from exports (keys destroyed at
+                    # redact/shred; ciphertext never exported as plaintext).
                     content = {**content,
                                "v": {"redacted": True, "original_id": did}}
                 full.append(content)
@@ -165,7 +175,7 @@ def export_log(log, out_dir):
                 blobs.append(name)
         (out / "manifest.json").write_text(json.dumps({
             "project_id": _project_id(log),
-            "log_head": log.head(),
+            "log_head": _last_digest,
             "tx_count": len(lines),
             "schema_versions": ["1"],
             "tokenizer": "approx:chars/4",

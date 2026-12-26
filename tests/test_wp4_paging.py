@@ -642,3 +642,30 @@ def test_retracted_and_future_corroborators_ignored(project):
     got, _ = _corroboration_map(log, [cand], effective_trusts(log),
                                 _retracted, set(), None, None, _txmap)
     assert got[tid] == cand_tt
+
+
+def test_tail_dedupe_across_pages(project):
+    log = TxLog.open(project)
+    _seed(log, text="port unique alpha fact here", key="td1", entity="fact:td1")
+    _shared = "port shared " + " ".join(f"w{i}" for i in range(19))
+    _seed(log, text=_shared, key="td2", entity="fact:td2")
+    _seed(log, text=_shared + " extra", key="td3", entity="fact:td3")
+    seen, cursor, pages = [], None, 0
+    while pages < 5:
+        page = recall(log, {
+            "protocol_version": "0.1",
+            "idempotency_key": f"wp4-tail-{pages:03d}",
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1"},
+            "query": {"text": "port"}, "tier": "on_demand",
+            "budget": {"max_tokens": 2000, "max_items": 1},
+            **({"cursor": cursor} if cursor else {}),
+        }, now=NOW)
+        pages += 1
+        seen += [i["text"] for i in page["items"]]
+        cursor = page["cursor"]
+        if cursor is None:
+            break
+    assert cursor is None
+    # shared pair collapses across the page boundary too
+    assert sum(1 for t in seen if t.startswith("port shared")) == 1

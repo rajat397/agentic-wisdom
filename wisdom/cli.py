@@ -75,6 +75,10 @@ def _parser():
     ro.add_argument("--datom", action="append", required=True)
     ro.add_argument("--decision", required=True)
     ro.add_argument("--outcome", required=True, choices=["changed", "unchanged"])
+    rex = sub.add_parser("record-exposure", help="mark delivered datoms exposed (admin)")
+    rex.add_argument("--project", required=True)
+    rex.add_argument("--session", required=True)
+    rex.add_argument("--datom", action="append", required=True)
     ad = sub.add_parser("adapter", help="install harness adapters")
     ad_sub = ad.add_subparsers(dest="adapter_action", required=True)
     _ai = ad_sub.add_parser("install")
@@ -196,6 +200,12 @@ def main(argv=None):
 
             _out({"status": "ok", **measure_fn(log, since=args.since)})
             return 0
+        if args.command == "record-exposure":
+            from .ops import record_exposure
+
+            _out({"status": "ok", **record_exposure(
+                log, args.session, args.datom)})
+            return 0
         if args.command == "record-outcome":
             from .ops import record_outcome
 
@@ -205,11 +215,14 @@ def main(argv=None):
         if args.command == "rebuild":
             _lease_rb = log.acquire_lease("rebuild", ttl_seconds=30)
             try:
-                log.rebuild_views()
+                log.rebuild_views(lease_token=_lease_rb)
             finally:
                 log.release_lease(_lease_rb)
+            _vh = log.conn.execute(
+                "SELECT built_from_head FROM view_head WHERE view='fts'"
+            ).fetchone()
             _out({"status": "ok", "log_head": log.head(),
-                    "view_head": log.head(),
+                    "view_head": _vh[0] if _vh else "GENESIS",
                     "view_digest": log.view_digest()})
             return 0
         if args.command == "ingest":

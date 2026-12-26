@@ -8,8 +8,8 @@ delimited JSON-RPC 2.0 on stdin/stdout, diagnostics to stderr.
 """
 
 import base64
-import os
 import json
+import os
 import re
 import sys
 import tempfile
@@ -54,8 +54,8 @@ def _load_schema(op):
     def resolve(node, seen=()):
         if isinstance(node, dict):
             ref = node.get("$ref")
-            if isinstance(ref, str) and (ref.startswith("defs.json#/$defs/")
-                                          or ref.startswith("#/$defs/")):
+            if isinstance(ref, str) and ref.startswith(
+                    ("defs.json#/$defs/", "#/$defs/")):
                 name = ref.rsplit("/", 1)[-1]
                 base = resolve(defs[name], seen + (name,)) if name not in seen else {}
                 merged = dict(base)
@@ -209,8 +209,9 @@ def serve_stdio(project_dir):
         try:
             _devnull = os.open(os.devnull, os.O_WRONLY)
             os.dup2(_devnull, sys.stdout.fileno())
-        except Exception:  # noqa: BLE001 - shutdown path; nothing else to do
-            pass
+        except Exception as _dup_err:  # noqa: BLE001 - shutdown path
+            print(f"wisdom mcp: stdout redirect failed: {_dup_err!r}",
+                  file=sys.stderr)
         try:
             log.close()
         except Exception as _close_err:  # noqa: BLE001 - shutdown must not mask exit

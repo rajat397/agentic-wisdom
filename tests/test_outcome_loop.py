@@ -3,7 +3,14 @@ import pytest
 
 from wisdom.errors import INVALID_REQUEST, WisdomError
 from wisdom.measure import measure
-from wisdom.ops import checkpoint, commit, forget, recall, record_exposure, record_outcome
+from wisdom.ops import (
+    checkpoint,
+    commit,
+    forget,
+    recall,
+    record_exposure,
+    record_outcome,
+)
 from wisdom.txlog import TxLog
 
 NOW = "2026-12-25T00:00:00.000000Z"
@@ -40,8 +47,8 @@ def _audit(log):
 
 def test_assignment_vs_exposure_distinguished(project):
     log = TxLog.open(project)
-    ids = [_seed(log, text=f"port fact {i}", key=f"as{i}", entity=f"fact:as{i}")
-           for i in range(3)]
+    [_seed(log, text=f"port fact {i}", key=f"as{i}", entity=f"fact:as{i}")
+     for i in range(3)]
     page = recall(log, _recall_req(budget={"max_tokens": 2000, "max_items": 2}),
                   now=NOW)
     assert len(page["items"]) == 2
@@ -66,6 +73,7 @@ def test_outcome_links_delivered_ids_and_orphan_rejected(project):
         "rationale": "outcome test",
     }, now=NOW)
     decision_id = receipt["committed"][0]["datom_id"]
+    record_exposure(log, "session:test", [tid])  # outcome requires exposure (16.1)
     out = record_outcome(log, "session:test", [tid], decision_id, "changed")
     assert out["updated"] == 1
     rows = _audit(log)
@@ -140,3 +148,73 @@ def test_hook_injection_marks_exposure(project):
     rows = log2.conn.execute(
         "SELECT exposed FROM delivery_audit WHERE datom_id = ?", (tid,)).fetchall()
     assert rows and all(r[0] == 1 for r in rows)
+
+
+def test_outcome_mixed_orphan_is_atomic(project):
+    log = TxLog.open(project)
+    tid = _seed(log)
+    recall(log, _recall_req(), now=NOW)
+    receipt = commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp9-commit-003",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "record_decision",
+        "targets": [{"e": "decision:oc2", "a": "wisdom.fact.claim", "v": "use 8443"}],
+        "rationale": "outcome test",
+    }, now=NOW)
+    decision_id = receipt["committed"][0]["datom_id"]
+    with pytest.raises(WisdomError):
+        record_outcome(log, "session:test",
+                       [tid, "sha256:" + "0" * 64], decision_id, "changed")
+    rows = _audit(log)
+    assert rows[0][2] is None and rows[0][3] is None  # nothing written
+    # connection still usable after the rejection (no dangling tx)
+    record_exposure(log, "session:test", [tid])
+    out = record_outcome(log, "session:test", [tid], decision_id, "changed")
+    assert out["updated"] == 1
+    # overwrite of a recorded outcome is rejected
+    with pytest.raises(WisdomError):
+        record_outcome(log, "session:test", [tid], decision_id, "unchanged")
+
+
+def test_outcome_requires_exposed_and_decision_type(project):
+    log = TxLog.open(project)
+    tid = _seed(log)
+    recall(log, _recall_req(), now=NOW)
+    receipt = commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp9-commit-004",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "record_decision",
+        "targets": [{"e": "decision:oc3", "a": "wisdom.fact.claim", "v": "use 8443"}],
+        "rationale": "outcome test",
+    }, now=NOW)
+    decision_id = receipt["committed"][0]["datom_id"]
+    with pytest.raises(WisdomError):
+        record_outcome(log, "session:test", [tid], decision_id, "changed")  # not exposed yet
+    record_exposure(log, "session:test", [tid])
+    with pytest.raises(WisdomError):
+        record_outcome(log, "session:test", [tid], tid, "changed")  # not a decision datom
+
+
+def test_measure_decision_counters(project):
+    log = TxLog.open(project)
+    tid = _seed(log)
+    recall(log, _recall_req(), now=NOW)
+    record_exposure(log, "session:test", [tid])
+    receipt = commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp9-commit-005",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "record_decision",
+        "targets": [{"e": "decision:oc4", "a": "wisdom.fact.claim", "v": "use 8443"}],
+        "rationale": "outcome test",
+    }, now=NOW)
+    record_outcome(log, "session:test", [tid],
+                   receipt["committed"][0]["datom_id"], "changed")
+    m = measure(log)
+    assert m["assigned_total"] >= 1
+    assert m["exposed_total"] >= 1
+    assert m["decisions_linked"] >= 1
+    assert m["decision_changed"] >= 1
+    assert "decision_outcomes" not in m["unavailable"]

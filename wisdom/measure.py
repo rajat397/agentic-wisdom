@@ -30,8 +30,18 @@ def measure(log, since=None):
         "SELECT count(DISTINCT session_id) FROM delivery_audit").fetchone()[0]
     datoms_by_op = Counter(op for (op,) in conn.execute("SELECT op FROM datom"))
     pages_by_tier = dict(conn.execute(
-        "SELECT tier, count(DISTINCT page_id) FROM delivery_audit"
-        " WHERE page_id IS NOT NULL GROUP BY tier").fetchall())
+        "SELECT tier, count(DISTINCT session_id || '|' || delivered_at || '|' || page_id)"
+        " FROM delivery_audit WHERE page_id IS NOT NULL GROUP BY tier").fetchall())
+    assigned_total = conn.execute(
+        "SELECT count(*) FROM delivery_audit").fetchone()[0]
+    exposed_total = conn.execute(
+        "SELECT count(*) FROM delivery_audit WHERE exposed = 1").fetchone()[0]
+    decisions_linked = conn.execute(
+        "SELECT count(*) FROM delivery_audit WHERE decision_id IS NOT NULL"
+    ).fetchone()[0]
+    decision_changed = conn.execute(
+        "SELECT count(*) FROM delivery_audit WHERE outcome = 'changed'"
+    ).fetchone()[0]
     tokens_exposed = Counter(dict(conn.execute(
         "SELECT tier, sum(tokens) FROM delivery_audit WHERE exposed = 1"
         " GROUP BY tier").fetchall()))
@@ -70,6 +80,10 @@ def measure(log, since=None):
         "tokens_exposed_by_tier": dict(tokens_exposed),
         "pages_by_tier": pages_by_tier,
         "stale_returns": stale_returns,
+        "assigned_total": assigned_total,
+        "exposed_total": exposed_total,
+        "decisions_linked": decisions_linked,
+        "decision_changed": decision_changed,
         "conflicts_resolved": conflicts_resolved,
         "verdicts_by_reason": dict(verdicts_by_reason),
         "lease_acquisitions": lease_acquisitions,
