@@ -279,7 +279,9 @@ def promotion_rates(log):
     CorrR/DemR are entity-scoped (share of promoted entities ever
     corrected/demoted): event counting over an unscoped numerator vs a
     promoted denominator can exceed 1 (and crashed Wilson), so k<=n holds
-    by construction. PromR keeps its precondition-proxy denominator.
+    by construction. PromR's numerator is likewise distinct promoted
+    entities restricted to those bearing a fact.claim assert, so its
+    numerator is a subset of the eligible population by construction.
     """
     promotions = demotions = 0
     prev_rung = {}
@@ -297,11 +299,14 @@ def promotion_rates(log):
         prev_rung[e] = v
 
     entity_of = {}
+    claim_entities = set()
     corrective_entities = set()
-    for did, ctext, ptext in log.conn.execute(
-            "SELECT id, content, provenance FROM datom WHERE op='assert'"):
+    for did, ctext, ptext, attr in log.conn.execute(
+            "SELECT id, content, provenance, a FROM datom WHERE op='assert'"):
         e = log.plain_content(ctext, did).get("e")
         entity_of[did] = e
+        if attr == "wisdom.fact.claim":
+            claim_entities.add(e)
         try:
             ch = json.loads(ptext).get("channel")
         except Exception:  # noqa: BLE001 - corrupt provenance counts as unchanneled
@@ -328,9 +333,12 @@ def promotion_rates(log):
         "SELECT count(*) FROM datom WHERE op='assert' AND a='wisdom.fact.claim'"
     ).fetchone()[0]
     n_promo = len(promoted_entities)
+    # Numerator ⊆ denominator population by construction (R5 F1): only
+    # promoted entities bearing a fact.claim assert count, so k<=n always.
+    prom_n = len(promoted_entities & claim_entities)
     prom_r = metric_envelope(
-        "M7-PromR", len(promoted_entities) / eligible if eligible else 0.0,
-        k=len(promoted_entities), n=eligible,
+        "M7-PromR", prom_n / eligible if eligible else 0.0,
+        k=prom_n, n=eligible,
         denominator="observation asserts (precondition proxy)")
     corr_r = metric_envelope(
         "M7-CorrR", len(corrective_entities) / n_promo if n_promo else 0.0,

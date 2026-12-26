@@ -436,6 +436,7 @@ def test_mini_validator_negative_controls(tmp_path):
     m = copy.deepcopy(good); m["bogus_extra"] = 1; mutants.append(m)
     m = copy.deepcopy(good); m["verdict"] = "maybe"; mutants.append(m)
     m = copy.deepcopy(good); m["environment"]["date"] = "2026-99-99garbage"; mutants.append(m)
+    m = copy.deepcopy(good); m["environment"]["date"] = "2026-99-99"; mutants.append(m)
     m = copy.deepcopy(good); m["metrics"][0]["n"] = -1; mutants.append(m)
     m = copy.deepcopy(good); m["metrics"][0]["verdict"] = "bogus"; mutants.append(m)
     for mut in mutants:
@@ -582,6 +583,48 @@ def test_promotion_rates_all_arms(project, tmp_path):
     assert r.returncode == 0, r.stdout
 
 
+def test_promr_claim_subset_only(project, tmp_path):
+    """PromR numerator ⊆ claim-bearing entities: k<=n by construction (R5 F1)."""
+    from wisdom.bench.metrics import promotion_rates
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    def base(key, **kw):
+        d = {"protocol_version": "0.1", "idempotency_key": key,
+             "project_id": "project:test", "session_id": "session:test",
+             "harness": {"id": "opencode", "version": "1.18.35"}}
+        d.update(kw)
+        return d
+
+    log = TxLog.open(project)
+    ep = checkpoint(log, base("r5-nonclaim1", boundary="stop",
+                              channel="user_message",
+                              observations=[{"e": "episode:1",
+                                             "a": "wisdom.episode.message",
+                                             "v": "non claim promoted"}]),
+                    now="2026-12-25T00:00:00.000000Z")["accepted"][0]
+    commit(log, base("r5-nonclaim2", action="promote", targets=[ep],
+                     target_rung="belief", rationale="t"),
+           now="2026-12-25T00:00:00.000000Z")
+    rates = promotion_rates(log)
+    assert rates["prom_r"]["k"] == 0 and rates["prom_r"]["n"] == 0, rates["prom_r"]
+    claim = checkpoint(log, base("r5-claimseed1", boundary="stop",
+                                 channel="user_message",
+                                 observations=[{"e": "fact:keep",
+                                                "a": "wisdom.fact.claim",
+                                                "v": "claim promoted"}]),
+                       now="2026-12-25T00:00:00.000000Z")["accepted"][0]
+    commit(log, base("r5-claimprom1", action="promote", targets=[claim],
+                     target_rung="belief", rationale="t"),
+           now="2026-12-25T00:00:00.000000Z")
+    rates = promotion_rates(log)
+    log.close()
+    assert rates["prom_r"]["k"] == 1 and rates["prom_r"]["n"] == 1, rates["prom_r"]
+    r = _run_audit({"metrics": [rates["prom_r"], rates["corr_r"],
+                                rates["dem_r"]]}, tmp_path)
+    assert r.returncode == 0, r.stdout
+
+
 def test_pf_empty_and_nonempty_pass_auditor(project, tmp_path):
     from wisdom.bench.metrics import portability_fidelity
     from wisdom.txlog import TxLog
@@ -707,6 +750,80 @@ def test_commit_pin_from_real_producer_output(tmp_path):
     assert not [f for f in report["findings"] if f["severity"] == "P0"], \
         report["findings"]
     assert report["candidate"]["commit"] == sha
+
+
+def _load_audit_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("audit_mod", AUDIT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_per_tier_verdicts_attributed_by_identity(tmp_path):
+    """tier=all (n=0, clean) must not inherit tier=on_demand's mismatch."""
+    mod = _load_audit_module()
+    zero = metric_envelope("M1-SRR", value=0.0, k=0, n=0,
+                           denominator="tier=all", weighting="uniform")
+    od = metric_envelope("M1-SRR", value=0.5, k=1, n=2,
+                         denominator="tier=on_demand", weighting="uniform")
+    od = {**od, "ci95": [0.4, 0.6]}
+    bad_od = {**od, "value": 1.0, "k": 2}  # outside CI (and invalid arithmetically? k=2,n=2 -> value 1.0 valid)
+    script = tmp_path / "repro-tiers.py"
+    script.write_text("import json\nprint(json.dumps({'metrics':[%r, %r]}))\n"
+                      % (zero, bad_od))
+    rep = mod.check_report({"metrics": [zero, od]}, repro_command="probe",
+                           reproduce_cmd=f"{sys.executable} {script}", seeds=3)
+    rows = {(m["id"], m["n"]): m["verdict"] for m in rep["metrics"]}
+    assert rows[("M1-SRR", 0)] == "insufficient", rep["metrics"]
+    assert rows[("M1-SRR", 2)] == "mismatch", rep["metrics"]
+    assert rep["verdict"] == "not_reproduced"
+
+
+def test_repro_unhashable_denominator_no_crash(tmp_path):
+    env = metric_envelope("M1-SRR", value=0.25, k=1, n=4,
+                          denominator="d", weighting="uniform")
+    bad = {**env, "denominator": ["x"]}
+    script = tmp_path / "repro-baddenom.py"
+    script.write_text("import json\nprint(json.dumps({'metrics':[%r]}))\n" % bad)
+    p = tmp_path / "results.json"
+    p.write_text(json.dumps({"metrics": [env]}))
+    r = subprocess.run([sys.executable, str(AUDIT), str(p),
+                        "--reproduce-cmd", f"{sys.executable} {script}"],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 1
+    assert "Traceback" not in r.stderr
+    assert json.loads(r.stdout)["verdict"] in ("not_reproduced", "invalid")
+
+
+def test_huge_digit_and_nonjson_results_no_crash(tmp_path):
+    huge = tmp_path / "huge.json"
+    huge.write_text('{"metrics":[{"metric":"M1","value":0,"k":' + "9" * 5000
+                    + ',"n":1,"ci95":[0,1],"denominator":"d","weighting":"u",'
+                      '"versions":{"system":"s","harness":"h","model":"m"},'
+                      '"date":"2026-01-01"}]}')
+    r = subprocess.run([sys.executable, str(AUDIT), str(huge)],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 1
+    assert "Traceback" not in r.stderr
+    assert json.loads(r.stdout)["verdict"] == "invalid"
+
+    bad = tmp_path / "bad.json"
+    bad.write_text("not json{")
+    r = subprocess.run([sys.executable, str(AUDIT), str(bad)],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 1
+    assert "Traceback" not in r.stderr
+    assert json.loads(r.stdout)["verdict"] == "invalid"
+
+
+def test_weighting_identity_coexists(tmp_path):
+    a = metric_envelope("M1-SRR", value=0.0, k=0, n=2, denominator="d",
+                        weighting="uniform")
+    b = metric_envelope("M1-SRR", value=0.5, k=1, n=2, denominator="d",
+                        weighting="production")
+    r = _run_audit({"metrics": [a, b]}, tmp_path)
+    assert r.returncode == 0, r.stdout
 
 
 def test_prereg_corpus_hash_mismatch_rejected(tmp_path):

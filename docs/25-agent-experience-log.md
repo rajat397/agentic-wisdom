@@ -717,3 +717,30 @@ hook). User confirmed fix-all-13 + semantics bundle a-g.
   amended to the entity-scoped definitions (deviation now normative);
   determinism = verdict-level wording retained from round 3.
 362 tests green.
+
+
+## 2026-12-26 — Round-5 re-review: FAIL (3 P1 residuals), class-level fixes
+
+**What happened.** Fifth review of 4e77570: FAIL, 3 P1 / 1 P2 / 2 P3 —
+all residuals of round-4 fixes (adjacent shapes of vacuity, attribution,
+crash classes). Probes re-run verbatim first: PromR k=1/n=0 on non-claim
+promotion; per-tier verdicts cross-contaminate by bare metric name;
+auditor tracebacks on denominator-as-list, 5000-digit ints, non-JSON
+results. Pattern named: instance patches converge slowly, so this round
+fixes CLASSES (user-approved bundle a-d).
+
+- F1: PromR numerator restricted to promoted entities bearing a
+  fact.claim assert (subset of eligible population by construction);
+  §16.8 slice paragraph amended to match.
+- F2: findings carry internal (metric, denominator, weighting)
+  identity (stripped at emit); per-metric verdicts attributed by
+  identity — per-tier match/mismatch no longer cross-contaminate.
+- F3/F5-class: main() boundary guard converts any parse/compute crash
+  into a schema-shaped invalid JSON report; reproduced entries keyed
+  only when hashable string-typed (validation findings still recorded);
+  _is_num bounds floats too (<2^53, finite); container guard kept.
+- F4: identity includes weighting.
+- F5/F6: reproduced semantics documented in auditor README step 5;
+  schema date pattern range-tightened; mini-validator negative control
+  gains calendar-impossible date mutant.
+367 tests green.

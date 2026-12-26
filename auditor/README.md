@@ -31,6 +31,10 @@ pre-registration is a JSON file: `{"corpus_sha256": "...", "commit": "..."}`.
 5. **Verdict:** `reproduced | partially_reproduced | not_reproduced |
    invalid` (docs/22 shape, `auditor/report.schema.json`). Envelope-valid
    but unreproduced is `partially_reproduced`, never a pass claim.
+   `reproduced` means every n>0 metric reproduced identical-across-seeds
+   inside its reported CI95, every n=0 metric reproduced as 0.0, all pins
+   matched, and the baseline reproduced with n>0 evidence; n=0 metrics
+   alone never carry a `reproduced` verdict.
 
 Declared leakage checks are always `suspect` from artifacts alone:
 contamination is never certified clean by a hash match (the match is
