@@ -37,7 +37,7 @@ not an omission.
 | `adapters/` | harness boundary mappers (opencode plugin source of truth) |
 | `bench/`, `auditor/` | wisdom-bench scenarios/metrics + independent auditor harness |
 | `docs/` | design record; `docs/24-implementation-design.md` is the work-package map |
-| `tests/` | conformance + package tests (461 and growing) |
+| `tests/` | conformance + package tests (466 and growing) |
 
 ## Second implementations
 

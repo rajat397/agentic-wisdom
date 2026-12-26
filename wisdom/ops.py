@@ -873,6 +873,9 @@ def recall(log, req, now=None, record_delivery=True):
 def record_exposure(log, session_id, datom_ids):
     """Mark assignment rows exposed (actually injected). Deny rows never
     count as exposed (8.7/16.1 assignment != exposure)."""
+    if not isinstance(session_id, str) or not session_id:
+        raise WisdomError(INVALID_REQUEST,
+                          "session_id must be a non-empty string")
     updated = 0
     for did in datom_ids:
         cur = log.conn.execute(
@@ -890,6 +893,9 @@ def record_outcome(log, session_id, datom_ids, decision_id, outcome):
     row in this session, and decision_id must name a decision datom.
     Validation happens before any write; failures roll back.
     """
+    if not isinstance(session_id, str) or not session_id:
+        raise WisdomError(INVALID_REQUEST,
+                          "session_id must be a non-empty string")
     if outcome not in ("changed", "unchanged"):
         raise WisdomError(INVALID_REQUEST,
                           "outcome must be changed or unchanged")
@@ -1448,6 +1454,10 @@ def forget(log, req, now=None):
     if _auth_raw is not None and not isinstance(_auth_raw, dict):
         raise WisdomError(INVALID_REQUEST, "authorization must be an object")
     auth = _auth_raw or {}
+    _princ = auth.get("principal")
+    if _princ is not None and (not isinstance(_princ, str) or not _princ):
+        raise WisdomError(INVALID_REQUEST,
+                          "authorization.principal must be a non-empty string")
     if not auth.get("principal") or auth.get("role") not in ("owner", "user"):
         raise WisdomError(UNAUTHORIZED, "erasure needs an owner or user principal")
     sel = req.get("selectors") or {}
@@ -1536,9 +1546,7 @@ def forget(log, req, now=None):
     else:
         raise WisdomError(INVALID_REQUEST, "channel must be a string")
     if req.get("actor") is not None:
-        if not isinstance(req.get("actor"), str):
-            raise WisdomError(INVALID_REQUEST, "actor must be a string")
-        _require_encodable(req["actor"], "actor")
+        _actor_of(req)  # non-empty str + encodable, before any dry/noop return
     if now is None:
         from .txlog import utc_now
         now = utc_now()
@@ -1890,8 +1898,8 @@ def endorse(log, req, now=None):
         if not isinstance(_t, str):
             raise WisdomError(INVALID_REQUEST, "targets must be datom id strings")
         _require_encodable(_t, "target")
-    if isinstance(req.get("principal"), str):
-        _require_encodable(req["principal"], "principal")
+    if req.get("principal") is not None:
+        _actor_of(req, field="principal", default="user:unknown")
     loaded = _load_datoms(log, targets)  # raises TARGET_NOT_FOUND for unknown ids
     imported = imported_ids(log)
     datoms, endorsed, skipped = [], [], []

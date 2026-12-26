@@ -1494,6 +1494,172 @@ def test_channel_actor_container_types_rejected(project):
     log.close()
 
 
+def test_endorse_principal_entry_gate(project, tmp_path):
+    """Endorse principal typing at entry, incl. all-skipped path (R28 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, endorse
+    from wisdom.portability import export_log, import_export
+    from wisdom.txlog import TxLog
+
+    def base(key, **kw):
+        d = {"protocol_version": "0.1", "idempotency_key": key,
+             "project_id": "project:test", "session_id": "session:t",
+             "harness": {"id": "opencode", "version": "1"}}
+        d.update(kw)
+        return d
+
+    log = TxLog.open(project)
+    tid = checkpoint(log, base("r28-seed-001", boundary="stop",
+                               channel="user_message",
+                               observations=[{"e": "fact:x",
+                                              "a": "wisdom.fact.claim",
+                                              "v": "orig"}]),
+                     now=NOW)["accepted"][0]
+    # Local (non-imported) target: all-skipped path must still gate principal.
+    for princ in (["x"], "", 123):
+        with pytest.raises(WisdomError) as ei:
+            endorse(log, base(f"r28-end-{type(princ).__name__}1",
+                              role="owner", principal=princ, targets=[tid]),
+                    now=NOW)
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST", princ
+    log.close()
+
+    # Imported target + principal=None -> stored actor is the default.
+    src = TxLog.open(project / "src")
+    tid2 = checkpoint(src, base("r28-seed-002", boundary="stop",
+                                channel="user_message",
+                                observations=[{"e": "fact:y",
+                                               "a": "wisdom.fact.claim",
+                                               "v": "import me"}]),
+                      now=NOW)["accepted"][0]
+    out = tmp_path / "exp"
+    export_log(src, str(out))
+    src.close()
+    logb = TxLog.open(project / "b")
+    import_export(logb, str(out), role="owner", principal="user:demo",
+                  session="session:imp")
+    r = endorse(logb, base("r28-end-none1", role="owner", principal=None,
+                           targets=[tid2]), now=NOW)
+    assert r["endorsed"] == [tid2], r
+    prov = json.loads(logb.conn.execute(
+        "SELECT provenance FROM datom WHERE a='wisdom.trust.endorse'"
+    ).fetchone()[0])
+    assert prov["actor"] == "user:unknown"
+    logb.close()
+
+
+def test_forget_actor_empty_and_auth_interior(project):
+    """Forget actor="" rejected on dry paths; auth principal typed (R28 F3/F4)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, forget
+    from wisdom.txlog import TxLog
+
+    def base(key, **kw):
+        d = {"protocol_version": "0.1", "idempotency_key": key,
+             "project_id": "project:test", "session_id": "session:t",
+             "harness": {"id": "opencode", "version": "1"}}
+        d.update(kw)
+        return d
+
+    log = TxLog.open(project)
+    tid = checkpoint(log, base("r28-seed-003", boundary="stop",
+                               channel="user_message",
+                               observations=[{"e": "fact:x",
+                                              "a": "wisdom.fact.claim",
+                                              "v": "orig"}]),
+                     now=NOW)["accepted"][0]
+    with pytest.raises(WisdomError) as ei:
+        forget(log, base("r28-forge-dry1", mode="expire", actor="",
+                         reason_code="user_request", dry_run=True,
+                         authorization={"principal": "user:demo",
+                                        "role": "owner"},
+                         selectors={"datom_ids": [tid]}), now=NOW)
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    with pytest.raises(WisdomError) as ei:
+        forget(log, base("r28-forge-auth1", mode="expire",
+                         reason_code="user_request", dry_run=False,
+                         authorization={"principal": 123, "role": "owner"},
+                         selectors={"datom_ids": [tid]}), now=NOW)
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    log.close()
+
+
+def test_record_helpers_session_typed(project):
+    """record_exposure/outcome session_id must be a non-empty string (R28 F5)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import record_exposure, record_outcome
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    with pytest.raises(WisdomError) as ei:
+        record_exposure(log, ["s"], ["sha256:abc"])
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    with pytest.raises(WisdomError) as ei:
+        record_outcome(log, ["s"], ["sha256:abc"], "dec1", "changed")
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    log.close()
+
+
+def test_commit_actor_gate_before_loads(project):
+    """Mistyped actor aborts commit at entry, even for bogus targets (R28 F5)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import commit
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    with pytest.raises(WisdomError) as ei:
+        commit(log, {
+            "protocol_version": "0.1", "idempotency_key": "r28-actgate1",
+            "project_id": "project:test", "session_id": "session:t",
+            "harness": {"id": "opencode", "version": "1"},
+            "action": "promote", "targets": ["sha256:" + "0" * 64],
+            "target_rung": "belief", "actor": ["a"], "rationale": "t",
+        }, now=NOW)
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    log.close()
+
+
+def test_envelope_session_project_containers_rejected(project):
+    """Envelope session/project containers fail typed, never sqlite binds (R28 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    obs = [{"e": "fact:y", "a": "wisdom.fact.claim", "v": "z"}]
+    for label, kw in [("session-list", {"session_id": ["s"]}),
+                      ("session-empty", {"session_id": ""}),
+                      ("actor-none-ok", {"actor": None})]:
+        req = {"protocol_version": "0.1", "idempotency_key": f"r28-env-{label}1",
+               "project_id": "project:test", "session_id": "session:t",
+               "harness": {"id": "opencode", "version": "1"},
+               "boundary": "stop", "channel": "user_message",
+               "observations": obs}
+        req.update(kw)
+        if label.endswith("ok"):
+            r = checkpoint(log, req, now=NOW)  # actor=None -> default stored
+            assert r["accepted"], r
+            prov = json.loads(log.conn.execute(
+                "SELECT provenance FROM datom WHERE a='wisdom.fact.claim'"
+                " ORDER BY tx_seq DESC LIMIT 1").fetchone()[0])
+            assert prov["actor"] == "agent:unknown"
+        else:
+            with pytest.raises(WisdomError) as ei:
+                checkpoint(log, req, now=NOW)
+            assert ei.value.code == "WISDOM_E_INVALID_REQUEST", label
+    log.close()
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

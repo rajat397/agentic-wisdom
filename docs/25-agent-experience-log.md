@@ -1333,3 +1333,28 @@ Dispositioned under R-2/R-12, class fixes at shared boundaries:
   instead of AttributeError traceback).
 - Bench checkpoint channel must be non-empty (ops parity).
 461 tests green.
+
+
+## 2026-12-26 — Round-29 re-review: 0 P1 seventeenth time; entry gates completed
+
+**What happened.** Twenty-ninth review of f976725: PARTIAL, 0 P1 / 2 P2 /
+3 P3. Probes re-run verbatim first: endorse principal=["x"] accepted
+stored on the imported branch (and all-skipped endorsements never
+gated principal at all); forget actor="" accepted on dry/noop paths;
+record_exposure session_id=list crashed sqlite bind. Dispositioned
+under R-2/R-12, class fixes at entry gates:
+
+- Endorse principal gated at entry via _actor_of (None -> default,
+  ""/non-str/surrogate -> INVALID_REQUEST) before any load, covering
+  the all-skipped path the imported-branch probe missed.
+- Forget actor gated via _actor_of at entry (empty rejected even on
+  dry-run/noop paths); authorization.principal must be a non-empty
+  string when present (container interior typed, principal itself is
+  presence-only and never stored).
+- record_exposure/record_outcome require non-empty string session_id
+  at entry (direct-API crash class closed at the helper boundary;
+  CLI/MCP callers already supply strings via envelope/argparse).
+- Pins committed for every round-28 probe shape (principal list/None/
+  empty on imported targets, envelope containers, commit actor entry
+  gate, record-helper session typing).
+466 tests green.
