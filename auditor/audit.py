@@ -28,6 +28,7 @@ latest envelope date, hardware/versions are host facts.
 import argparse
 import hashlib
 import json
+import os
 import platform
 import re
 import shlex
@@ -90,7 +91,7 @@ def _validate_envelope(env, repro):
                                 f"envelope carries {key}", repro))
     metric, value = env.get("metric"), env.get("value")
     k, n, ci = env.get("k"), env.get("n"), env.get("ci95")
-    if not (isinstance(metric, str) and metric):
+    if not (isinstance(metric, str) and metric.strip()):
         out.append(_finding("P0", name, "metric must be a non-empty string",
                             repr(metric), "metric is a non-empty string", repro))
     for key in ("denominator", "weighting"):
@@ -166,7 +167,7 @@ def _run_reproduce(cmd, seeds, repro):
     """Run cmd `seeds` times; return (values-by-metric, findings, ran_ok)."""
     try:
         argv = shlex.split(cmd)
-    except ValueError as err:
+    except (ValueError, TypeError) as err:
         return {}, [_finding("P1", "ALL", "reproduction command unparsable",
                              f"{type(err).__name__}: {err}"[:300],
                              "reproduction command parses as argv", repro)], False
@@ -292,13 +293,21 @@ def _reproduce_against(envs, cmd, seeds, repro):
 
 def _fallback_report(repro_command, err, *, corpus=None, corpus_sha256=None,
                        commit=None):
-    """Schema-shaped invalid report for artifact-triggered failures."""
+    """Schema-shaped invalid report for artifact-triggered failures.
+
+    Params are sanitized (R8 F2): mistyped direct-API values degrade to
+    null/safe strings instead of crashing the fallback itself.
+    """
+    repro_safe = repro_command if isinstance(repro_command, str) \
+        else repr(repro_command)[:200]
     return {
         "verdict": "invalid",
-        "corpus": {"id": Path(corpus).name if corpus else None,
-                   "sha256": corpus_sha256},
+        "corpus": {"id": (Path(corpus).name
+                          if isinstance(corpus, (str, os.PathLike)) else None),
+                   "sha256": corpus_sha256 if isinstance(corpus_sha256, str)
+                   else None},
         "candidate": {"commit": (commit.lower() if isinstance(commit, str)
-                                 else commit),
+                                 else None),
                       "system": None},
         "metrics": [],
         "baseline_reproduced": None,
@@ -307,7 +316,7 @@ def _fallback_report(repro_command, err, *, corpus=None, corpus_sha256=None,
             "P0", "ALL", "auditor could not process artifacts",
             f"{type(err).__name__}: {err}"[:300],
             "artifacts parse and audit without internal errors",
-            repro_command)],
+            repro_safe)],
         "disputes": [],
         "environment": {"hardware": f"{platform.system()} {platform.machine()}",
                         "versions": {"python": platform.python_version(),
@@ -327,8 +336,7 @@ def check_report(results, *, repro_command, corpus=None, corpus_sha256=None,
             corpus_sha256=corpus_sha256, prereg=prereg, commit=commit,
             reproduce_cmd=reproduce_cmd, seeds=seeds,
             baseline=baseline, baseline_cmd=baseline_cmd)
-    except (ValueError, TypeError, OverflowError, KeyError, OSError,
-            RecursionError) as err:
+    except Exception as err:  # never raise on artifact shapes (BaseException propagates)
         return _fallback_report(repro_command, err, corpus=corpus,
                                 corpus_sha256=corpus_sha256, commit=commit)
 
@@ -535,8 +543,12 @@ def _check_report_impl(results, *, repro_command, corpus=None, corpus_sha256=Non
         _raw = e.get("date")
         if isinstance(_raw, str):
             try:
-                _parsed.append(_dt.datetime.fromisoformat(
-                    _raw.replace("Z", "+00:00")))
+                _dtv = _dt.datetime.fromisoformat(_raw.replace("Z", "+00:00"))
+                # Normalize naive (date-only) to aware UTC so mixed-format
+                # envelope sets compare by instant instead of crashing (R8 F1).
+                if _dtv.tzinfo is None:
+                    _dtv = _dtv.replace(tzinfo=_dt.timezone.utc)
+                _parsed.append(_dtv)
             except ValueError:
                 pass
     env_date = (max(_parsed).isoformat().replace("+00:00", "Z")
@@ -611,8 +623,7 @@ def main(argv=None):
             corpus_sha256=corpus_sha, prereg=prereg, commit=args.commit,
             reproduce_cmd=args.reproduce_cmd, seeds=args.seeds,
             baseline=baseline, baseline_cmd=args.baseline_cmd)
-    except (ValueError, TypeError, OverflowError, KeyError, OSError,
-            RecursionError) as err:
+    except Exception as err:
         # Boundary guard: crafted artifacts yield a JSON invalid report.
         report = _fallback_report(repro_command, err, corpus=args.corpus,
                                   corpus_sha256=corpus_sha, commit=args.commit)
@@ -620,18 +631,21 @@ def main(argv=None):
     # ensure_ascii escapes lone surrogates instead of crashing print.
     try:
         out = json.dumps(report, ensure_ascii=True, sort_keys=True)
-    except (RecursionError, TypeError, ValueError, OverflowError) as err:
+    except Exception as err:
         out = json.dumps(_fallback_report(
             repro_command, err, corpus=args.corpus,
             corpus_sha256=corpus_sha, commit=args.commit),
             ensure_ascii=True, sort_keys=True)
         report = {"verdict": "invalid"}
     try:
-        print(out)
-    except BrokenPipeError:
-        import contextlib, os as _os
+        sys.stdout.write(out + "\n")
+        sys.stdout.flush()  # surface EPIPE here, not at interpreter shutdown
+    except OSError:  # BrokenPipeError (closed pipe) and other emit failures
+        import contextlib
         with contextlib.suppress(Exception):
-            _os.dup2(_os.open(_os.devnull, _os.O_WRONLY), sys.stdout.fileno())
+            _devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(_devnull, sys.stdout.fileno())
+            sys.stdout = open(os.devnull, "w")
         return 1
     return 0 if report["verdict"] in ("reproduced", "partially_reproduced") else 1
 

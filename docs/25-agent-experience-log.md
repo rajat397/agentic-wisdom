@@ -802,3 +802,36 @@ unterminated shlex quote. User chose: harden check_report fully.
   validity enforced by the auditor validator) — noted here.
 - F7: retract-before-promotion PromR pin test (ever-bearing counts).
 377 tests green.
+
+
+## 2026-12-26 — Round-8 re-review: FAIL (1 P1), check_report hardened fully
+
+**What happened.** Eighth review of 64e4f44: FAIL, 1 P1 / 2 P2 / 3 P3.
+Operator directive codified same day (ENFORCED-RULES R-2/R-3): decide by
+first principles, record, continue — findings dispositioned by parent
+without confirmation halt. Probes re-run verbatim: mixed naive/aware
+dates collapse whole audit to fallback (TypeError in env-date max);
+corpus=123 escapes the wrapper via _fallback_report Path(123);
+depth sweep 950..3000 found NO loads/dumps window (P1 depth path
+unreachable on this Python), but print sat outside the guard.
+
+- F1: environment.date normalized (naive->aware UTC before max by
+  instant); mixed-format test (date-only + Z + offset).
+- F2: _fallback_report sanitizes params (path only str/PathLike,
+  non-str commit/sha -> None, repro repr-truncated); corpus hashed
+  before results load so sha survives results-parse crashes (test).
+- F5 (user decision: harden fully): check_report wrapper catches
+  Exception (BaseException propagates); launch failures (missing
+  binary, shlex errors incl TypeError) are P1 findings in
+  _run_reproduce; validated by direct-API tests.
+- F3/F4: reproduced-invalid findings identity-tagged (per-tier row
+  semantics tested); validator metric gate aligned to identity
+  non-empty-strip parity; rows carry denominator/weighting (schema
+  required extended round 7, conformance tests green).
+- Emit: dumps inside guard (shallow fallback re-dump), write+flush
+  inside guard (EPIPE surfaces at emit, not interpreter shutdown —
+  root cause of exit-120), BrokenPipe/OSError -> devnull + exit 1;
+  pre-closed-pipe subprocess test (rc=1, no traceback).
+- F6: schema date pattern documented shape-only in README (calendar
+  validity is the validator's job); env-date max by parsed instant.
+382 tests green.

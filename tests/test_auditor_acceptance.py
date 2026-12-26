@@ -4,6 +4,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from wisdom.bench.metrics import metric_envelope
 
 AUDIT = Path(__file__).resolve().parents[1] / "auditor" / "audit.py"
@@ -1042,6 +1044,69 @@ def test_metrics_rows_carry_denominator_weighting(tmp_path):
     r = _run_audit(_good_results(), tmp_path)
     row = json.loads(r.stdout)["metrics"][0]
     assert row["denominator"] and row["weighting"]
+
+
+def test_mixed_date_formats_normalized(tmp_path):
+    """Naive date-only + aware Z + offset forms: max by instant (R8 F1)."""
+    mod = _load_audit_module()
+    envs = [
+        metric_envelope("M1-A", 0.25, k=1, n=4, denominator="d",
+                        weighting="uniform", date="2026-01-01"),
+        metric_envelope("M1-B", 0.25, k=1, n=4, denominator="d",
+                        weighting="uniform", date="2026-01-01T20:00:00+05:00"),
+        metric_envelope("M1-C", 0.25, k=1, n=4, denominator="d",
+                        weighting="uniform", date="2026-01-02T00:00:00Z"),
+    ]
+    rep = mod.check_report({"metrics": envs}, repro_command="probe")
+    assert rep["verdict"] == "partially_reproduced", rep["findings"]
+    assert len(rep["metrics"]) == 3
+    assert rep["environment"]["date"] == "2026-01-02T00:00:00Z"
+
+
+def test_fallback_params_sanitized(tmp_path):
+    """Mistyped direct-API params: no raise, schema-shaped fallback (R8 F2)."""
+    mod = _load_audit_module()
+    schema = json.loads((AUDIT.parent / "report.schema.json").read_text())
+    good = _good_results()
+    rep = mod.check_report(good, repro_command="probe", corpus=123)
+    assert rep["verdict"] == "invalid"
+    assert rep["corpus"]["id"] is None
+    assert _mini_validate(rep, schema) == []
+    rep = mod.check_report(good, repro_command=123, commit=["x"],
+                           corpus_sha256=999)
+    assert rep["verdict"] == "invalid"
+    assert rep["candidate"]["commit"] is None
+    assert rep["corpus"]["sha256"] is None
+    assert _mini_validate(rep, schema) == []
+
+
+def test_broken_pipe_no_traceback(tmp_path):
+    import os
+    p = tmp_path / "results.json"
+    p.write_text(json.dumps(_good_results()))
+    rfd, wfd = os.pipe()
+    os.close(rfd)  # no reader: child's print hits EPIPE deterministically
+    proc = subprocess.Popen([sys.executable, str(AUDIT), str(p)],
+                            stdout=wfd, stderr=subprocess.PIPE, text=True)
+    os.close(wfd)
+    _, err = proc.communicate()
+    assert proc.returncode == 1
+    assert "Traceback" not in err
+
+
+def test_whitespace_metric_rejected(tmp_path):
+    env = metric_envelope("M1-SRR", value=0.25, k=1, n=4,
+                          denominator="d", weighting="uniform")
+    r = _run_audit({"metrics": [{**env, "metric": "  "}]}, tmp_path)
+    assert r.returncode == 1
+    assert json.loads(r.stdout)["verdict"] == "invalid"
+
+
+def test_jsonschema_crosscheck(tmp_path):
+    jsonschema = pytest.importorskip("jsonschema")
+    schema = json.loads((AUDIT.parent / "report.schema.json").read_text())
+    r = _run_audit(_good_results(), tmp_path)
+    jsonschema.validate(json.loads(r.stdout), schema)  # raises if invalid
 
 
 def test_prereg_corpus_hash_mismatch_rejected(tmp_path):

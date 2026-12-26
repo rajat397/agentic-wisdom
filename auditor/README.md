@@ -49,7 +49,14 @@ Verdicts are deterministic: same inputs give identical verdicts
 (docs/22 wording); findings are identical except `repro_command` paths.
 Bytes differ across paths/hosts because `repro_command` embeds the
 invocation argv and `environment` carries host facts; environment date
-is the latest envelope date.
+is the latest envelope instant (parsed and normalized; mixed
+naive/aware formats compare by instant). The schema's date pattern is
+shape-only (e.g. Feb-31 passes the pattern); calendar validity is
+enforced by the auditor's validator, so schema-plus-validator is the
+contract. Per-row verdicts: `match` = reproduced inside CI (n>0) or
+audited 0.0 for n=0 with no contradiction; `mismatch` = reproduced
+contradicts the reported envelope; `insufficient` = n=0 with no
+contradiction, or not reproduced at all.
 
 Run: `python3 auditor/audit.py <results.json> [--corpus F] [--prereg F]
 [--commit SHA] [--reproduce-cmd CMD --seeds 3] [--baseline F --baseline-cmd CMD]`
