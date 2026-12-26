@@ -573,47 +573,62 @@ class TxLog:
         return "sha256:" + h.hexdigest()
 
     def rebuild_views(self, lease_token=None):
-        """Drop nothing, rebuild every derived view from the log alone.
-        With a lease_token, fencing is rechecked before any DELETE."""
+        """Rebuild every derived view from the log alone, atomically.
+
+        With a lease_token, fencing is checked at entry and rechecked
+        inside the write transaction before commit (12.3)."""
+        _tok = None
         if lease_token is not None:
             _tok = (lease_token["fencing_token"]
                     if isinstance(lease_token, dict) else lease_token)
-            _lrow = self._lease_row()
-            _exp = _parse_ts(_lrow[2]) if _lrow else None
-            if (not _lrow or _lrow[3] != _tok or _exp is None
-                    or _exp <= _parse_ts(utc_now())):
-                raise WisdomError(LEASE_LOST, "stale or expired lease token")
+
+            def _check_lease():
+                _lrow = self._lease_row()
+                _exp = _parse_ts(_lrow[2]) if _lrow else None
+                if (not _lrow or _lrow[3] != _tok or _exp is None
+                        or _exp <= _parse_ts(utc_now())):
+                    raise WisdomError(LEASE_LOST, "stale or expired lease token")
+
+            _check_lease()
         self.conn.executescript(_VIEW_SCHEMA)
-        self.conn.execute("DELETE FROM fts_doc")
-        _dead = set()
-        for _did2, _vtext in self.conn.execute(
-                "SELECT id, v_json FROM datom WHERE op IN ('retract','redact')"):
-            try:
-                _v = self.plain_v(json.loads(_vtext), _did2)
-            except WisdomError:
-                raise
-            except Exception as err:
-                raise WisdomError(STORAGE,
-                                  f"corrupt tombstone in rebuild: {err}") from err
-            if isinstance(_v, str):
-                _dead.add(_v)
-            elif isinstance(_v, dict) and _v.get("original_id"):
-                _dead.add(_v["original_id"])
-        rows = self.conn.execute(
-            "SELECT id, content FROM datom WHERE op='assert' ORDER BY id"
-        ).fetchall()
-        for did, content_text in rows:
-            if did in _dead:
-                continue  # purged views never resurrect erased payloads (11.3)
-            self.conn.execute(
-                "INSERT INTO fts_doc (datom_id, text) VALUES (?,?)",
-                (did, _search_text(self.plain_content(content_text, did))),
-            )
-        self.conn.execute(
-            "INSERT OR REPLACE INTO view_head (view, built_from_head) VALUES ('fts', ?)",
-            (self.head(),),
-        )
         self.conn.commit()
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            if lease_token is not None:
+                _check_lease()
+            _dead = set()
+            for _did2, _vtext in self.conn.execute(
+                    "SELECT id, v_json FROM datom WHERE op IN ('retract','redact')"):
+                try:
+                    _v = self.plain_v(json.loads(_vtext), _did2)
+                except WisdomError:
+                    raise
+                except Exception as err:
+                    raise WisdomError(
+                        STORAGE, f"corrupt tombstone in rebuild: {err}") from err
+                if isinstance(_v, str):
+                    _dead.add(_v)
+                elif isinstance(_v, dict) and _v.get("original_id"):
+                    _dead.add(_v["original_id"])
+            self.conn.execute("DELETE FROM fts_doc")
+            rows = self.conn.execute(
+                "SELECT id, content FROM datom WHERE op='assert' ORDER BY id"
+            ).fetchall()
+            for did, content_text in rows:
+                if did in _dead:
+                    continue  # purged views never resurrect erased payloads (11.3)
+                self.conn.execute(
+                    "INSERT INTO fts_doc (datom_id, text) VALUES (?,?)",
+                    (did, _search_text(self.plain_content(content_text, did))),
+                )
+            self.conn.execute(
+                "INSERT OR REPLACE INTO view_head (view, built_from_head) VALUES ('fts', ?)",
+                (self.head(),),
+            )
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
 
     def verify_chain(self):
         """Return the first bad tx_seq, or None when the chain verifies."""

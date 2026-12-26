@@ -93,6 +93,7 @@ def handle(harness, event, doc, now=None):
                     return ""  # head unchanged: brief still current
             identity = (f"[wisdom brief] {pid} head:{log.head()[:12]} "
                         f"unit:approx:chars/4")
+            _expose_ids = []
             if is_sub and not prompt.strip():
                 text = f"{identity}\nmemory empty"
             else:
@@ -105,13 +106,13 @@ def handle(harness, event, doc, now=None):
                 page = recall(log, _request(session, harness, project_id=pid,
                                             query=query, tier=tier,
                                             budget=budget), now=now)
-                if page["items"]:
-                    record_exposure(log, session,
-                                    [i["datom_ids"][0] for i in page["items"]])
+                _expose_ids = [i["datom_ids"][0] for i in page["items"]]
                 body = "\n".join(item["text"] for item in page["items"]) or "memory empty"
                 text = f"{identity}\n{body}"
             brief.parent.mkdir(parents=True, exist_ok=True)
             brief.write_text(text, encoding="utf-8")
+            if _expose_ids:
+                record_exposure(log, session, _expose_ids)
             return text
         boundary = _CHECKPOINT_BOUNDARY.get(event)
         if boundary:

@@ -515,3 +515,17 @@ functions (scripted-counterfactual DC100/RC100, rubric handoff success,
 promotion rates, wisdom share) with the v1 envelope/Wilson machinery.
 Crash-resume verified tree == origin before resuming. Tests green at
 commit time (see PROGRAM-STATE count).
+
+
+**Fix-batch re-review addendum (range `5b2012e..d3498a2`).** PARTIAL:
+2 P1 (export snapshot only held for log.jsonl — prescan/blobs unbounded by
+snap; TS adapter never marked exposure), 5 P2 (tail-vs-tail dedupe missing;
+export scan NameError on corrupt tombstones; record_outcome transaction
+hygiene; measure decision counters missing; stale README/docs claims),
+2 P3 bundles (migration shredded-shape skip, master race, unbound
+resources, truncated transcript, wheel assert weakness, receipt shape
+drift). All fixed TDD-first: snap-bounded prescan/holds + snap blob listing
++ lease renewal in export/rebuild, TS record-exposure on injection,
+incremental tail dedupe, all-or-nothing outcome validation, §20.3 decision
+counters, loud STORAGE wraps. WP10a/b bench metrics landed alongside
+(M1–M8 functions, scripted counterfactual labeled as such).

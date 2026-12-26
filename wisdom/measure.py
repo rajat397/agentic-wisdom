@@ -5,7 +5,8 @@ from collections import Counter
 
 
 def measure(log, since=None):
-    """Counts and token delivery per tier. No judgement - raw numbers."""
+    """Counts and token delivery per tier. No judgement - raw numbers.
+    `since` filters only the tx count; other counters are lifetime totals."""
     conn = log.conn
     tx_filter = "WHERE tx_time >= ?" if since else ""
     args = (since,) if since else ()
@@ -60,12 +61,13 @@ def measure(log, since=None):
         lease_acquisitions = 0
     _vh = conn.execute(
         "SELECT built_from_head FROM view_head WHERE view = 'fts'").fetchone()
-    _lag = 0
     if _vh:
         _lag = conn.execute(
             "SELECT count(*) FROM tx WHERE tx_seq >"
             " (SELECT COALESCE(MAX(tx_seq), 0) FROM tx WHERE tx_digest = ?)",
             (_vh[0],)).fetchone()[0]
+    else:
+        _lag = txs  # view never built: every tx is lag
     return {
         "project_id": log.get_meta("project_id"),
         "log": {"txs": txs, "datoms": len(datoms), "head": log.head(),
@@ -85,6 +87,7 @@ def measure(log, since=None):
         "decisions_linked": decisions_linked,
         "decision_changed": decision_changed,
         "conflicts_resolved": conflicts_resolved,
+        "conflicts_resolved_basis": "supersedes datoms (proxy; creation events not persisted)",
         "verdicts_by_reason": dict(verdicts_by_reason),
         "lease_acquisitions": lease_acquisitions,
         "index_lag_tx": _lag,
