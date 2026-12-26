@@ -119,7 +119,8 @@ def _project_id(log):
 def _out_path(out_dir):
     """Export/verify path gate (R40 F2): non-empty encodable path only —
     "" never aliases to cwd, surrogates never crash raw."""
-    if not isinstance(out_dir, (str, Path)) or not str(out_dir):
+    if not isinstance(out_dir, (str, Path)) or not str(out_dir) \
+            or "\x00" in str(out_dir):
         raise WisdomError(INVALID_REQUEST,
                           "out_dir must be a non-empty path")
     try:

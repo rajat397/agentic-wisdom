@@ -71,7 +71,8 @@ def load_profile(name):
 
 
 def _project_dir(project_dir):
-    if not isinstance(project_dir, (str, Path)) or not str(project_dir):
+    if not isinstance(project_dir, (str, Path)) or not str(project_dir) \
+            or "\x00" in str(project_dir):
         raise WisdomError(INVALID_REQUEST,
                           "project_dir must be a non-empty path")
     try:

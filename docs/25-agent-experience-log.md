@@ -1684,3 +1684,43 @@ were implemented (R-2: decide + record; R-1: no feasible skip):
 - append: op/writer/idempotency_key/parent_tx/destroy_keys entry
   typing (parent_tx also accepts the internal import dict shape).
 513 tests green.
+
+
+## 2026-12-26 — Round-43 re-review: FAIL 3 P1; session-entity + secret-scan + deep-ingest closed
+
+**What happened.** Forty-third review of 62648c1: FAIL, 0 P0 / 3 P1 /
+6 P2 / 6 P3. Parent re-ran all probes verbatim first (valid
+envelopes): colon-less session_id + state falsely INVALID; secrets
+persisted via metadata/artifact/evidence/rationale; deep ingest
+rows RecursionError; append inner datoms crashed raw; evidence
+dropped off-promote; handoff constraints no-op + excluded-field
+rendering; correct committed[] leaked rule ids; summary datoms
+marked derived_summary:false; ingest entry params raw; residue
+(surrogate encodability, NUL paths, unknown state keys). Class
+fixes, all TDD-first:
+
+- Session entity derivation: pattern-shaped session ids used
+  verbatim; others sanitized to session:<id> for synthetic state/
+  metadata/artifact datoms.
+- Recursive secret scan (_reject_secret_shapes) on metadata,
+  artifact fields, commit evidence + rationale; evidence/
+  supersedes encodability gated at entry for all actions.
+- wisdom.evidence datoms on correct/resolve/record_decision
+  (promote keeps basis evidence); correct committed[] excludes
+  rule/evidence meta-datoms.
+- Handoff: excluded fields never rendered; included{} drops the
+  field-less constraints key (bool type gate remains); explicit
+  None reads as absent; focus entries encodability-gated.
+- Recall: derived_summary marked from wisdom.summary* attribute.
+- Append: inner datom shape/trust/canonical validation pre-BEGIN;
+  parent_tx dict canonical check; destroy_keys encodability.
+- Ingest: entry path/limit gates; RecursionError caught per row.
+- NUL rejected in TxLog/profiles/portability path gates.
+- Unknown checkpoint state keys rejected; artifact uri non-empty.
+- Disposition (R-2, F14): synthetic state/metadata/artifact
+  datoms are ordinary deliverable datoms subject to recall/TTL
+  like observations (spec: state "stored as observations") — no
+  _META_ATTRS change; artifact extra keys remain filtered
+  (schema-tolerant). CLI sqlite falsifier extended to a valid
+  project with garbage source db.
+522 tests green.

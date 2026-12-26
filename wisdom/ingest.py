@@ -12,7 +12,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 
 from .channel import trust_for_channel
-from .errors import PROJECT_NOT_FOUND, WisdomError
+from .errors import INVALID_REQUEST, PROJECT_NOT_FOUND, WisdomError
 from .ops import _validate_assertion
 from .scope import find_secret
 from .txlog import TxLog  # noqa: F401  (type reference for readers)
@@ -26,8 +26,26 @@ def _iso(ms):
     )
 
 
+def _path_gate(value, label):
+    if not isinstance(value, (str, Path)) or not str(value) \
+            or "\x00" in str(value):
+        raise WisdomError(INVALID_REQUEST,
+                          f"{label} must be a non-empty path")
+    try:
+        str(value).encode("utf-8")
+    except UnicodeEncodeError as err:
+        raise WisdomError(INVALID_REQUEST,
+                          f"{label} must be UTF-8 encodable") from err
+
+
 def ingest(log, db_path, *, project_dir, limit=None):
     """Ingest text parts of one project's sessions; idempotent per session."""
+    _path_gate(project_dir, "project_dir")
+    _path_gate(db_path, "db_path")
+    if limit is not None and (isinstance(limit, bool)
+                              or not isinstance(limit, int) or limit < 0):
+        raise WisdomError(INVALID_REQUEST,
+                          "limit must be a non-negative integer")
     if Path(project_dir).resolve() != Path(log.project_dir).resolve():
         raise WisdomError(PROJECT_NOT_FOUND,
                           "source project does not match the log's project")
@@ -54,7 +72,7 @@ def ingest(log, db_path, *, project_dir, limit=None):
                     break
                 try:
                     part_data = json.loads(p["part_data"])
-                except (ValueError, TypeError):
+                except (ValueError, TypeError, RecursionError):
                     continue
                 if not isinstance(part_data, dict) \
                         or part_data.get("type") != "text":
@@ -74,7 +92,7 @@ def ingest(log, db_path, *, project_dir, limit=None):
                     continue
                 try:
                     _msg = json.loads(p["message_data"])
-                except (ValueError, TypeError):
+                except (ValueError, TypeError, RecursionError):
                     continue
                 role = _msg.get("role") if isinstance(_msg, dict) else None
                 channel = _ROLE_CHANNEL.get(role)

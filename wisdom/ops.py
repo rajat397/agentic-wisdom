@@ -129,6 +129,24 @@ def _validate_assertion(e, a, v):
         raise WisdomError(BLOB_TOO_LARGE, "inline value exceeds 16 KiB; register as artifact")
 
 
+def _reject_secret_shapes(value):
+    """Recursive secret scan for free-form stored fields (R42 F2):
+    metadata, artifact refs, commit evidence/rationale — the write
+    gate applies to every field that persists, not just observations."""
+    if isinstance(value, str):
+        hit = find_secret(value)
+        if hit:
+            raise WisdomError(
+                SECRET_BLOCKED,
+                f"a {hit}-shaped secret was blocked at the write boundary")
+    elif isinstance(value, dict):
+        for _v in value.values():
+            _reject_secret_shapes(_v)
+    elif isinstance(value, list):
+        for _v in value:
+            _reject_secret_shapes(_v)
+
+
 def _validate_budget(budget, default_max=None):
     """Schema budget: max_tokens required>=32 when a budget is supplied."""
     if budget is None:
@@ -274,7 +292,7 @@ def _build_datoms(req):
     if _artifacts is not None:
         if not isinstance(_artifacts, list) or not all(
                 isinstance(a, dict)
-                and isinstance(a.get("uri"), str)
+                and isinstance(a.get("uri"), str) and a.get("uri")
                 and isinstance(a.get("sha256"), str)
                 and (a.get("media_type") is None
                      or isinstance(a.get("media_type"), str))
@@ -322,10 +340,17 @@ def _build_datoms(req):
         })
     # F1 semantics (spec 9.3): state stored as observations, metadata
     # stored, artifacts stored by hash — same tx, channel trust.
+    _sess = req["session_id"]
+    if re.fullmatch(ENTITY_PATTERN, _sess):
+        _session_entity = _sess
+    else:
+        _san = re.sub(r"[^A-Za-z0-9._-]", "_", _sess)[:48] or "unknown"
+        _session_entity = f"session:{_san}"
+
     def _synthetic(attr, value):
-        _validate_assertion(req["session_id"], attr, value)
+        _validate_assertion(_session_entity, attr, value)
         datoms.append({
-            "e": req["session_id"], "a": attr, "v": value,
+            "e": _session_entity, "a": attr, "v": value,
             "valid_from": None, "valid_to": None, "op": "assert",
             "trust": derived,
             "provenance": provenance,
@@ -334,6 +359,13 @@ def _build_datoms(req):
     _state = req.get("state")
     if _state is not None:
         _reject_nonfinite(_state)
+        _unknown_state = set(_state) - {
+            "current_task", "decisions", "open_questions", "next_move",
+            "outcome"}
+        if _unknown_state:
+            raise WisdomError(
+                INVALID_REQUEST,
+                f"unknown state keys: {sorted(_unknown_state)}")
         for _k, _attr, _kind in (
                 ("current_task", "wisdom.state.current_task", "str"),
                 ("decisions", "wisdom.state.decisions", "list"),
@@ -363,8 +395,10 @@ def _build_datoms(req):
             _synthetic(_attr, _v)
     if req.get("metadata") is not None:
         _reject_nonfinite(req["metadata"])
+        _reject_secret_shapes(req["metadata"])
         _synthetic("wisdom.checkpoint.metadata", req["metadata"])
     for _art in (req.get("artifacts") or []):
+        _reject_secret_shapes(_art)
         if not re.fullmatch(r"[0-9a-f]{64}", _art["sha256"]):
             raise WisdomError(INVALID_REQUEST,
                               "artifacts sha256 must be 64 hex characters")
@@ -941,7 +975,9 @@ def recall(log, req, now=None, record_delivery=True):
             "source_refs": ([c["provenance"]["source_ref"]]
                             if c["provenance"].get("source_ref") else []),
             "quote_only": effective == "untrusted",
-            "derived_summary": False,
+            "derived_summary": bool(
+                str(c["content"].get("a", "")).startswith("wisdom.summary")
+                or c["content"].get("derived_summary")),
             "score": c.get("final_score", c["score"]),
             "rank_reasons": ["bm25_norm", "rung_weight", "trust_weight",
                              "freshness_weight"]
@@ -1213,6 +1249,10 @@ def commit(log, req, now=None):
             or not all(isinstance(s, str) for s in _evidence)):
         raise WisdomError(INVALID_REQUEST,
                           "evidence must be a list of strings")
+    if _evidence is not None:
+        for _ev in _evidence:
+            _require_encodable(_ev, "evidence entry")
+            _reject_secret_shapes(_ev)
     _rule = req.get("conflict_rule")
     if _rule is not None and _rule not in ("owner-wins", "manual",
                                            "merge-additive"):
@@ -1225,6 +1265,9 @@ def commit(log, req, now=None):
             or not all(isinstance(s, str) for s in _sup_any)):
         raise WisdomError(INVALID_REQUEST,
                           "supersedes must be a list of datom id strings")
+    if _sup_any is not None:
+        for _s in _sup_any:
+            _require_encodable(_s, "supersedes entry")
     action = req.get("action")
     if action not in ("promote", "correct", "resolve_conflict", "record_decision"):
         raise WisdomError(INVALID_REQUEST, f"unknown commit action {action!r}")
@@ -1237,6 +1280,7 @@ def commit(log, req, now=None):
     rationale = req.get("rationale")
     if not isinstance(rationale, str) or not rationale:
         raise WisdomError(INVALID_REQUEST, "rationale is required")
+    _reject_secret_shapes(rationale)
     # Structural typing at commit entry (R20 F1): mistyped owner/targets
     # fail as INVALID_REQUEST, never as sqlite/canonical crashes.
     if req.get("owner") is not None and not isinstance(req.get("owner"), str):
@@ -1258,6 +1302,14 @@ def commit(log, req, now=None):
     def _rule_datom(entity, tag):
         return {
             "e": entity, "a": "wisdom.conflict.rule", "v": _rule,
+            "valid_from": None, "valid_to": None, "op": "assert",
+            "trust": promoter_trust,
+            "provenance": _provenance(req, channel, tag),
+        }
+
+    def _evidence_datom(entity, tag):
+        return {
+            "e": entity, "a": "wisdom.evidence", "v": list(_evidence),
             "valid_from": None, "valid_to": None, "op": "assert",
             "trust": promoter_trust,
             "provenance": _provenance(req, channel, tag),
@@ -1363,6 +1415,9 @@ def commit(log, req, now=None):
             if _rule is not None:
                 datoms.append(_rule_datom(assertion["e"],
                                           "conflict-rule:new"))
+            if _evidence:
+                datoms.append(_evidence_datom(assertion["e"],
+                                              "evidence:new"))
 
     elif action == "resolve_conflict":
         supersedes = req.get("supersedes")
@@ -1398,6 +1453,8 @@ def commit(log, req, now=None):
             })
             if _rule is not None:
                 datoms.append(_rule_datom(entity, "conflict-rule:resolve"))
+            if _evidence:
+                datoms.append(_evidence_datom(entity, "evidence:resolve"))
             cid = "conflict:" + hashlib.sha256(
                 "".join(sorted(set(loaded) | set(supersedes))).encode()
             ).hexdigest()[:16]
@@ -1430,6 +1487,8 @@ def commit(log, req, now=None):
             })
             if _rule is not None:
                 datoms.append(_rule_datom(e, "conflict-rule:decision"))
+            if _evidence:
+                datoms.append(_evidence_datom(e, "evidence:decision"))
             committed.append({"datom_id": datom_id(text_d), "rung": "observation"})
 
     for _d in datoms:
@@ -1444,10 +1503,14 @@ def commit(log, req, now=None):
             committed = [d for d in result["datom_ids"]
                          if d not in {t for t in targets if isinstance(t, str)}]
             # committed = new assertion ids (retract meta-datoms excluded)
-            committed = [
-                did for did in result["datom_ids"]
-                if log.conn.execute("SELECT op FROM datom WHERE id = ?", (did,)).fetchone()[0] == "assert"
-            ]
+            committed = []
+            for did in result["datom_ids"]:
+                _row = log.conn.execute(
+                    "SELECT op, a FROM datom WHERE id = ?",
+                    (did,)).fetchone()
+                if _row[0] == "assert" and _row[1] not in (
+                        "wisdom.conflict.rule", "wisdom.evidence"):
+                    committed.append(did)
     return {
         "status": "ok" if not denied else ("partial" if committed else "denied"),
         "idempotency_key": req["idempotency_key"],
@@ -1517,19 +1580,22 @@ def handoff(log, req, now=None):
     if _focus is not None and (not isinstance(_focus, list)
                                or not all(isinstance(s, str) for s in _focus)):
         raise WisdomError(INVALID_REQUEST, "focus must be a list of strings")
+    for _f in (_focus or []):
+        _require_encodable(_f, "focus entry")
     max_tokens = _validate_budget(req.get("budget"), 1500)
+    _inc = req.get("include") or {}
+
+    def _fld(key, val):
+        return "" if _inc.get(key) is False else _render(val)
+
     fields = {
         "task": {"text": _render(req.get("task")), "authority": "rely"},
         "state": {"text": _render(req.get("state")), "authority": "caution"},
-        "decisions": {"text": _render(req.get("decisions")), "authority": "rely"},
-        "evidence": {"text": _render(req.get("evidence")), "authority": "caution"},
+        "decisions": {"text": _fld("decisions", req.get("decisions")), "authority": "rely"},
+        "evidence": {"text": _fld("evidence", req.get("evidence")), "authority": "caution"},
         "next_move": {"text": _render(req.get("next_move")), "authority": "rely"},
-        "open_questions": {"text": _render(req.get("open_questions")), "authority": "caution"},
+        "open_questions": {"text": _fld("open_questions", req.get("open_questions")), "authority": "caution"},
     }
-    _inc = req.get("include") or {}
-    for _fk in ("decisions", "evidence", "open_questions"):
-        if _inc.get(_fk) is False:
-            fields[_fk]["text"] = ""
     brief = canonical_bytes({k: v["text"] for k, v in fields.items()}).decode("utf-8")
     used = estimate_tokens(brief) + 64  # envelope estimate
     if used > max_tokens:
@@ -1548,9 +1614,9 @@ def handoff(log, req, now=None):
         "brief": brief,
         "fields": fields,
         "budget": {"unit": "approx:chars/4", "max": max_tokens, "used": used},
-        "included": {k: _inc.get(k, True) for k in
-                     ("decisions", "evidence", "open_questions",
-                      "constraints")},
+        "included": {k: (_inc.get(k) if isinstance(_inc.get(k), bool)
+                         else True) for k in
+                     ("decisions", "evidence", "open_questions")},
         "focus": list(req.get("focus") or []),
         "log_head": log.head(),
     }

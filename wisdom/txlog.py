@@ -284,7 +284,7 @@ def tx_digest(envelope):
 class TxLog:
     def __init__(self, project_dir):
         if not isinstance(project_dir, (str, Path)) \
-                or not str(project_dir):
+                or not str(project_dir) or "\x00" in str(project_dir):
             raise WisdomError(INVALID_REQUEST,
                               "project_dir must be a non-empty path")
         try:
@@ -576,6 +576,13 @@ class TxLog:
                     raise WisdomError(
                         INVALID_REQUEST,
                         "parent_tx keys must be strings")
+                try:
+                    canonical_bytes(parent_tx)
+                except (ValueError, TypeError, OverflowError,
+                        RecursionError) as err:
+                    raise WisdomError(
+                        INVALID_REQUEST,
+                        "parent_tx is not canonicalizable") from err
             elif isinstance(parent_tx, bool) \
                     or not isinstance(parent_tx, (int, str)):
                 raise WisdomError(
@@ -592,6 +599,40 @@ class TxLog:
                 isinstance(k, str) for k in destroy_keys):
             raise WisdomError(INVALID_REQUEST,
                               "destroy_keys must be a list of strings")
+        for _k in destroy_keys:
+            try:
+                _k.encode("utf-8")
+            except UnicodeEncodeError as err:
+                raise WisdomError(
+                    INVALID_REQUEST,
+                    "destroy_keys must be UTF-8 encodable") from err
+        for _d in datoms:
+            if not all(k in _d for k in ("e", "a", "v")):
+                raise WisdomError(INVALID_REQUEST, "datom needs e, a, v")
+            for _k in ("e", "a"):
+                if not isinstance(_d[_k], str) or not _d[_k]:
+                    raise WisdomError(
+                        INVALID_REQUEST,
+                        f"datom {_k} must be a non-empty string")
+            for _k in ("op", "trust"):
+                if _k in _d and (not isinstance(_d[_k], str) or not _d[_k]):
+                    raise WisdomError(
+                        INVALID_REQUEST,
+                        f"datom {_k} must be a non-empty string")
+            if "trust" in _d and _d["trust"] not in (
+                    "untrusted", "assistant", "system", "user"):
+                raise WisdomError(INVALID_REQUEST, "unknown trust class")
+            if "provenance" in _d and not isinstance(_d["provenance"], dict):
+                raise WisdomError(
+                    INVALID_REQUEST,
+                    "datom provenance must be an object")
+            try:
+                canonical_bytes(_d)
+            except (ValueError, TypeError, OverflowError,
+                    RecursionError) as err:
+                raise WisdomError(
+                    INVALID_REQUEST,
+                    "datom is not canonicalizable") from err
         lease_token = _lease_token_value(lease_token)
         self.conn.execute("BEGIN IMMEDIATE")
         try:

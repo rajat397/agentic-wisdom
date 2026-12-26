@@ -2828,7 +2828,7 @@ def test_handoff_include_focus_semantics(project):
     assert out["fields"]["decisions"]["text"] == ""
     assert out["fields"]["evidence"]["text"] == "e-body"
     assert out["included"]["decisions"] is False
-    assert out["included"]["constraints"] is True
+    assert "constraints" not in out["included"]
     assert out["focus"] == ["fact:x"]
     with pytest.raises(WisdomError) as ei:
         handoff(log, {**base, "child": {"agent_role": "w",
@@ -2977,6 +2977,286 @@ def test_cli_sqlite_json(tmp_path):
         assert '"status": "error"' in r.stdout, args
         assert "WISDOM_E_STORAGE" in r.stdout, r.stdout + r.stderr
         assert "Traceback" not in r.stderr
+    # Valid project + garbage SOURCE db reaches the ingest connect itself.
+    from wisdom.txlog import TxLog
+
+    valid = tmp_path / "validproj"
+    valid.mkdir()
+    lg = TxLog.open(valid)
+    lg.close()
+    garbage = tmp_path / "garbage.db"
+    garbage.write_bytes(b"not a database")
+    r = subprocess.run([sys.executable, "-c", code, "ingest", "--project",
+                        str(valid), "--db", str(garbage)],
+                       capture_output=True, text=True)
+    assert '"status": "error"' in r.stdout, r.stdout + r.stderr
+    assert "WISDOM_E_STORAGE" in r.stdout
+    assert "Traceback" not in r.stderr
+
+
+def test_checkpoint_session_entity_derivation(project):
+    """Colon-less harness session ids still store state/metadata (R42 F1)."""
+    import json as _json
+
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    req = {**_valid_env("s1"), "session_id": "abc123",
+           "boundary": "stop", "channel": "user_message",
+           "observations": [], "state": {"current_task": "x"},
+           "metadata": {"k": "v"}}
+    receipt = checkpoint(log, req, now=NOW)
+    assert receipt["status"] == "ok"
+    rows = log.conn.execute(
+        "SELECT e, a FROM datom WHERE a='wisdom.state.current_task'"
+    ).fetchall()
+    assert rows and rows[0][0] == "session:abc123"
+    log.close()
+
+
+def test_secret_scan_freeform_fields(project):
+    """Metadata/artifact/evidence/rationale secrets blocked (R42 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    secret = "sk-ant-" + "a" * 20
+    log = TxLog.open(project)
+    seed = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                            "channel": "user_message",
+                            "observations": [{"e": "fact:port",
+                                              "a": "wisdom.fact.claim",
+                                              "v": "8080"}]}, now=NOW)
+    tid = seed["accepted"][0]
+    probes = [
+        lambda: checkpoint(log, {**_valid_env("m1"), "boundary": "stop",
+                                 "channel": "user_message",
+                                 "observations": [],
+                                 "metadata": {"k": secret}}, now=NOW),
+        lambda: checkpoint(log, {**_valid_env("m2"), "boundary": "stop",
+                                 "channel": "user_message",
+                                 "observations": [],
+                                 "artifacts": [{"uri": secret,
+                                                "sha256": "a" * 64}]},
+                           now=NOW),
+        lambda: commit(log, {**_valid_env("e1"), "action": "promote",
+                             "targets": [tid], "target_rung": "belief",
+                             "rationale": "r",
+                             "evidence": ["sk-" + "a" * 20]}, now=NOW),
+        lambda: commit(log, {**_valid_env("e2"), "action": "record_decision",
+                             "targets": [{"e": "decision:x",
+                                          "a": "wisdom.fact.claim", "v": "y"}],
+                             "rationale": secret}, now=NOW),
+    ]
+    for fn in probes:
+        with pytest.raises(WisdomError) as ei:
+            fn()
+        assert ei.value.code == "WISDOM_E_SECRET_BLOCKED"
+    log.close()
+
+
+def test_ingest_deep_rows(tmp_path):
+    """Deeply nested JSON rows skipped, not RecursionError (R42 F3)."""
+    import json
+    import sqlite3
+
+    from wisdom.ingest import ingest
+    from wisdom.txlog import TxLog
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    dbp = tmp_path / "src.db"
+    c = sqlite3.connect(dbp)
+    c.executescript(
+        "CREATE TABLE session(id TEXT, directory TEXT, time_updated INT);"
+        "CREATE TABLE message(id TEXT, session_id TEXT, time_created INT,"
+        " data TEXT);"
+        "CREATE TABLE part(id TEXT, session_id TEXT, message_id TEXT,"
+        " time_created, data TEXT);")
+    c.execute("INSERT INTO session VALUES ('s1', ?, 1)", (str(proj),))
+    deep = "[" * 10000 + "]" * 10000
+    c.execute("INSERT INTO message VALUES ('m1','s1',1,?)",
+              (json.dumps({"role": "user"}),))
+    c.execute("INSERT INTO part VALUES ('p1','s1','m1',1000,?)", (deep,))
+    c.execute("INSERT INTO part VALUES ('p2','s1','m1',1000,?)",
+              (json.dumps({"type": "text",
+                           "text": "a perfectly good message"}),))
+    c.commit()
+    c.close()
+    log = TxLog.open(proj)
+    assert ingest(log, dbp, project_dir=proj)["parts"] >= 1
+    log.close()
+
+
+def test_append_inner_datom_gates(project):
+    """append inner datom/parent/destroy validation pre-BEGIN (R42 F4)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    base = {"e": "fact:x", "a": "wisdom.fact.claim", "v": "y",
+            "op": "assert", "trust": "user", "provenance": {}}
+    probes = [
+        lambda: log.append(op="checkpoint", writer_session_id="s",
+                           datoms=[{}], now=NOW),
+        lambda: log.append(op="checkpoint", writer_session_id="s",
+                           datoms=[{**base, "v": object()}], now=NOW),
+        lambda: log.append(op="checkpoint", writer_session_id="s",
+                           datoms=[{**base, "trust": "root"}], now=NOW),
+        lambda: log.append(op="checkpoint", writer_session_id="s", datoms=[],
+                           parent_tx={"a": object()}, now=NOW),
+        lambda: log.append(op="checkpoint", writer_session_id="s", datoms=[],
+                           parent_tx={"a": "\ud800"}, now=NOW),
+        lambda: log.append(op="checkpoint", writer_session_id="s", datoms=[],
+                           destroy_keys=["\ud800"], now=NOW),
+    ]
+    for fn in probes:
+        with pytest.raises(WisdomError) as ei:
+            fn()
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    log.close()
+
+
+def test_commit_evidence_all_branches(project):
+    """evidence recorded off-promote too; encodability at entry (R42 F5/F10)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    seed = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                            "channel": "user_message",
+                            "observations": [{"e": "fact:port",
+                                              "a": "wisdom.fact.claim",
+                                              "v": "8080"}]}, now=NOW)
+    tid = seed["accepted"][0]
+    receipt = commit(log, {**_valid_env("c1"), "action": "correct",
+                           "targets": [tid, {"e": "fact:port",
+                                             "a": "wisdom.fact.claim",
+                                             "v": "9090"}],
+                           "rationale": "r",
+                           "evidence": ["blob:sha256:abc"],
+                           "conflict_rule": "manual"}, now=NOW)
+    rows = log.conn.execute(
+        "SELECT id, v_json FROM datom WHERE a='wisdom.evidence'").fetchall()
+    # wisdom.evidence datoms share the assertion entity; committed[] must
+    # contain only the new assertion id (R42 F7).
+    vals = [log.plain_v(_json.loads(v), i) for i, v in rows]
+    assert ["blob:sha256:abc"] in vals
+    assert len(receipt["committed"]) == 1
+    with pytest.raises(WisdomError):
+        commit(log, {**_valid_env("c2"), "action": "promote",
+                     "targets": [tid], "target_rung": "belief",
+                     "rationale": "r", "supersedes": ["\ud800"]}, now=NOW)
+    with pytest.raises(WisdomError):
+        commit(log, {**_valid_env("c3"), "action": "record_decision",
+                     "targets": [{"e": "decision:z",
+                                  "a": "wisdom.fact.claim", "v": "y"}],
+                     "rationale": "r", "evidence": ["\ud800"]}, now=NOW)
+    log.close()
+
+
+def test_handoff_include_rendering(project):
+    """Excluded fields are not rendered; included{} has no constraints (R42 F6/F11)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import handoff
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    base = {**_valid_env("h1"), "task": "t", "parent_session": "session:p",
+            "child": {"agent_role": "w"}, "budget": {"max_tokens": 4000}}
+    out = handoff(log, {**base, "decisions": "\ud800",
+                        "include": {"decisions": False}}, now=NOW)
+    assert out["fields"]["decisions"]["text"] == ""
+    assert "constraints" not in out["included"]
+    out2 = handoff(log, {**base, "include": {"decisions": None}}, now=NOW)
+    assert out2["included"]["decisions"] is True
+    with pytest.raises(WisdomError):
+        handoff(log, {**base, "focus": ["\ud800"]}, now=NOW)
+    log.close()
+
+
+def test_summary_marking(project):
+    """wisdom.summary datoms marked derived; summaries=false excludes (R42 F8)."""
+    from wisdom.ops import checkpoint, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:sum",
+                                       "a": "wisdom.summary.text",
+                                       "v": "a summary"}]}, now=NOW)
+    page = recall(log, {**_valid_env("r1"), "query": {"entities": ["fact:sum"]},
+                        "tier": "on_demand", "budget": {"max_tokens": 2000}},
+                  now=NOW)
+    assert page["items"] and page["items"][0]["derived_summary"] is True
+    page2 = recall(log, {**_valid_env("r2"),
+                         "query": {"entities": ["fact:sum"]},
+                         "tier": "on_demand", "budget": {"max_tokens": 2000},
+                         "include": {"summaries": False}}, now=NOW)
+    assert not page2["items"]
+    log.close()
+
+
+def test_ingest_entry_gates(tmp_path):
+    """ingest limit/project/db params typed at entry (R42 F9)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ingest import ingest
+    from wisdom.txlog import TxLog
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    log = TxLog.open(proj)
+    for kw in ({"limit": "x"}, {"limit": -1}, {"limit": True}):
+        with pytest.raises(WisdomError):
+            ingest(log, "x.db", project_dir=proj, **kw)
+    with pytest.raises(WisdomError):
+        ingest(log, "x.db", project_dir=None)
+    with pytest.raises(WisdomError):
+        ingest(log, "", project_dir=proj)
+    with pytest.raises(WisdomError):
+        ingest(log, "/tmp/\x00db", project_dir=proj)
+    log.close()
+
+
+def test_nul_and_unknown_state_gates(project, tmp_path):
+    """NUL paths typed; unknown state keys / empty artifact uri rejected (R42 F12/F13)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint
+    from wisdom.profiles import install_profile
+    from wisdom.txlog import TxLog
+
+    with pytest.raises(WisdomError):
+        TxLog.open("/tmp/\x00p")
+    with pytest.raises(WisdomError):
+        install_profile("/tmp/\x00p", "wisdom-min")
+    log = TxLog.open(project)
+    with pytest.raises(WisdomError):
+        checkpoint(log, {**_valid_env("u1"), "boundary": "stop",
+                         "channel": "user_message", "observations": [],
+                         "state": {"currnet_task": "x"}}, now=NOW)
+    with pytest.raises(WisdomError):
+        checkpoint(log, {**_valid_env("u2"), "boundary": "stop",
+                         "channel": "user_message", "observations": [],
+                         "artifacts": [{"uri": "", "sha256": "a" * 64}]},
+                   now=NOW)
+    log.close()
 
 
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
