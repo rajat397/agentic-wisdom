@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 
 from .canonical import canonical_bytes
 from .errors import CURSOR, WisdomError
+from .txlog import _parse_ts  # noqa: F401 - single shared ts parser (R33 F4)
 
 # Delivered text for an untrusted item is always demarcated as data.
 QUOTE_PREFIX = "[untrusted - quote only] "
@@ -72,19 +73,7 @@ def jaccard(a, b):
         return 0.0
     return len(a & b) / len(a | b)
 
-def _parse_ts(value):
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        dt = value
-    else:
-        try:
-            dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-        except ValueError:
-            return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt
+
 
 
 def freshness_of(valid_from, valid_to, now, *, tx_time=None, source_ref=None,

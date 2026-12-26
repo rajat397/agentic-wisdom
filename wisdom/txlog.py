@@ -167,9 +167,7 @@ def normalize_now(now):
     raise WisdomError(INVALID_REQUEST, "now must be an ISO timestamp or null")
 
 
-def _as_aware(dt):
-    """Parse/compare helper: naive datetimes are UTC (repo-wide rule)."""
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
 
 _INDEX_SCHEMA = """
 CREATE INDEX IF NOT EXISTS idx_datom_ea ON datom(e, a, tx_seq);
@@ -442,7 +440,7 @@ class TxLog:
         """Append one transaction atomically and durably; return its receipt."""
         if isinstance(lease_token, dict):
             lease_token = lease_token["fencing_token"]
-        tx_time = now or utc_now()
+        tx_time = normalize_now(now) or utc_now()
         self.conn.execute("BEGIN IMMEDIATE")
         try:
             ids = [datom_id(d) for d in datoms]

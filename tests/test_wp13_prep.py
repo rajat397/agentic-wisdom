@@ -1896,6 +1896,14 @@ def test_handoff_now_typed(project):
             "child": {"agent_role": "general"}, "task": "ship it",
         }, now="not-a-date")
     assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    ok = handoff(log, {
+        "protocol_version": "0.1", "idempotency_key": "r32-hand-002",
+        "project_id": "project:test", "session_id": "session:t",
+        "harness": {"id": "opencode", "version": "1"},
+        "parent_session": "session:t",
+        "child": {"agent_role": "general"}, "task": "ship it",
+    }, now=NOW)
+    assert ok["handoff_id"].startswith("handoff:")
     log.close()
 
 
@@ -1974,6 +1982,116 @@ def test_measure_and_forget_boundary_parse_compare(project):
         "selectors": {"older_than": "2026-01-02T00:00:00Z"},
     }, now=NOW)
     assert tid in r2["targets"]
+    log.close()
+
+
+def test_txlog_append_now_typed(project):
+    """TxLog.append sink normalizes now: garbage rejected, datetime stored ISO (R33 F1)."""
+    import pytest
+    from datetime import datetime, timezone
+
+    from wisdom.errors import WisdomError
+    from wisdom.txlog import TxLog
+
+    def datom():
+        return {"e": "fact:tc", "a": "wisdom.fact.claim", "v": "y",
+                "valid_from": None, "valid_to": None, "op": "assert",
+                "trust": "user",
+                "provenance": {"channel": "user_message", "harness_id": "h",
+                               "session_id": "s", "actor": "a",
+                               "source_ref": None}}
+
+    log = TxLog.open(project)
+    for bad in ("not-a-date", 0, "", ["x"]):
+        with pytest.raises(WisdomError) as ei:
+            log.append(op="checkpoint", writer_session_id="s",
+                       datoms=[datom()], now=bad)
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST", bad
+    log.append(op="checkpoint", writer_session_id="s", datoms=[datom()],
+               now=datetime(2026, 1, 1, tzinfo=timezone.utc))
+    stored = log.conn.execute("SELECT tx_time FROM tx").fetchone()[0]
+    assert stored == "2026-01-01T00:00:00Z", stored
+    log.close()
+
+
+def test_hook_now_typed(project):
+    """hook.handle(now=garbage) raises typed before open; valid now passes (R33 F2)."""
+    import pytest
+    from datetime import datetime, timezone
+
+    from wisdom.errors import WisdomError
+    from wisdom.hook import handle
+
+    with pytest.raises(WisdomError) as ei:
+        handle("claude", "UserPromptSubmit",
+               {"cwd": str(project), "session_id": "s1", "prompt": ""},
+               now="not-a-date")
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    out = handle("claude", "UserPromptSubmit",
+                 {"cwd": str(project), "session_id": "s1", "prompt": ""},
+                 now=datetime(2026, 1, 1, tzinfo=timezone.utc))
+    assert out == ""
+
+
+def test_bench_now_datetime_date_accepted(project):
+    """run_scenario accepts datetime/date now (normalized) (R33 F3)."""
+    from datetime import date, datetime, timezone
+
+    from wisdom.bench import run_scenario
+    from wisdom.ops import checkpoint as _cp  # noqa: F401  (import sanity)
+    from wisdom.txlog import TxLog
+
+    scenario = {"steps": [{"handoff": {"task": "t"}}]}
+    r1 = run_scenario(scenario, project / "dt", now=datetime(2026, 1, 1))
+    assert r1["wisdom"]["handoffs"]
+    r2 = run_scenario(scenario, project / "dt2", now=date(2026, 1, 1))
+    assert r2["wisdom"]["handoffs"]
+
+
+def test_ttl_sweep_date_instance_normalized(project):
+    """ttl_sweep accepts date instances (pinned alongside datetime) (R33 F3)."""
+    from datetime import date
+
+    from wisdom.ops import checkpoint, ttl_sweep
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "r33-ttl-date1",
+        "project_id": "project:test", "session_id": "session:t",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:old", "a": "wisdom.fact.claim",
+                          "v": "old", "valid_to": "2020-01-01T00:00:00Z"}],
+    }, now=NOW)
+    result = ttl_sweep(log, now=date(2026, 1, 1))
+    assert result["swept"] >= 1, result
+    log.close()
+
+
+def test_measure_legacy_garbage_tx_time_semantics(project):
+    """Legacy garbage tx_time: excluded only when since filter active (R33 F5)."""
+    from wisdom.measure import measure
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "r33-legacy-seed1",
+        "project_id": "project:test", "session_id": "session:t",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:leg", "a": "wisdom.fact.claim",
+                          "v": "legacy"}],
+    }, now=NOW)
+    # Simulate a pre-gate legacy row: bypass the append-only trigger in this
+    # throwaway test db only (production logs keep the trigger armed).
+    log.conn.execute("DROP TRIGGER IF EXISTS tx_no_update")
+    log.conn.execute("UPDATE tx SET tx_time = 'garbage' WHERE tx_seq = 1")
+    log.conn.commit()
+    filtered = measure(log, since="2026-01-01T00:00:00Z")
+    assert filtered["log"]["txs"] == 0, filtered["log"]
+    assert measure(log)["log"]["txs"] >= 1  # unfiltered counts all rows
     log.close()
 
 

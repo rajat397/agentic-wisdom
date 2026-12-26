@@ -1438,3 +1438,26 @@ Dispositioned under R-2/R-12, class fixes at shared boundaries:
   at measure(since) and forget(older_than): date-only/naive/Z stored
   forms order correctly at exact boundaries (pinned tests).
 478 tests green.
+
+
+## 2026-12-26 — Round-34 re-review: 0 P1/P2 twenty-second time; sink closure
+
+**What happened.** Thirty-fourth review of 93b5f85: PARTIAL, 0 P1 / 0 P2 /
+5 P3 — best round yet. Probes re-run verbatim first: TxLog.append
+stored garbage tx_time verbatim ('not-a-date' read back); hook handle
+swallowed garbage now silently on no-op paths. Dispositioned under
+R-2/R-12, class fixes at the root sinks:
+
+- TxLog.append normalizes now at the sink (normalize_now(now) or
+  utc_now()): garbage/datetime/date/falsy clocks can no longer poison
+  stored tx_time, regardless of caller — the last unnormalized write.
+- hook.handle normalizes now at entry before any open/no-op return
+  (typed rejection on direct API; CLI hook main still fail-open).
+- normalize_now/_as_aware deduped: single _parse_ts implementation
+  in txlog (paging imports it), dead _as_aware removed.
+- measure legacy semantics pinned: unparseable legacy tx_time rows
+  excluded only under an active since filter, counted unfiltered
+  (test drops append-only trigger in throwaway db to simulate legacy).
+- Pins strengthened: handoff valid-now acceptance, bench
+  datetime/date acceptance, ttl date-instance sweep.
+483 tests green.

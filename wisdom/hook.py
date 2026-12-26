@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .canonical import canonical_bytes
 from .ops import checkpoint, recall, record_exposure
-from .txlog import TxLog
+from .txlog import TxLog, normalize_now
 
 # Events where stdout becomes context for the model.
 _INJECT = {"UserPromptSubmit", "SessionStart"}
@@ -40,6 +40,7 @@ def _request(session, harness, **extra):
 
 def handle(harness, event, doc, now=None):
     """Return text to inject (or ""), doing the boundary work as a side effect."""
+    now = normalize_now(now)  # entry validation before any open/no-op return
     cwd = doc.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     root = Path(cwd)
     if not (root / ".wisdom").exists():
