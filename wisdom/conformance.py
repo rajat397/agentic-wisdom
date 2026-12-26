@@ -16,11 +16,22 @@ def spec_ids(root):
     return sorted(set(re.findall(r"\*\*(C-\d+[a-z]?)\b", section15)))
 
 
-def _test_names(root):
+def test_names(root, problems=None):
+    """Test function names under <root>/tests; unreadable files become
+    problems (when a list is passed) instead of raising (R12 F4)."""
     names = set()
     for path in (Path(root) / "tests").glob("test_*.py"):
-        names.update(re.findall(r"def (test_[a-z_0-9]+)", path.read_text()))
+        try:
+            text = path.read_text()
+        except (OSError, UnicodeDecodeError) as err:
+            if problems is not None:
+                problems.append(f"unreadable test file {path.name}: {err}")
+            continue
+        names.update(re.findall(r"def (test_[a-z_0-9]+)", text))
     return names
+
+
+_test_names = test_names  # backwards-compatible alias
 
 
 def verify_registry(root):
@@ -43,7 +54,7 @@ def verify_registry(root):
             problems.append(f"unknown C-IDs: {sorted(mapped - spec)}")
     if set(SHIPPED) & set(PARTIAL) or set(SHIPPED) & set(DEFERRED)             or set(PARTIAL) & set(DEFERRED):
         problems.append("C-ID mapped more than once")
-    names = _test_names(root)
+    names = test_names(root, problems)
     for cid, test_name in list(SHIPPED.items()) + \
             [(k, v[0]) for k, v in PARTIAL.items()]:
         if test_name not in names:
@@ -52,9 +63,15 @@ def verify_registry(root):
 
 
 def registry_document():
-    """Machine-readable registry for third-party implementers."""
+    """Machine-readable registry for third-party implementers.
+
+    `shipped` maps each C-ID to the test asserting it today; an external
+    implementer runs their own suite against these ids. `verify` checks
+    this repository's registry integrity — it does not execute a
+    third-party suite.
+    """
     return {
-        "shipped": sorted(SHIPPED),
+        "shipped": dict(sorted(SHIPPED.items())),
         "partial": {k: {"test": v[0], "owner": v[1]}
                     for k, v in sorted(PARTIAL.items())},
         "deferred": dict(sorted(DEFERRED.items())),

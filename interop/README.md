@@ -15,10 +15,24 @@ through the public ops with `wisdom.bench.run_scenario`.
 ## Procedure
 
 ```bash
-# replay the fixture into project A (any implementation under test)
+# replay the fixture into project A (any implementation under test):
+python3 -m wisdom bench --project <A> --scenario interop/fixtures/exchange.jsonl
 # export A, import into B as owner, then compare projections:
-python3 interop/differ.py <project-a> <project-b>   # exit 0 iff equal
+python3 -m wisdom export --project <A> --out /tmp/wisdom-exp
+python3 -m wisdom import --project <B> --from /tmp/wisdom-exp --role owner
+python3 interop/differ.py <A> <B>   # exit 0 iff equal
+# reverse leg: export B, import into C, differ B C — also exit 0 iff equal
 ```
+
+The differ is read-only and fail-closed: it copies each log to a
+throwaway location before opening (originals never mutated, missing
+paths never created), and missing/corrupt projects yield
+`{"equal": false, "error": ...}` with exit 1. Projection fields are
+exactly `canonical_projections`' — `(e, a, v, valid_from, valid_to,
+trust, rung, provenance_digest, conflicted)`. Freshness state and
+`parent_tx` linkage are not in the projection; they are covered by the
+C-801 re-export tests, so "differ equal" must not be read alone as
+complete C-801/C-803 evidence yet (the WP13 gate remains external).
 
 In-repo acceptance: `tests/test_wp13_prep.py` replays the fixture into
 A, exports/imports to B, asserts the differ reports equal, then tampers

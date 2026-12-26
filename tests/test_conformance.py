@@ -4,7 +4,6 @@ the meta-tests below fail if a C-ID is unmapped, double-mapped, or mapped to a
 test that does not exist.
 """
 
-import re
 import time
 from pathlib import Path
 
@@ -12,20 +11,16 @@ ROOT = Path(__file__).resolve().parents[1]
 NOW = "2026-12-23T00:00:00.000000Z"
 
 from wisdom.conformance import CLASSES, DEFERRED, PARTIAL, SHIPPED
-
+from wisdom.conformance import spec_ids as _spec_ids_fn
+from wisdom.conformance import test_names as _test_names_fn
 
 
 def _spec_ids():
-    text = (ROOT / "docs" / "09-protocol-spec.md").read_text()
-    section15 = text.split("## 15. Conformance")[1].split("## 16.")[0]
-    return sorted(set(re.findall(r"\*\*(C-\d+[a-z]?)\b", section15)))
+    return _spec_ids_fn(ROOT)
 
 
 def _test_names():
-    names = set()
-    for path in (ROOT / "tests").glob("test_*.py"):
-        names.update(re.findall(r"def (test_[a-z_0-9]+)", path.read_text()))
-    return names
+    return _test_names_fn(ROOT)
 
 
 def test_every_c_id_mapped_exactly_once():

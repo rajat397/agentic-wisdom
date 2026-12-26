@@ -937,3 +937,28 @@ tamper detected), venue drafts in docs/28 (MCP thread + UMP bridge,
 marked NOT SENT — sending is operator-gated per R-9). WP13 tick stays
 open: the gate is a non-author implementation passing, which cannot be
 manufactured in-repo. 403 tests green.
+
+
+## 2026-12-26 — Round-12 re-review (WP13 prep): PARTIAL, differ hardened
+
+**What happened.** Twelfth review of 403c658: PARTIAL, 0 P1 (third
+consecutive), 3 P2 / 3 P3. Probes re-run verbatim first: differ on
+missing paths created both projects (incl. master.key) and exited 0
+equal — vacuous pass on typo paths. Dispositioned under R-2, fixed:
+
+- Differ read-only by construction: projections computed on a throwaway
+  copy of the whole .wisdom tree (keys included — a db-only copy minted
+  a fresh master key and failed integrity, caught by tests). Missing/
+  corrupt logs fail closed (equal=false + error, exit 1, nothing
+  created); existing logs byte-identical after differ (hash test).
+- Single source completed: tests/test_conformance.py now imports
+  spec_ids/test_names from wisdom.conformance (no local copies);
+  single-source test asserts identity (`is`) incl. CLASSES.
+- conformance verify: unreadable test files become problems, never
+  tracebacks (bad-UTF8 root test); missing-docs root rc1 tested.
+- registry_document shipped is now C-ID -> test-name mapping.
+- Venue Draft A rewritten with actual counts (40 shipped / 4 partial /
+  39 deferred of 83) and a send-time registry-verification checklist
+  item; interop README documents projection fields/exclusions,
+  executable exchange commands, and the reverse leg (tested B->C).
+407 tests green.

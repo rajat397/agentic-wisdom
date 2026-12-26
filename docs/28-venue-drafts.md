@@ -18,8 +18,10 @@ and 3 (UMP).
 > agentic-wisdom implements exactly that narrow contract as five
 > operations over a bitemporal log (checkpoint / recall / handoff /
 > commit / forget), with a public conformance registry
-> (`wisdom conformance list`) mapping every spec claim (C-IDs) to the
-> test that asserts it today, and an independent-auditor harness for
+> (`wisdom conformance list`): of 83 spec claims (C-IDs), 40 are shipped
+> with a named asserting test, 4 partial (test exists, full normative
+> procedure not yet asserted), and 39 deferred to named work packages —
+> pending never renders as pass. An independent-auditor harness gates
 > published numbers. Reference implementation: Python stdlib-only,
 > local-first (SQLite), MCP stdio server included.
 >
@@ -49,4 +51,6 @@ and 3 (UMP).
 
 - [ ] Re-verify venue state (thread moved? #3564 successor identified?)
 - [ ] Confirm current version numbers / links at send time
+- [ ] Re-run `wisdom conformance list` and confirm every factual claim
+      and count in the draft matches the registry verbatim
 - [ ] Send via operator's own account; record URLs in docs/25
