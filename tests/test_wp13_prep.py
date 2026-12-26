@@ -411,6 +411,99 @@ def test_differ_symlinked_db_key_from_link_side(project, tmp_path):
     assert result["counts"]["a"] > 0
 
 
+def test_bench_cli_shape_gaps_no_traceback_no_project(tmp_path):
+    """Typed/unknown step shapes: JSON error pre-open, no project (R14 F1/F2/F3)."""
+    cases = [
+        ("handoff-str", {"steps": [{"handoff": "x"}]}),
+        ("recall-query-int", {"steps": [{"recall": {"query": 123,
+                                                    "budget": {"max_tokens": 2000}}}]}),
+        ("ckpt-obs-int", {"steps": [{"checkpoint": {"channel": "user_message",
+                                                    "observations": 123}}]}),
+        ("ckpt-channel-list", {"steps": [{"checkpoint": {"channel": ["user_message"],
+                                                         "observations": []}}]}),
+        ("unknown-kind", {"steps": [{"checkpont": {"channel": "user_message",
+                                                   "observations": []}}]}),
+        ("empty-step", {"steps": [{}]}),
+        ("handoff-plus-commit", {"steps": [{"handoff": "x",
+                                            "commit": {"action": "promote",
+                                                       "target_rung": "belief"}}]}),
+    ]
+    for label, scenario in cases:
+        sc = tmp_path / f"{label}.json"
+        sc.write_text(json.dumps(scenario))
+        proj = tmp_path / f"proj-{label}"
+        r = _cli("bench", "--project", str(proj), "--scenario", str(sc))
+        assert r.returncode != 0, label
+        assert "Traceback" not in r.stderr, label
+        assert json.loads(r.stdout)["error"]["code"] == "WISDOM_E_INVALID_REQUEST", label
+        assert not proj.exists(), label
+
+
+def test_differ_symlinked_db_wal_only_tx(project, tmp_path):
+    """Symlinked db + target-side WAL-only tx + link-side key (R14 F4)."""
+    import os
+
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    differ = _load_differ()
+    src = project / "src"
+    log = TxLog.open(src)
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "r16-symlink1",
+        "project_id": "project:test", "session_id": "session:t",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:sym", "a": "wisdom.fact.claim",
+                          "v": "symlink wal fact"}],
+    }, now=NOW)
+    log.close()
+    orphan = tmp_path / "elsewhere.db"
+    orphan.write_bytes((src / ".wisdom" / "wisdom.db").read_bytes())
+    link_proj = tmp_path / "linkproj"
+    (link_proj / ".wisdom" / "keys").mkdir(parents=True)
+    os.symlink(orphan, link_proj / ".wisdom" / "wisdom.db")
+    (link_proj / ".wisdom" / "keys" / "master.key").write_bytes(
+        (src / ".wisdom" / "keys" / "master.key").read_bytes())
+    # WAL-only tx through the LINK path (log still open during differ).
+    link_log = TxLog.open(link_proj)
+    checkpoint(link_log, {
+        "protocol_version": "0.1", "idempotency_key": "r16-symlink2",
+        "project_id": "project:test", "session_id": "session:t",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:sym2", "a": "wisdom.fact.claim",
+                          "v": "wal only via link"}],
+    }, now=NOW)
+    try:
+        result = differ.differ(link_proj, link_proj)
+    finally:
+        link_log.close()
+    assert result["equal"] is True, result
+    assert result["counts"]["a"] >= 2
+
+
+def test_readme_quiesced_in_procedure_section():
+    """Quiesced precondition pinned inside the Procedure section (R14 F4)."""
+    text = (ROOT / "interop" / "README.md").read_text()
+    section = text.split("## Procedure", 1)[1].split("## ", 1)[0].lower()
+    assert "quiesc" in section
+    assert "stop writers" in section
+
+
+def test_unknown_step_kinds_rejected_in_run_scenario(project):
+    """Direct API: unknown step kind is INVALID_REQUEST pre-open (R14 F3)."""
+    import pytest
+
+    from wisdom.bench import run_scenario
+    from wisdom.errors import WisdomError
+
+    with pytest.raises(WisdomError) as ei:
+        run_scenario({"steps": [{"bogus": {}}]}, project / "nope")
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    assert not (project / "nope").exists()
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

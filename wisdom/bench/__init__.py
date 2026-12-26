@@ -25,8 +25,11 @@ def _envelope(session, harness, **extra):
 
 
 def _validate_scenario_shape(scenario):
-    """Shape gate before any project mutation (R14 F2): malformed
-    scenarios are INVALID_REQUEST, never tracebacks or partial writes."""
+    """Shape gate before any project mutation (R14 F2/R16 F1-F3): malformed
+    scenarios are INVALID_REQUEST, never tracebacks or partial writes.
+    Kind priority mirrors the runner's elif order; unknown kinds and
+    empty steps are rejected (silent ignore would corrupt measurements);
+    missing/empty steps list remains a valid zero-step scenario."""
     if not isinstance(scenario, dict):
         raise WisdomError(INVALID_REQUEST, "scenario must be a JSON object")
     steps = scenario.get("steps", [])
@@ -34,18 +37,46 @@ def _validate_scenario_shape(scenario):
         raise WisdomError(INVALID_REQUEST, "scenario steps must be a list")
     required = {"checkpoint": ("channel", "observations"),
                   "recall": ("query", "budget"),
+                  "handoff": (),
                   "commit": ("action", "target_rung")}
+    order = ("checkpoint", "recall", "handoff", "commit")
     for i, step in enumerate(steps):
         if not isinstance(step, dict):
             raise WisdomError(INVALID_REQUEST, f"step {i} must be an object")
-        for kind, keys in required.items():
-            if kind in step:
-                body = step[kind]
-                if not isinstance(body, dict) or any(k not in body for k in keys):
-                    raise WisdomError(
-                        INVALID_REQUEST,
-                        f"step {i} {kind} requires keys {keys}")
-                break
+        kind = next((k for k in order if k in step), None)
+        if kind is None:
+            raise WisdomError(
+                INVALID_REQUEST,
+                f"step {i} has no known kind (checkpoint/recall/handoff/commit)")
+        body = step[kind]
+        if not isinstance(body, dict) or any(k not in body for k in required[kind]):
+            raise WisdomError(
+                INVALID_REQUEST,
+                f"step {i} {kind} requires keys {required[kind]}")
+        # Typed-value gate (R16 F2): wrong types must fail HERE, pre-open,
+        # not as TypeError deep inside ops after TxLog.open.
+        if kind == "checkpoint":
+            if not isinstance(body["channel"], str):
+                raise WisdomError(INVALID_REQUEST,
+                                  f"step {i} checkpoint channel must be a string")
+            if not isinstance(body["observations"], list) or \
+                    not all(isinstance(o, dict) for o in body["observations"]):
+                raise WisdomError(
+                    INVALID_REQUEST,
+                    f"step {i} checkpoint observations must be a list of objects")
+        elif kind == "recall":
+            if not isinstance(body["query"], str):
+                raise WisdomError(INVALID_REQUEST,
+                                  f"step {i} recall query must be a string")
+            if not isinstance(body["budget"], dict):
+                raise WisdomError(INVALID_REQUEST,
+                                  f"step {i} recall budget must be an object")
+        elif kind == "commit":
+            if "target" in body and body["target"] is not None \
+                    and not isinstance(body["target"], str):
+                raise WisdomError(
+                    INVALID_REQUEST,
+                    f"step {i} commit target must be a string or null")
 
 
 def run_scenario(scenario, project_dir, now=None, session="session:bench",

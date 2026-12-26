@@ -1034,3 +1034,26 @@ the precondition documented. Dispositioned under R-2/R-12, fixed:
 - interop README procedure now states the quiesced precondition
   (stop writers / close log before differ), grep-pinned by test.
 421 tests green.
+
+
+## 2026-12-26 — Round-16 re-review: 1 P1 (handoff gate), shape class closed
+
+**What happened.** Sixteenth review of 157ef23: PARTIAL, 1 P1 / 1 P2 /
+2 P3. Probes re-run verbatim first: handoff non-dict, recall query=123,
+checkpoint observations=123 all traceback AFTER creating the project;
+unknown step kinds silently ok with zeroed metrics. Dispositioned
+under R-2/R-12, class fixes:
+
+- _validate_scenario_shape mirrors runner elif priority
+  (checkpoint/recall/handoff/commit), handoff body must be an object,
+  unknown kinds and empty steps rejected INVALID_REQUEST pre-open
+  (decision: silent ignore corrupts measurements; missing/empty
+  steps list remains a valid zero-step scenario, documented).
+- Typed-value gate pre-open: checkpoint channel str + observations
+  list-of-objects, recall query str + budget object, commit target
+  str-or-null — wrong types fail as INVALID_REQUEST before TxLog.open,
+  never TypeError deep in ops.
+- Differ symlinked-db WAL-only combo pinned (link-side key + target
+  wal recovered together, counts>0); README quiesced precondition
+  pinned inside the Procedure section by test.
+425 tests green.
