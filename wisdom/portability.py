@@ -117,6 +117,8 @@ def _project_id(log):
 
 
 def export_log(log, out_dir):
+    if not isinstance(out_dir, (str, Path)):
+        raise WisdomError(INVALID_REQUEST, "out_dir must be a path")
     _lease = log.acquire_lease("export", ttl_seconds=30)
     try:
         _snap_seq = log.conn.execute(
@@ -221,6 +223,8 @@ def export_log(log, out_dir):
 
 def verify_export(out_dir):
     """Offline verification: chain, digests, manifest, schema, blobs."""
+    if not isinstance(out_dir, (str, Path)):
+        raise WisdomError(INVALID_REQUEST, "out_dir must be a path")
     out = Path(out_dir)
     path = out / "log.jsonl"
     manifest_path = out / "manifest.json"

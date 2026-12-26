@@ -1559,7 +1559,9 @@ OverflowError at acquire-new AND renew (timedelta-representable but
 calendar-overflowing); release_lease with 10**400 token crashed the
 SQLite bind; checkpoint observations / recall query probes were
 already typed INVALID_REQUEST at the ops boundary (pinned as
-characterization, no code change); round-37 entry hash still read
+characterization, no code change) — CORRECTED round 40: that pin's
+envelope was invalid, so the probes never reached the probed fields;
+the gates land in the round-40 batch. Round-37 entry hash still read
 b575c8f. Dispositioned under R-2/R-12, class fixes:
 
 - _expiry_iso shared helper: now+timedelta OverflowError becomes
@@ -1567,9 +1569,37 @@ b575c8f. Dispositioned under R-2/R-12, class fixes:
   renew); pinned 10**12 at all three.
 - _lease_fields bounds fencing_token to SQLite int64 range before
   any bind (release/renew huge tokens typed INVALID_REQUEST).
-- Pins: ttl-expiry trio, huge-token release/renew, checkpoint/recall
-  typing probes (reviewer F3/F4, already-typed characterization).
+- Pins: ttl-expiry trio, huge-token release/renew. (The checkpoint/
+  recall typing pin added here was vacuous — invalid envelope — and is
+  rebuilt with a valid envelope in the round-40 batch.)
 - Provenance: round-37 entry hash corrected to 0c88fe7 in place;
   round-38 entry's correction claim amended to match (its replace
   had landed on the round-27 entry, now verified e9c96df).
 493 tests green.
+
+
+## 2026-12-26 — Round-40 re-review: FAIL 2 P1; vacuous pin caught, ops gates land
+
+**What happened.** Fortieth review of ba03f10: FAIL, 0 P0 / 2 P1 /
+2 P2 / 2 P3. The R39 F3/F4 characterization pin was vacuous (its
+envelope omitted required protocol_version/idempotency_key/harness,
+so every probe died at envelope validation); with a valid envelope
+the reviewer probes crash raw (TypeError/InterfaceError/AttributeError)
+or alias silently. Parent re-ran all probes verbatim with valid
+envelopes — all confirmed. Dispositioned under R-2/R-12, class fixes:
+
+- _build_datoms: observations must be list-of-dicts before the loop
+  (mirrors bench gate).
+- recall entry: query.text str|None; entities/attributes/kinds/rungs
+  list-of-strings; rungs restricted to the schema enum
+  (observation/belief/wisdom).
+- recall include: dict|None with bool|None expired.
+- handoff: parent_session and child.agent_role are non-empty
+  encodable strings.
+- Direct-API typing: export_log/verify_export path params and
+  hook.handle doc/cwd/prompt raise typed INVALID_REQUEST (hook
+  main() fail-open unchanged).
+- The vacuous pin is rebuilt with a valid envelope asserting each
+  probed field's own rejection; round-39 entry claim corrected in
+  place above.
+496 tests green.

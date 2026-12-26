@@ -2330,41 +2330,134 @@ def test_release_huge_token_typed(project):
     log.close()
 
 
+def _valid_env(sid):
+    return {"protocol_version": "0.1",
+            "idempotency_key": f"key-{sid}-xxxxxxxx",
+            "project_id": "project:bench", "session_id": f"session:{sid}",
+            "harness": {"id": "opencode", "version": "1"}}
+
+
 def test_checkpoint_recall_typing_pinned(project):
-    """Reviewer probes: mistyped observations/query selectors are typed
-    INVALID_REQUEST at the ops boundary, never TypeError (R38 F3/F4)."""
+    """Reviewer probes with a VALID envelope: mistyped observations/query
+    selectors are typed INVALID_REQUEST, never TypeError/InterfaceError or
+    silent alias (R38 F3/F4 rebuilt after R40 vacuity catch)."""
     import pytest
 
     from wisdom.errors import WisdomError
     from wisdom.ops import checkpoint, recall
     from wisdom.txlog import TxLog
 
-    def base(sid, **kw):
-        d = {"schema_version": 1, "request_id": f"r-{sid}",
-             "session_id": sid, "project_id": "p1", "mode": "live"}
-        d.update(kw)
-        return d
-
     log = TxLog.open(project)
     probes = [
-        lambda: checkpoint(log, base("r39-obs-int1", observations=123),
-                           now=NOW),
-        lambda: checkpoint(log, base("r39-obs-elem1", observations=[123]),
-                           now=NOW),
-        lambda: recall(log, base("r39-text-int1", query={"text": 123},
-                                 tier="on_demand",
-                                 budget={"max_tokens": 2000}), now=NOW),
-        lambda: recall(log, base("r39-ent-int1", query={"entities": 123},
-                                 tier="on_demand",
-                                 budget={"max_tokens": 2000}), now=NOW),
-        lambda: recall(log, base("r39-ent-str1", query={"entities": "fact:a"},
-                                 tier="on_demand",
-                                 budget={"max_tokens": 2000}), now=NOW),
+        lambda: checkpoint(log, {**_valid_env("o1"), "boundary": "stop",
+                                 "channel": "user_message",
+                                 "observations": 123}, now=NOW),
+        lambda: checkpoint(log, {**_valid_env("o2"), "boundary": "stop",
+                                 "channel": "user_message",
+                                 "observations": [123]}, now=NOW),
+        lambda: recall(log, {**_valid_env("q1"), "query": {"text": 123},
+                             "tier": "on_demand",
+                             "budget": {"max_tokens": 2000}}, now=NOW),
+        lambda: recall(log, {**_valid_env("q2"), "query": {"entities": 123},
+                             "tier": "on_demand",
+                             "budget": {"max_tokens": 2000}}, now=NOW),
+        lambda: recall(log, {**_valid_env("q3"),
+                             "query": {"entities": "fact:a"},
+                             "tier": "on_demand",
+                             "budget": {"max_tokens": 2000}}, now=NOW),
+        lambda: recall(log, {**_valid_env("q4"), "query": {"kinds": 123},
+                             "tier": "on_demand",
+                             "budget": {"max_tokens": 2000}}, now=NOW),
+        lambda: recall(log, {**_valid_env("q5"),
+                             "query": {"rungs": [{"x": 1}]},
+                             "tier": "on_demand",
+                             "budget": {"max_tokens": 2000}}, now=NOW),
+        lambda: recall(log, {**_valid_env("q6"),
+                             "query": {"entities": [{"x": 1}]},
+                             "tier": "on_demand",
+                             "budget": {"max_tokens": 2000}}, now=NOW),
+        lambda: recall(log, {**_valid_env("q7"),
+                             "query": {"rungs": ["bogus"]},
+                             "tier": "on_demand",
+                             "budget": {"max_tokens": 2000}}, now=NOW),
     ]
     for fn in probes:
         with pytest.raises(WisdomError) as ei:
             fn()
         assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    log.close()
+
+
+def test_recall_include_typing(project):
+    """include must be dict|None with bool expired (R39 F4)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:old",
+                                       "a": "wisdom.fact.claim", "v": "old",
+                                       "valid_to": "2020-01-01T00:00:00Z"}]},
+               now=NOW)
+    for inc in (123, {"expired": "yes"}, {"expired": 1}):
+        with pytest.raises(WisdomError) as ei:
+            recall(log, {**_valid_env("i1"), "query": {"text": "old"},
+                         "tier": "on_demand", "budget": {"max_tokens": 2000},
+                         "include": inc}, now=NOW)
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST", inc
+    page = recall(log, {**_valid_env("i2"), "query": {"text": "old"},
+                        "tier": "on_demand", "budget": {"max_tokens": 2000},
+                        "include": {"expired": True}}, now=NOW)
+    assert page["page_id"]
+    log.close()
+
+
+def test_handoff_field_typing(project):
+    """parent_session / child.agent_role must be non-empty strings (R39 F5)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import handoff
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    base = {**_valid_env("h1"), "task": "t", "parent_session": "session:p",
+            "child": {"agent_role": "worker"},
+            "budget": {"max_tokens": 2000}}
+    for bad in ({**base, "parent_session": 123},
+                {**base, "child": {"agent_role": 123}}):
+        with pytest.raises(WisdomError) as ei:
+            handoff(log, bad, now=NOW)
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    assert handoff(log, base, now=NOW)["handoff_id"]
+    log.close()
+
+
+def test_direct_api_path_typing(project):
+    """Portability/hook direct-API params are typed, never TypeError (R39 F6)."""
+    import pytest
+
+    from wisdom import hook
+    from wisdom.errors import WisdomError
+    from wisdom.portability import export_log, verify_export
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    with pytest.raises(WisdomError):
+        verify_export(123)
+    with pytest.raises(WisdomError):
+        export_log(log, 123)
+    with pytest.raises(WisdomError):
+        hook.handle("claude", "SessionStart",
+                    {"cwd": 123, "session_id": "s"}, now=NOW)
+    with pytest.raises(WisdomError):
+        hook.handle("claude", "UserPromptSubmit",
+                    {"cwd": str(project), "session_id": "s", "prompt": 123},
+                    now=NOW)
     log.close()
 
 

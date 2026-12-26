@@ -14,6 +14,7 @@ from pathlib import Path
 from .canonical import canonical_bytes
 from .ops import checkpoint, recall, record_exposure
 from .txlog import TxLog, normalize_now
+from .errors import INVALID_REQUEST, WisdomError
 
 # Events where stdout becomes context for the model.
 _INJECT = {"UserPromptSubmit", "SessionStart"}
@@ -41,6 +42,14 @@ def _request(session, harness, **extra):
 def handle(harness, event, doc, now=None):
     """Return text to inject (or ""), doing the boundary work as a side effect."""
     now = normalize_now(now)  # entry validation before any open/no-op return
+    if not isinstance(doc, dict):
+        raise WisdomError(INVALID_REQUEST, "doc must be an object")
+    if doc.get("cwd") is not None \
+            and not isinstance(doc.get("cwd"), (str, os.PathLike)):
+        raise WisdomError(INVALID_REQUEST, "cwd must be a path")
+    if doc.get("prompt") is not None \
+            and not isinstance(doc.get("prompt"), str):
+        raise WisdomError(INVALID_REQUEST, "prompt must be a string")
     cwd = doc.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     root = Path(cwd)
     if not (root / ".wisdom").exists():

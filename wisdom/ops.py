@@ -260,7 +260,12 @@ def _build_datoms(req):
         "source_ref": req.get("source_ref"),
     }
     datoms = []
-    for obs in req.get("observations", []):
+    _observations = req.get("observations", [])
+    if not isinstance(_observations, list) or not all(
+            isinstance(o, dict) for o in _observations):
+        raise WisdomError(INVALID_REQUEST,
+                          "observations must be a list of objects")
+    for obs in _observations:
         if "e" not in obs or "a" not in obs or "v" not in obs:
             raise WisdomError(INVALID_REQUEST, "observation needs e, a, v")
         # Gate BEFORE _validate_assertion (which canonicalizes): crafted
@@ -524,6 +529,18 @@ def recall(log, req, now=None, record_delivery=True):
     if not isinstance(query, dict) or not any(
             query.get(k) for k in ("text", "entities", "attributes", "kinds", "rungs")):
         raise WisdomError(INVALID_REQUEST, "query needs at least one selector")
+    if query.get("text") is not None \
+            and not isinstance(query.get("text"), str):
+        raise WisdomError(INVALID_REQUEST, "query.text must be a string")
+    for _sel in ("entities", "attributes", "kinds", "rungs"):
+        _sv = query.get(_sel)
+        if _sv is not None and (not isinstance(_sv, list)
+                                or not all(isinstance(s, str) for s in _sv)):
+            raise WisdomError(INVALID_REQUEST,
+                              f"query.{_sel} must be a list of strings")
+    if any(r not in ("observation", "belief", "wisdom")
+           for r in (query.get("rungs") or [])):
+        raise WisdomError(INVALID_REQUEST, "query.rungs has unknown rung")
     text = query.get("text")
     if "tier" not in req or req["tier"] is None:
         raise WisdomError(INVALID_REQUEST, "tier is required")
@@ -533,6 +550,14 @@ def recall(log, req, now=None, record_delivery=True):
     if not isinstance(req.get("budget"), dict):
         raise WisdomError(INVALID_REQUEST, "budget is required")
     max_tokens = _validate_budget(req["budget"], 2000)
+    _include = req.get("include")
+    if _include is not None:
+        if not isinstance(_include, dict):
+            raise WisdomError(INVALID_REQUEST, "include must be an object")
+        _exp = _include.get("expired")
+        if _exp is not None and not isinstance(_exp, bool):
+            raise WisdomError(INVALID_REQUEST,
+                              "include.expired must be a boolean")
     max_items = req["budget"].get("max_items", 50)
     per_item_cap = req["budget"].get("per_item_max_tokens")
     if per_item_cap is not None and (not isinstance(per_item_cap, int)
@@ -1337,10 +1362,15 @@ def handoff(log, req, now=None):
     now = _normalize_now(now)  # validated for contract consistency; unused below
     if not isinstance(req.get("task"), str) or not req["task"]:
         raise WisdomError(INVALID_REQUEST, "task is required")
-    if not req.get("parent_session"):
+    if not isinstance(req.get("parent_session"), str) \
+            or not req.get("parent_session"):
         raise WisdomError(INVALID_REQUEST, "parent_session is required")
-    if not isinstance(req.get("child"), dict) or not req["child"].get("agent_role"):
+    _require_encodable(req["parent_session"], "parent_session")
+    if not isinstance(req.get("child"), dict) \
+            or not isinstance(req["child"].get("agent_role"), str) \
+            or not req["child"]["agent_role"]:
         raise WisdomError(INVALID_REQUEST, "child.agent_role is required")
+    _require_encodable(req["child"]["agent_role"], "child.agent_role")
     max_tokens = _validate_budget(req.get("budget"), 1500)
     fields = {
         "task": {"text": _render(req.get("task")), "authority": "rely"},
