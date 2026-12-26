@@ -1145,3 +1145,29 @@ the shared boundaries:
 - RecursionError caught at CLI _request and bench load wraps
   (deep-nesting stdin/scenario -> INVALID_REQUEST JSON).
 439 tests green.
+
+
+## 2026-12-26 — Round-21 re-review: 0 P1 ninth time; gate sprawl closed
+
+**What happened.** Twenty-first review of c68d60c: PARTIAL, 0 P1 / 2 P2 /
+2 P3 — gate ordering/completeness residuals on sibling paths. Probes
+re-run verbatim first: supersedes=[123] TypeError, supersedes="abc"
+stored as string, owner=123 accepted, handoff nan ValueError,
+surrogate checkpoint UnicodeEncodeError traceback, verify manifest=[]
+AttributeError traceback. Dispositioned under R-2/R-12, class fixes:
+
+- _validate_assertion wraps canonical errors (ValueError/TypeError/
+  Overflow/Recursion) as INVALID_REQUEST — lone surrogates and
+  oversized ints fail at the shared assertion boundary for every
+  caller (checkpoint, correct, record_decision, ingest).
+- commit() structural typing at entry: owner str-or-None, promote/
+  resolve targets list[str], supersedes list[str] (pre-checked before
+  the cid join) — mistyped shapes are INVALID_REQUEST, never sqlite
+  InterfaceError or string-as-list storage corruption.
+- handoff _render gates every field (finite/JSON-typed + UTF-8
+  encodable) before canonicalizing; decode failures are named P1
+  findings (INVALID_REQUEST), not launch-style mislabels.
+- verify_export hardened for non-object shapes: manifest/line/datoms/
+  blobs type guards return ok=False reasons; datom_id/tx_digest
+  computation wrapped — crafted exports fail closed with reasons.
+443 tests green.

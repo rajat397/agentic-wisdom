@@ -72,7 +72,7 @@ def _validate_datom(d):
             return f"invalid {_vf}"
     try:
         _vbytes = canonical_bytes(d["v"])
-    except (ValueError, TypeError) as err:
+    except (ValueError, TypeError, OverflowError, RecursionError) as err:
         return f"value is not canonicalizable: {err}"[:160]
     if len(_vbytes) > 16 * 1024:
         return "inline value exceeds 16 KiB; register as artifact"
@@ -223,6 +223,8 @@ def verify_export(out_dir):
         manifest = _loads_strict(manifest_path.read_text(encoding="utf-8"))
     except Exception as err:
         return {"ok": False, "bad_tx": None, "reason": f"manifest unreadable: {err}", "txs": 0}
+    if not isinstance(manifest, dict):
+        return {"ok": False, "bad_tx": None, "reason": "manifest is not an object", "txs": 0}
     if not isinstance(manifest.get("project_id"), str) or not manifest["project_id"]:
         return {"ok": False, "bad_tx": None, "reason": "manifest missing project_id", "txs": 0}
     _lh = manifest.get("legal_holds")
@@ -238,7 +240,9 @@ def verify_export(out_dir):
             _obj = _loads_strict(_raw)
         except Exception:
             continue
-        for _d in _obj.get("datoms", []):
+        if not isinstance(_obj, dict):
+            continue
+        for _d in _obj.get("datoms", []) if isinstance(_obj.get("datoms", []), list) else []:
             if _d.get("op") == "redact" and isinstance(_d.get("v"), dict):
                 _oid = _d["v"].get("original_id")
                 if _oid:
@@ -250,6 +254,9 @@ def verify_export(out_dir):
             line = _loads_strict(raw)
         except Exception as err:
             return {"ok": False, "bad_tx": index, "reason": f"malformed: {err}", "txs": index}
+        if not isinstance(line, dict):
+            return {"ok": False, "bad_tx": index,
+                    "reason": "malformed: line is not an object", "txs": index}
         if line.get("tx_seq") != index:
             return {"ok": False, "bad_tx": index, "reason": "tx_seq not contiguous", "txs": index}
         if line.get("schema_version") != "1":
@@ -257,6 +264,9 @@ def verify_export(out_dir):
         if line.get("prev_tx") != prev:
             return {"ok": False, "bad_tx": index, "reason": "prev_tx mismatch", "txs": index}
         ids = []
+        if not isinstance(line.get("datoms", []), list):
+            return {"ok": False, "bad_tx": index,
+                    "reason": "malformed: datoms is not a list", "txs": index}
         for d in line.get("datoms", []):
             problem = _validate_datom(d)
             if problem:
@@ -264,14 +274,23 @@ def verify_export(out_dir):
             _scrubbed = (_is_scrubbed_original(d)
                          and d["v"].get("original_id") == d.get("id")
                          and d.get("id") in _redact_refs)
-            recomputed = d.get("id") if _scrubbed else datom_id(d)
+            try:
+                recomputed = d.get("id") if _scrubbed else datom_id(d)
+            except (ValueError, TypeError, OverflowError, RecursionError) as err:
+                return {"ok": False, "bad_tx": index,
+                        "reason": f"uncomputable datom id: {err}", "txs": index}
             if not _scrubbed and d.get("id") != recomputed:
                 return {"ok": False, "bad_tx": index, "reason": "inline datom id mismatch", "txs": index}
             ids.append(recomputed)
             _all_ids.add(recomputed)
         envelope = {k: v for k, v in line.items() if k != "tx_digest"}
         envelope["datoms"] = ids
-        if tx_digest(envelope) != line.get("tx_digest"):
+        try:
+            _digest = tx_digest(envelope)
+        except (ValueError, TypeError, OverflowError, RecursionError) as err:
+            return {"ok": False, "bad_tx": index,
+                    "reason": f"uncomputable tx digest: {err}", "txs": index}
+        if _digest != line.get("tx_digest"):
             return {"ok": False, "bad_tx": index, "reason": "digest mismatch", "txs": index}
         prev = line["tx_digest"]
     _lh_all = manifest.get("legal_holds") or []
@@ -281,7 +300,10 @@ def verify_export(out_dir):
     if manifest.get("log_head") != prev:
         return {"ok": False, "bad_tx": None, "reason": "manifest log_head mismatch", "txs": len(lines)}
     on_disk = _blob_names(out)
-    if sorted(manifest.get("blobs", [])) != on_disk:
+    _blobs = manifest.get("blobs", [])
+    if not isinstance(_blobs, list) or not all(isinstance(x, str) for x in _blobs):
+        return {"ok": False, "bad_tx": None, "reason": "manifest blobs malformed", "txs": len(lines)}
+    if sorted(_blobs) != on_disk:
         return {"ok": False, "bad_tx": None, "reason": "blob list mismatch", "txs": len(lines)}
     for name in on_disk:
         actual = hashlib.sha256((out / "blobs" / "sha256" / name).read_bytes()).hexdigest()

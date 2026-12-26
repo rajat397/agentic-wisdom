@@ -111,7 +111,12 @@ def _validate_assertion(e, a, v):
         raise WisdomError(INVALID_REQUEST, f"invalid entity id {e!r}")
     if not isinstance(a, str) or not re.fullmatch(ATTRIBUTE_PATTERN, a):
         raise WisdomError(INVALID_REQUEST, f"invalid attribute {a!r}")
-    if len(canonical_bytes(v)) > INLINE_CAP_BYTES:
+    try:
+        _enc = canonical_bytes(v)
+    except (ValueError, TypeError, OverflowError, RecursionError) as err:
+        raise WisdomError(INVALID_REQUEST,
+                          f"value is not canonicalizable: {err}") from err
+    if len(_enc) > INLINE_CAP_BYTES:
         raise WisdomError(BLOB_TOO_LARGE, "inline value exceeds 16 KiB; register as artifact")
 
 
@@ -999,6 +1004,14 @@ def commit(log, req, now=None):
     rationale = req.get("rationale")
     if not isinstance(rationale, str) or not rationale:
         raise WisdomError(INVALID_REQUEST, "rationale is required")
+    # Structural typing at commit entry (R20 F1): mistyped owner/targets
+    # fail as INVALID_REQUEST, never as sqlite/canonical crashes.
+    if req.get("owner") is not None and not isinstance(req.get("owner"), str):
+        raise WisdomError(INVALID_REQUEST, "owner must be a string")
+    if action in ("promote", "resolve_conflict"):
+        if not all(isinstance(t, str) for t in targets):
+            raise WisdomError(INVALID_REQUEST,
+                              "targets must be datom id strings")
     channel, promoter_trust = _promoter(req)
     eff = effective_trusts(log)
     datoms, committed, denied, resolved = [], [], [], []
@@ -1083,7 +1096,13 @@ def commit(log, req, now=None):
             })
 
     elif action == "resolve_conflict":
-        supersedes = req.get("supersedes") or []
+        supersedes = req.get("supersedes")
+        if supersedes is not None and (not isinstance(supersedes, list)
+                                       or not all(isinstance(s, str)
+                                                  for s in supersedes)):
+            raise WisdomError(INVALID_REQUEST,
+                              "supersedes must be a list of datom id strings")
+        supersedes = supersedes or []
         if not supersedes:
             raise WisdomError(INVALID_REQUEST, "resolve_conflict needs supersedes")
         if not req.get("owner"):
@@ -1160,7 +1179,22 @@ def commit(log, req, now=None):
 def _render(value):
     if value is None:
         return ""
-    return value if isinstance(value, str) else canonical_bytes(value).decode("utf-8")
+    if isinstance(value, str):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError as err:
+            raise WisdomError(
+                INVALID_REQUEST,
+                f"handoff field is not encodable: {err}") from err
+        return value
+    _reject_nonfinite(value)
+    try:
+        return canonical_bytes(value).decode("utf-8")
+    except (ValueError, TypeError, UnicodeEncodeError, OverflowError,
+            RecursionError) as err:
+        raise WisdomError(
+            INVALID_REQUEST,
+            f"handoff field is not encodable: {err}") from err
 
 
 def handoff(log, req, now=None):

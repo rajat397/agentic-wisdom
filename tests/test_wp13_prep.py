@@ -751,6 +751,118 @@ def test_cli_deep_stdin_rejected_no_traceback(project):
     assert json.loads(r.stdout)["error"]["code"] == "WISDOM_E_INVALID_REQUEST"
 
 
+def test_commit_supersedes_owner_target_types(project):
+    """commit() structural typing: supersedes list[str], owner str,
+    promote/resolve targets list[str] — INVALID_REQUEST, never crashes (R20 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    def base(key, **kw):
+        d = {"protocol_version": "0.1", "idempotency_key": key,
+             "project_id": "project:test", "session_id": "session:t",
+             "harness": {"id": "opencode", "version": "1"}}
+        d.update(kw)
+        return d
+
+    log = TxLog.open(project)
+    tid = checkpoint(log, base("r20-seed-001", boundary="stop",
+                               channel="user_message",
+                               observations=[{"e": "fact:x",
+                                              "a": "wisdom.fact.claim",
+                                              "v": "orig"}]),
+                     now=NOW)["accepted"][0]
+    bad_reqs = [
+        base("r20-supint-01", action="resolve_conflict", targets=[tid],
+             owner="user:demo", supersedes=[123], rationale="t"),
+        base("r20-supstr-01", action="resolve_conflict", targets=[tid],
+             owner="user:demo", supersedes="abc", rationale="t"),
+        base("r20-ownerint1", action="promote", targets=[tid],
+             target_rung="belief", owner=123, rationale="t"),
+        base("r20-tgtint01", action="promote", targets=[123],
+             target_rung="belief", rationale="t"),
+        base("r20-tgtlist1", action="resolve_conflict", targets=[["x"]],
+             owner="user:demo", supersedes=[tid], rationale="t"),
+    ]
+    for req in bad_reqs:
+        with pytest.raises(WisdomError) as ei:
+            commit(log, req, now=NOW)
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST", req["idempotency_key"]
+    log.close()
+
+
+def test_handoff_fields_finite_and_encodable(project):
+    """handoff state/decisions/etc are finite-gated; surrogates rejected (R20 F2/F3)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import handoff
+    from wisdom.txlog import TxLog
+
+    def base(key, **kw):
+        d = {"protocol_version": "0.1", "idempotency_key": key,
+             "project_id": "project:test", "session_id": "session:t",
+             "harness": {"id": "opencode", "version": "1"},
+             "parent_session": "session:t",
+             "child": {"agent_role": "general"}, "task": "ship it"}
+        d.update(kw)
+        return d
+
+    log = TxLog.open(project)
+    for label, kw in [("nan", {"state": float("nan")}),
+                      ("surrogate", {"state": "\ud800bad"}),
+                      ("tuple", {"decisions": (1, 2)})]:
+        with pytest.raises(WisdomError) as ei:
+            handoff(log, base(f"r20-hand-{label}1", **kw), now=NOW)
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST", label
+    log.close()
+
+
+def test_checkpoint_surrogate_value_rejected(project):
+    """Lone-surrogate observation values fail as INVALID_REQUEST (R20 F3)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    with pytest.raises(WisdomError) as ei:
+        checkpoint(log, {
+            "protocol_version": "0.1", "idempotency_key": "r20-surr-001",
+            "project_id": "project:test", "session_id": "session:t",
+            "harness": {"id": "opencode", "version": "1"},
+            "boundary": "stop", "channel": "user_message",
+            "observations": [{"e": "fact:x", "a": "wisdom.fact.claim",
+                              "v": "\ud800bad"}],
+        }, now=NOW)
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    log.close()
+
+
+def test_verify_nonobject_shapes_fail_closed(tmp_path):
+    """verify_export returns ok=False (never raises) on non-object shapes (R20 F4)."""
+    from wisdom.portability import verify_export
+
+    d1 = tmp_path / "exp1"
+    d1.mkdir()
+    (d1 / "manifest.json").write_text("[]")
+    (d1 / "log.jsonl").write_text('{"tx_seq":1}\n')
+    verdict = verify_export(d1)
+    assert verdict["ok"] is False
+
+    d2 = tmp_path / "exp2"
+    (d2 / "blobs" / "sha256").mkdir(parents=True)
+    (d2 / "manifest.json").write_text(json.dumps(
+        {"project_id": "project:x", "tx_count": 1, "log_head": "GENESIS",
+         "blobs": 5}))
+    (d2 / "log.jsonl").write_text("[1,2]\n")
+    verdict = verify_export(d2)
+    assert verdict["ok"] is False
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"
