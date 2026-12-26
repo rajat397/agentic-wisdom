@@ -1185,6 +1185,106 @@ def test_bench_commit_extra_deep_ignored(tmp_path):
     assert r.returncode == 0, (r.stdout, r.stderr[-300:])
 
 
+def test_sibling_ops_surrogates_rejected(project):
+    """Forget/endorse/legal-hold/envelope surrogates -> INVALID_REQUEST (R24 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, endorse, forget, set_legal_hold
+    from wisdom.txlog import TxLog
+
+    def base(key, **kw):
+        d = {"protocol_version": "0.1", "idempotency_key": key,
+             "project_id": "project:test", "session_id": "session:t",
+             "harness": {"id": "opencode", "version": "1"}}
+        d.update(kw)
+        return d
+
+    log = TxLog.open(project)
+    checkpoint(log, base("r24-seed-001", boundary="stop",
+                         channel="user_message",
+                         observations=[{"e": "fact:x",
+                                        "a": "wisdom.fact.claim",
+                                        "v": "orig"}]),
+               now=NOW)
+    probes = [
+        lambda: forget(log, base("r24-forget01", mode="expire",
+                                 reason_code="user_request", dry_run=False,
+                                 authorization={"principal": "user:demo",
+                                                "role": "owner"},
+                                 selectors={"datom_ids": ["\ud800bad"]}),
+                       now=NOW),
+        lambda: endorse(log, base("r24-endorse1", role="owner",
+                                  principal="user:demo",
+                                  targets=["\ud800bad"]), now=NOW),
+        lambda: set_legal_hold(log, ["\ud800bad"]),
+        lambda: checkpoint(log, base("r24-chan-001", boundary="stop",
+                                     channel="\ud800x",
+                                     observations=[{"e": "fact:y",
+                                                    "a": "wisdom.fact.claim",
+                                                    "v": "z"}]),
+                           now=NOW),
+        lambda: checkpoint(log, base("r24-sess-001", boundary="stop",
+                                     channel="user_message",
+                                     session_id="\ud800sess",
+                                     observations=[{"e": "fact:y",
+                                                    "a": "wisdom.fact.claim",
+                                                    "v": "z"}]),
+                           now=NOW),
+    ]
+    for fn in probes:
+        with pytest.raises(WisdomError) as ei:
+            fn()
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    log.close()
+
+
+def test_owner_and_rationale_surrogate_pins(project):
+    """Owner/rationale surrogates rejected at commit entry (R24 F2 pins)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    def base(key, **kw):
+        d = {"protocol_version": "0.1", "idempotency_key": key,
+             "project_id": "project:test", "session_id": "session:t",
+             "harness": {"id": "opencode", "version": "1"}}
+        d.update(kw)
+        return d
+
+    log = TxLog.open(project)
+    tid = checkpoint(log, base("r24-seed-002", boundary="stop",
+                               channel="user_message",
+                               observations=[{"e": "fact:x",
+                                              "a": "wisdom.fact.claim",
+                                              "v": "orig"}]),
+                     now=NOW)["accepted"][0]
+    with pytest.raises(WisdomError):
+        commit(log, base("r24-owner-01", action="promote", targets=[tid],
+                         target_rung="belief", owner="\ud800x",
+                         rationale="t"), now=NOW)
+    with pytest.raises(WisdomError):
+        commit(log, base("r24-rat-001", action="promote", targets=[tid],
+                         target_rung="belief", rationale="\ud800x"), now=NOW)
+    log.close()
+
+
+def test_record_decision_surrogate_echo_cli_safe(project):
+    """CLI emit escapes surrogates (ensure_ascii): parseable JSON, no crash (R24 F1)."""
+    _cli("init", "--project", str(project))
+    raw = ('{"protocol_version":"0.1","idempotency_key":"r24-echo-001",'
+           '"project_id":"project:bench","session_id":"session:t",'
+           '"harness":{"id":"opencode","version":"1"},'
+           '"action":"record_decision","targets":["\\ud800bad"],'
+           '"rationale":"t"}')
+    r = _cli("commit", "--project", str(project), "--json", inp=raw)
+    assert "Traceback" not in r.stderr
+    doc = json.loads(r.stdout)  # strict-parseable despite surrogate echo
+    assert doc["status"] == "denied"
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

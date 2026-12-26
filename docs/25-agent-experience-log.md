@@ -1244,3 +1244,26 @@ boundaries:
   denied receipt; bench depth-101 negatives for handoff (rejects)
   and recall-extra (accepts); float tx_count mutant.
 453 tests green.
+
+
+## 2026-12-26 — Round-25 re-review: 0 P1 thirteenth time; surrogate class closed
+
+**What happened.** Twenty-fifth review of 2f577ad: PARTIAL, 0 P1 / 1 P2 /
+2 P3. Probes re-run verbatim first: forget/endorse/legal-hold/channel
+surrogates all crashed raw UnicodeEncodeError; record_decision
+surrogate echo crashed CLI _out at print. Dispositioned under
+R-2/R-12, class fixes at the shared boundaries:
+
+- Encode probes at every remaining string boundary: envelope
+  session/project/harness fields, checkpoint provenance strings
+  (channel/actor/source_ref via _build_datoms + _provenance),
+  forget selectors (datom_ids/entity/attribute), endorse targets +
+  principal (list-of-strings gate included), set_legal_hold ids —
+  all fail as INVALID_REQUEST before any sqlite/canonical call.
+- CLI _out now ensure_ascii=True: surrogate-bearing echoes (e.g.
+  denied targets) escape as \udXXX; stdout stays strict-parseable.
+- Pins: owner/rationale surrogate rejections, sibling-ops surrogate
+  matrix, CLI echo parseability. Round-24 heading's "class closed"
+  claim is corrected by this entry's scope (commit/recall gates were
+  round 24; forget/endorse/legal-hold/envelope/provenance close here).
+456 tests green.

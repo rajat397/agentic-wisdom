@@ -96,6 +96,13 @@ def _validate_envelope(req):
             or not isinstance(harness.get("version"), str) or not harness["version"]):
         raise WisdomError(INVALID_REQUEST,
                           "harness must be an object with non-empty id and version")
+    # Envelope string encodability (R24 F1): surrogate ids/session/project
+    # must fail here as INVALID_REQUEST, never as canonical/sqlite crashes.
+    for _f in ("session_id", "project_id"):
+        if isinstance(req.get(_f), str):
+            _require_encodable(req[_f], _f)
+    _require_encodable(harness["id"], "harness id")
+    _require_encodable(harness["version"], "harness version")
 
 
 def _check_project(log, req):
@@ -211,6 +218,11 @@ def _build_datoms(req):
     if not channel:
         raise WisdomError(INVALID_REQUEST, "missing channel: provenance cannot be built")
     derived = trust_for_channel(channel)
+    # Provenance string encodability (R24 F1): channel/actor/source_ref
+    # reach canonical bytes at append; surrogates fail here as typed errors.
+    for _pv in (channel, req.get("actor"), req.get("source_ref")):
+        if isinstance(_pv, str):
+            _require_encodable(_pv, "provenance field")
     provenance = {
         "channel": channel,
         "harness_id": req["harness"]["id"],
@@ -944,13 +956,17 @@ def _promoter(req):
 
 
 def _provenance(req, channel, source_ref):
-    return {
+    prov = {
         "channel": channel,
         "harness_id": req["harness"]["id"],
         "session_id": req["session_id"],
         "actor": req.get("actor", "agent:unknown"),
         "source_ref": source_ref,
     }
+    for _k, _v in prov.items():
+        if isinstance(_v, str):
+            _require_encodable(_v, f"provenance {_k}")
+    return prov
 
 
 def _live_conflict(log, content, exclude_id=None):
@@ -1300,6 +1316,9 @@ def set_legal_hold(log, datom_ids, hold=True):
     # and expiry; release is out-of-band deletion of the hold marker.
     # Holds travel in exports (manifest legal_holds) but remain local
     # meta markers outside the hash chain (interim limitation).
+    for _t in list(datom_ids):
+        if isinstance(_t, str):
+            _require_encodable(_t, "datom_id")
     _load_datoms(log, list(datom_ids))  # TARGET_NOT_FOUND for bogus ids
     for tid in datom_ids:
         if hold:
@@ -1414,6 +1433,8 @@ def forget(log, req, now=None):
     _ids = sel.get("datom_ids") or []
     if not isinstance(_ids, list) or not all(isinstance(x, str) for x in _ids):
         raise WisdomError(INVALID_REQUEST, "selectors.datom_ids must be a list of strings")
+    for _i in _ids:
+        _require_encodable(_i, "datom_id")
     targets = list(dict.fromkeys(_ids))
     _seen = set(targets)
     def _add(ids):
@@ -1424,11 +1445,13 @@ def forget(log, req, now=None):
     if sel.get("entity") is not None:
         if not isinstance(sel["entity"], str):
             raise WisdomError(INVALID_REQUEST, "selectors.entity must be a string")
+        _require_encodable(sel["entity"], "selectors.entity")
         _add([r[0] for r in log.conn.execute(
             "SELECT id FROM datom WHERE op='assert' AND e = ?", (sel["entity"],))])
     if sel.get("attribute") is not None:
         if not isinstance(sel["attribute"], str):
             raise WisdomError(INVALID_REQUEST, "selectors.attribute must be a string")
+        _require_encodable(sel["attribute"], "selectors.attribute")
         _add([r[0] for r in log.conn.execute(
             "SELECT id FROM datom WHERE op='assert' AND a = ?", (sel["attribute"],))])
     if sel.get("older_than") is not None:
@@ -1823,6 +1846,14 @@ def endorse(log, req, now=None):
     targets = req.get("targets") or []
     if not targets:
         raise WisdomError(INVALID_REQUEST, "targets is empty")
+    if not isinstance(targets, list):
+        raise WisdomError(INVALID_REQUEST, "targets must be a list")
+    for _t in targets:
+        if not isinstance(_t, str):
+            raise WisdomError(INVALID_REQUEST, "targets must be datom id strings")
+        _require_encodable(_t, "target")
+    if isinstance(req.get("principal"), str):
+        _require_encodable(req["principal"], "principal")
     loaded = _load_datoms(log, targets)  # raises TARGET_NOT_FOUND for unknown ids
     imported = imported_ids(log)
     datoms, endorsed, skipped = [], [], []

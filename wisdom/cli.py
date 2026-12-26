@@ -129,7 +129,9 @@ def _request(args):
 
 
 def _out(document):
-    print(json.dumps(document, ensure_ascii=False))
+    # ensure_ascii=True: surrogate-bearing echoes (e.g. denied targets)
+    # escape as \udXXX instead of crashing print (R24 F1).
+    print(json.dumps(document, ensure_ascii=True))
 
 
 def main(argv=None):
