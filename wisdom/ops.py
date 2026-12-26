@@ -96,11 +96,13 @@ def _validate_envelope(req):
             or not isinstance(harness.get("version"), str) or not harness["version"]):
         raise WisdomError(INVALID_REQUEST,
                           "harness must be an object with non-empty id and version")
-    # Envelope string encodability (R24 F1): surrogate ids/session/project
-    # must fail here as INVALID_REQUEST, never as canonical/sqlite crashes.
+    # Envelope string typing + encodability (R24 F1/R28 F2): session/project
+    # must be non-empty strings — containers crash sqlite binds downstream.
     for _f in ("session_id", "project_id"):
-        if isinstance(req.get(_f), str):
-            _require_encodable(req[_f], _f)
+        if not isinstance(req.get(_f), str) or not req.get(_f):
+            raise WisdomError(INVALID_REQUEST,
+                              f"{_f} must be a non-empty string")
+        _require_encodable(req[_f], _f)
     _require_encodable(harness["id"], "harness id")
     _require_encodable(harness["version"], "harness version")
 
@@ -201,6 +203,18 @@ def _require_encodable(s, what):
             f"{what} must be UTF-8 encodable") from err
 
 
+def _actor_of(req, field="actor", default="agent:unknown"):
+    """Provenance actor resolution (R28 F3): explicit None/absent -> default;
+    present values must be non-empty encodable strings."""
+    v = req.get(field)
+    if v is None:
+        return default
+    if not isinstance(v, str) or not v:
+        raise WisdomError(INVALID_REQUEST, f"{field} must be a non-empty string")
+    _require_encodable(v, field)
+    return v
+
+
 def _gate_assertion_fields(v, valid_from, valid_to):
     """Shared write-boundary gate for every new assertion (R20 F1/F2):
     temporal fields must parse, values must be finite JSON values."""
@@ -234,7 +248,7 @@ def _build_datoms(req):
         "channel": channel,
         "harness_id": req["harness"]["id"],
         "session_id": req["session_id"],
-        "actor": req.get("actor", "agent:unknown"),
+        "actor": _actor_of(req),
         "source_ref": req.get("source_ref"),
     }
     datoms = []
@@ -965,13 +979,11 @@ def _promoter(req):
 
 
 def _provenance(req, channel, source_ref):
-    if not isinstance(req.get("actor", "agent:unknown"), str):
-        raise WisdomError(INVALID_REQUEST, "actor must be a string")
     prov = {
         "channel": channel,
         "harness_id": req["harness"]["id"],
         "session_id": req["session_id"],
-        "actor": req.get("actor", "agent:unknown"),
+        "actor": _actor_of(req),
         "source_ref": source_ref,
     }
     for _k, _v in prov.items():
@@ -1069,6 +1081,8 @@ def commit(log, req, now=None):
         raise WisdomError(INVALID_REQUEST, "owner must be a string")
     if isinstance(req.get("owner"), str):
         _require_encodable(req["owner"], "owner")
+    if req.get("actor") is not None:
+        _actor_of(req)  # entry gate: mistyped actor fails before any loads
     if action in ("promote", "resolve_conflict"):
         if not all(isinstance(t, str) for t in targets):
             raise WisdomError(INVALID_REQUEST,
@@ -1430,7 +1444,10 @@ def forget(log, req, now=None):
     if "dry_run" in req and not isinstance(req["dry_run"], bool):
         raise WisdomError(INVALID_REQUEST, "dry_run must be a boolean")
     dry_run = bool(req.get("dry_run"))
-    auth = req.get("authorization") or {}
+    _auth_raw = req.get("authorization")
+    if _auth_raw is not None and not isinstance(_auth_raw, dict):
+        raise WisdomError(INVALID_REQUEST, "authorization must be an object")
+    auth = _auth_raw or {}
     if not auth.get("principal") or auth.get("role") not in ("owner", "user"):
         raise WisdomError(UNAUTHORIZED, "erasure needs an owner or user principal")
     sel = req.get("selectors") or {}
@@ -1697,7 +1714,7 @@ def forget(log, req, now=None):
                     "channel": channel,
                     "harness_id": req["harness"]["id"],
                     "session_id": req["session_id"],
-                    "actor": req.get("actor", "agent:unknown"),
+                    "actor": _actor_of(req),
                     "source_ref": f"shred:{_tid}",
                 },
             })
@@ -1770,7 +1787,7 @@ def forget(log, req, now=None):
                     "channel": channel,
                     "harness_id": req["harness"]["id"],
                     "session_id": req["session_id"],
-                    "actor": req.get("actor", "agent:unknown"),
+                    "actor": _actor_of(req),
                     "source_ref": f"expire:{tid}",
                 },
             })
@@ -1794,7 +1811,7 @@ def forget(log, req, now=None):
                     "channel": channel,
                     "harness_id": req["harness"]["id"],
                     "session_id": req["session_id"],
-                    "actor": req.get("actor", "agent:unknown"),
+                    "actor": _actor_of(req),
                     "source_ref": f"redact:{tid}",
                 },
             })
@@ -1895,7 +1912,7 @@ def endorse(log, req, now=None):
                 "channel": "user_message",
                 "harness_id": "wisdom-cli",
                 "session_id": "session:endorse",
-                "actor": req.get("principal", "user:unknown"),
+                "actor": _actor_of(req, field="principal", default="user:unknown"),
                 "source_ref": f"endorse:{tid}",
             },
         })

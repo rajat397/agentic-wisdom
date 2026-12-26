@@ -1311,3 +1311,25 @@ under R-2/R-12, class fixes at the shared provenance boundaries:
   here as accepted residuals (hook fail-open by design; holds bind
   unreachable post-verify membership gate).
 461 tests green.
+
+
+## 2026-12-26 — Round-28 re-review: 0 P1 sixteenth time; container typing
+
+**What happened.** Twenty-eighth review of f976725: PARTIAL, 0 P1 / 4 P2 /
+2 P3. Probes re-run verbatim first: session_id list crashed the sqlite
+bind (InterfaceError); actor=None/"" silently stored (then broke the
+project's own export verify); endorsed principal=["x"] accepted.
+Dispositioned under R-2/R-12, class fixes at shared boundaries:
+
+- Envelope typing: session_id/project_id must be non-empty strings
+  in _validate_envelope (containers fail INVALID_REQUEST pre-bind).
+- One actor rule everywhere (_actor_of): explicit None/absent ->
+  default, ""/non-str -> INVALID_REQUEST, surrogates probed — applied
+  in _build_datoms, _provenance, forget inline provenance, endorse
+  principal (same rule, default user:unknown).
+- Commit entry actor gate fires before any _load_one (denied-path
+  commits with mistyped actor now abort structurally, documented).
+- forget authorization must be an object (container -> INVALID_REQUEST
+  instead of AttributeError traceback).
+- Bench checkpoint channel must be non-empty (ops parity).
+461 tests green.

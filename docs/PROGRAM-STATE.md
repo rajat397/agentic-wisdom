@@ -62,7 +62,7 @@ implementation + eval standard, not a private utility.
 
 ## Next move
 
-**WP13 — second implementer** (docs/24 §WP13; externally gated R3 — cannot be completed solo): invitations out, cross-impl exchange lands when it lands. Parallel: adversarial re-review of the WP12 batch; publication decisions (PyPI / MCP registry / awesome-list PRs) per-channel user consent; adversarial re-review of the 2026-12-26 round-27-fix batch; WP13 invitations are operator-sent (drafts in docs/28) — R3 gate external; PyPI name `wisdom` is TAKEN by another project (v0.1.0 verified 2026-12-26, curl read-only) — publication needs a rename decision (candidate: `agentic-wisdom`) before any upload (F14); live Claude session evidence for WP7 tick.
+**WP13 — second implementer** (docs/24 §WP13; externally gated R3 — cannot be completed solo): invitations out, cross-impl exchange lands when it lands. Parallel: adversarial re-review of the WP12 batch; publication decisions (PyPI / MCP registry / awesome-list PRs) per-channel user consent; adversarial re-review of the 2026-12-26 round-28-fix batch; WP13 invitations are operator-sent (drafts in docs/28) — R3 gate external; PyPI name `wisdom` is TAKEN by another project (v0.1.0 verified 2026-12-26, curl read-only) — publication needs a rename decision (candidate: `agentic-wisdom`) before any upload (F14); live Claude session evidence for WP7 tick.
 
 ## Resume pointers
 

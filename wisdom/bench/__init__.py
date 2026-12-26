@@ -62,9 +62,9 @@ def _validate_scenario_shape(scenario):
         # Typed-value gate (R16 F2): wrong types must fail HERE, pre-open,
         # not as TypeError deep inside ops after TxLog.open.
         if kind == "checkpoint":
-            if not isinstance(body["channel"], str):
+            if not isinstance(body["channel"], str) or not body["channel"]:
                 raise WisdomError(INVALID_REQUEST,
-                                  f"step {i} checkpoint channel must be a string")
+                                  f"step {i} checkpoint channel must be a non-empty string")
             if not isinstance(body["observations"], list) or \
                     not all(isinstance(o, dict) for o in body["observations"]):
                 raise WisdomError(
