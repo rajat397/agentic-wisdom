@@ -215,6 +215,23 @@ def _actor_of(req, field="actor", default="agent:unknown"):
     return v
 
 
+def _normalize_now(now):
+    """Shared now-param normalization (R31 F1/F2): None passes through,
+    datetime/date normalize to ISO strings, strings must parse via
+    _parse_ts; anything else is INVALID_REQUEST before any use."""
+    if now is None:
+        return None
+    from datetime import date as _date, datetime as _datetime
+
+    if isinstance(now, _datetime):
+        return now.isoformat().replace("+00:00", "Z")
+    if isinstance(now, _date):
+        return now.isoformat()
+    if isinstance(now, str) and _parse_ts(now) is not None:
+        return now
+    raise WisdomError(INVALID_REQUEST, "now must be an ISO timestamp or null")
+
+
 def _gate_assertion_fields(v, valid_from, valid_to):
     """Shared write-boundary gate for every new assertion (R20 F1/F2):
     temporal fields must parse, values must be finite JSON values."""
@@ -289,6 +306,7 @@ def checkpoint(log, req, now=None):
     """Validate, derive trust, append one transaction, return the receipt."""
     _validate_envelope(req)
     _check_project(log, req)
+    now = _normalize_now(now)
     boundary = req.get("boundary")
     if boundary is None:
         raise WisdomError(INVALID_REQUEST, "boundary is required")
@@ -509,6 +527,7 @@ def recall(log, req, now=None, record_delivery=True):
 
     _validate_envelope(req)
     _check_project(log, req)
+    now = _normalize_now(now)
     _reject_nonfinite(req.get("query"))  # surrogate/finite gate pre-canonical
     query = req.get("query") or {}
     if not isinstance(query, dict) or not any(
@@ -870,10 +889,8 @@ def recall(log, req, now=None, record_delivery=True):
     }
 
 
-_DECISION_NOT_GIVEN = object()
-
-
-def _gate_record_args(session_id, datom_ids, decision_id=_DECISION_NOT_GIVEN):
+def _gate_record_args(session_id, datom_ids, decision_id=None,
+                      *, require_decision=False):
     """Positional-arg typing for record helpers (R29 F1/F5): every bind
     value must be an encodable string before any sqlite call."""
     if not isinstance(session_id, str) or not session_id:
@@ -886,7 +903,7 @@ def _gate_record_args(session_id, datom_ids, decision_id=_DECISION_NOT_GIVEN):
                           "datom_ids must be a list of strings")
     for _d in datom_ids:
         _require_encodable(_d, "datom_id")
-    if decision_id is not _DECISION_NOT_GIVEN:
+    if require_decision:
         if not isinstance(decision_id, str) or not decision_id:
             raise WisdomError(INVALID_REQUEST,
                               "decision_id must be a non-empty string")
@@ -914,7 +931,8 @@ def record_outcome(log, session_id, datom_ids, decision_id, outcome):
     row in this session, and decision_id must name a decision datom.
     Validation happens before any write; failures roll back.
     """
-    _gate_record_args(session_id, datom_ids, decision_id)
+    _gate_record_args(session_id, datom_ids, decision_id,
+                      require_decision=True)
     if outcome not in ("changed", "unchanged"):
         raise WisdomError(INVALID_REQUEST,
                           "outcome must be changed or unchanged")
@@ -1088,6 +1106,7 @@ def commit(log, req, now=None):
     """
     _validate_envelope(req)
     _check_project(log, req)
+    now = _normalize_now(now)
     action = req.get("action")
     if action not in ("promote", "correct", "resolve_conflict", "record_decision"):
         raise WisdomError(INVALID_REQUEST, f"unknown commit action {action!r}")
@@ -1394,9 +1413,7 @@ def ttl_sweep(log, now=None):
     # (11.1): append retracts for live asserts past valid_to or TTL-by-rung.
     # Plumbing meta-datoms are never swept; the rung map reads live rung
     #     datoms only, as of `now`.
-    if now is not None and _parse_ts(now) is None:
-        raise WisdomError(INVALID_REQUEST,
-                          "now must be an ISO timestamp or null")
+    now = _normalize_now(now)
     from .txlog import utc_now
     now = now or utc_now()
     now_dt = _parse_ts(now)
@@ -1468,6 +1485,7 @@ def forget(log, req, now=None):
     # blob files), reporting keyless targets as not shreddable.
     _validate_envelope(req)
     _check_project(log, req)
+    now = _normalize_now(now)
     mode = req.get("mode")
     if mode not in ("expire", "redact", "shred"):
         raise WisdomError(INVALID_REQUEST, "mode must be expire, redact or shred")
@@ -1912,6 +1930,7 @@ def endorse(log, req, now=None):
 
     _validate_envelope(req)
     _check_project(log, req)
+    now = _normalize_now(now)
     if req.get("role") != "owner":
         raise WisdomError(UNAUTHORIZED, "endorsement requires the owner role")
     cls = req.get("class", True)

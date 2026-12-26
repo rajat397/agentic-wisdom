@@ -1396,3 +1396,24 @@ TARGET_NOT_FOUND; ttl_sweep(now="not-a-date"/0/["x"]) silently swept 0
   datetime-aware via _parse_ts): garbage/falsy/list clocks are
   INVALID_REQUEST before any sweep decision, mirroring measure(since).
 471 tests green.
+
+
+## 2026-12-26 — Round-32 re-review: 0 P1 twentieth time; shared now gate
+
+**What happened.** Thirty-second review of 08abddb: PARTIAL, 0 P1 / 0 P2 /
+3 P3 — first P2-free round. Probes re-run verbatim first: checkpoint/
+recall with now="not-a-date" silently accepted and stored garbage;
+ttl_sweep(datetime) crashed TypeError in canonical at append.
+Dispositioned under R-2/R-12, class fixes at the shared ops boundary:
+
+- _normalize_now shared by checkpoint/recall/commit/forget/endorse
+  (and ttl_sweep): None passes, datetime/date normalize to ISO
+  strings, strings must parse; garbage/falsy/list clocks are
+  INVALID_REQUEST before any bind or canonical call. Direct-API
+  now= garbage can no longer poison tx_time/valid_from durably.
+- ttl_sweep now accepts datetime/date (normalized) and sweeps
+  expired datoms end-to-end (pin: swept>=1 with datetime now).
+- _gate_record_args sentinel replaced by explicit require_decision
+  flag: record_outcome always gates decision_id (None -> typed
+  INVALID_REQUEST, no private-sentinel bypass by import).
+473 tests green.

@@ -1764,6 +1764,82 @@ def test_ttl_sweep_now_typed(project):
     log.close()
 
 
+def test_ops_now_param_typed(project):
+    """Direct-API now= must be None or parseable; garbage is INVALID_REQUEST (R31 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit, endorse, forget, recall
+    from wisdom.txlog import TxLog
+
+    def base(key, **kw):
+        d = {"protocol_version": "0.1", "idempotency_key": key,
+             "project_id": "project:test", "session_id": "session:t",
+             "harness": {"id": "opencode", "version": "1"}}
+        d.update(kw)
+        return d
+
+    log = TxLog.open(project)
+    tid = checkpoint(log, base("r31-seed-001", boundary="stop",
+                               channel="user_message",
+                               observations=[{"e": "fact:x",
+                                              "a": "wisdom.fact.claim",
+                                              "v": "orig"}]),
+                     now=NOW)["accepted"][0]
+    obs = [{"e": "fact:y", "a": "wisdom.fact.claim", "v": "z"}]
+    probes = [
+        lambda: checkpoint(log, base("r31-now-ck01", boundary="stop",
+                                     channel="user_message",
+                                     observations=obs), now="not-a-date"),
+        lambda: checkpoint(log, base("r31-now-ck02", boundary="stop",
+                                     channel="user_message",
+                                     observations=obs), now=0),
+        lambda: recall(log, base("r31-now-rec1", query={"text": "x"},
+                                 tier="on_demand",
+                                 budget={"max_tokens": 2000,
+                                         "max_items": 10}),
+                       now="not-a-date"),
+        lambda: commit(log, base("r31-now-com1", action="promote",
+                                 targets=[tid], target_rung="belief",
+                                 rationale="t"), now=["x"]),
+        lambda: forget(log, base("r31-now-for1", mode="expire",
+                                 reason_code="user_request", dry_run=False,
+                                 authorization={"principal": "user:demo",
+                                                "role": "owner"},
+                                 selectors={"datom_ids": [tid]}),
+                       now="not-a-date"),
+        lambda: endorse(log, base("r31-now-end1", role="owner",
+                                  principal="user:demo", targets=[tid]),
+                        now=123),
+    ]
+    for fn in probes:
+        with pytest.raises(WisdomError) as ei:
+            fn()
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    log.close()
+
+
+def test_ttl_sweep_datetime_normalized(project):
+    """ttl_sweep accepts datetime/date now (normalized ISO) and sweeps (R31 F2)."""
+    from datetime import date, datetime, timezone
+
+    from wisdom.ops import checkpoint, ttl_sweep
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "r31-exp-001",
+        "project_id": "project:test", "session_id": "session:t",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:old", "a": "wisdom.fact.claim",
+                          "v": "old", "valid_to": "2020-01-01T00:00:00Z"}],
+    }, now=NOW)
+    result = ttl_sweep(log, now=datetime(2026, 1, 1, tzinfo=timezone.utc))
+    assert result["swept"] >= 1, result
+    log.close()
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"
