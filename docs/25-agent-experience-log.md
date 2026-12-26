@@ -835,3 +835,35 @@ unreachable on this Python), but print sat outside the guard.
 - F6: schema date pattern documented shape-only in README (calendar
   validity is the validator's job); env-date max by parsed instant.
 382 tests green.
+
+
+## 2026-12-26 — Round-9 re-review: 0 P1 first time; boundary completion
+
+**What happened.** Ninth review of c636e09: PARTIAL-equivalent FAIL with
+**0 P1** (2 P2, 4 P3) — first zero-P1 round. Probes re-run verbatim:
+mistyped-param schema leak confirmed (sha=999 int, commit=0 in report
+with partially_reproduced); empty/NUL/non-UTF8 launches degrade to P0
+fallback instead of P1 findings; exploding-__repr__ escapes wrapper.
+Depth sweep found no loads/dumps window (reviewer's downgrade
+condition). Dispositioned under R-2 (no confirmation halt), fixes are
+class-level. PyPI check (curl, read-only): name `wisdom` EXISTS —
+another project at v0.1.0 ("wisdom"). Publication under that name is
+blocked; rename decision recorded in PROGRAM-STATE (candidate
+`agentic-wisdom`) — external, operator-owned, not attempted.
+
+- F1: boundary sanitize in check_report wrapper (repro/sha/commit ->
+  safe strings; mistyped commit fails hex gate P0 instead of leaking
+  non-strings); impl output schema-valid by construction.
+- F2: launch conversions in _run_reproduce (empty/NUL argv pre-check;
+  (OSError, ValueError, IndexError) around subprocess.run incl.
+  UnicodeDecodeError-as-ValueError) -> P1 findings, direct-API safe.
+- F3: _fallback_report total via _safe_str + guarded Path/commit/err
+  stringification (exploding dunders degrade to null/<unrepresentable>).
+- F4: write guard broadened (OSError, ValueError); second-dump nested
+  fallback to constant minimal JSON; main argv normalization guarded
+  (argparse exit-2 documented in README as the usage contract).
+- F5: padded-identity semantics documented (raw string significant,
+  scale follows raw spelling) + trailing-space DC100 pin test.
+- F6: jsonschema declared as optional test extra; cross-check extended
+  to fallback report.
+386 tests green.

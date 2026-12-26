@@ -171,12 +171,17 @@ def _run_reproduce(cmd, seeds, repro):
         return {}, [_finding("P1", "ALL", "reproduction command unparsable",
                              f"{type(err).__name__}: {err}"[:300],
                              "reproduction command parses as argv", repro)], False
+    if not argv or any("\x00" in a for a in argv):
+        return {}, [_finding(
+            "P1", "ALL", "reproduction command is empty or contains NUL",
+            {"argv": _safe_str(argv)[:200]},
+            "non-empty NUL-free argv", repro)], False
     by_metric, findings = {}, []
     for _ in range(seeds):
         try:
             r = subprocess.run(argv, capture_output=True, text=True,
                                check=False, timeout=60)
-        except OSError as err:
+        except (OSError, ValueError, IndexError) as err:
             findings.append(_finding(
                 "P1", "ALL", "reproduction command failed to launch",
                 {"argv": argv, "error": f"{type(err).__name__}: {err}"[:300]},
@@ -291,30 +296,49 @@ def _reproduce_against(envs, cmd, seeds, repro):
     return findings, audited
 
 
+def _safe_str(v, limit=200):
+    if isinstance(v, str):
+        return v
+    try:
+        return repr(v)[:limit]
+    except Exception:
+        return "<unrepresentable>"
+
+
 def _fallback_report(repro_command, err, *, corpus=None, corpus_sha256=None,
                        commit=None):
     """Schema-shaped invalid report for artifact-triggered failures.
 
-    Params are sanitized (R8 F2): mistyped direct-API values degrade to
-    null/safe strings instead of crashing the fallback itself.
+    Total function (R9 F3): every param sanitization is itself guarded —
+    mistyped/exploding direct-API objects degrade to null/safe strings.
     """
-    repro_safe = repro_command if isinstance(repro_command, str) \
-        else repr(repro_command)[:200]
+    repro_safe = _safe_str(repro_command)
+    try:
+        corpus_id = Path(corpus).name \
+            if isinstance(corpus, (str, os.PathLike)) else None
+    except Exception:
+        corpus_id = None
+    try:
+        commit_s = commit.lower() if isinstance(commit, str) else None
+    except Exception:
+        commit_s = None
+    try:
+        evidence = f"{type(err).__name__}: {err}"[:300]
+    except Exception:
+        evidence = "<unprintable exception>"
     return {
         "verdict": "invalid",
-        "corpus": {"id": (Path(corpus).name
-                          if isinstance(corpus, (str, os.PathLike)) else None),
+        "corpus": {"id": corpus_id,
                    "sha256": corpus_sha256 if isinstance(corpus_sha256, str)
                    else None},
-        "candidate": {"commit": (commit.lower() if isinstance(commit, str)
-                                 else None),
+        "candidate": {"commit": commit_s,
                       "system": None},
         "metrics": [],
         "baseline_reproduced": None,
         "leakage_checks": [],
         "findings": [_finding(
             "P0", "ALL", "auditor could not process artifacts",
-            f"{type(err).__name__}: {err}"[:300],
+            evidence,
             "artifacts parse and audit without internal errors",
             repro_safe)],
         "disputes": [],
@@ -329,16 +353,25 @@ def check_report(results, *, repro_command, corpus=None, corpus_sha256=None,
                  prereg=None, commit=None, reproduce_cmd=None, seeds=3,
                  baseline=None, baseline_cmd=None):
     """Crash-proof boundary (R7 F5 decision): crafted artifact shapes
-    yield a schema-shaped invalid report, never an exception."""
+    yield a schema-shaped invalid report, never an exception.
+
+    Params are sanitized once here (R9 F1): repro_command/sha/commit
+    become safe strings (mistyped commits fail the hex-format gate in
+    the impl rather than leaking non-strings into the report).
+    """
+    repro_s = _safe_str(repro_command)
+    sha_s = None if corpus_sha256 is None else _safe_str(corpus_sha256)
+    commit_s = commit if (commit is None or isinstance(commit, str)) \
+        else _safe_str(commit)
     try:
         return _check_report_impl(
-            results, repro_command=repro_command, corpus=corpus,
-            corpus_sha256=corpus_sha256, prereg=prereg, commit=commit,
+            results, repro_command=repro_s, corpus=corpus,
+            corpus_sha256=sha_s, prereg=prereg, commit=commit_s,
             reproduce_cmd=reproduce_cmd, seeds=seeds,
             baseline=baseline, baseline_cmd=baseline_cmd)
     except Exception as err:  # never raise on artifact shapes (BaseException propagates)
-        return _fallback_report(repro_command, err, corpus=corpus,
-                                corpus_sha256=corpus_sha256, commit=commit)
+        return _fallback_report(repro_s, err, corpus=corpus,
+                                corpus_sha256=sha_s, commit=commit_s)
 
 
 def _check_report_impl(results, *, repro_command, corpus=None, corpus_sha256=None,
@@ -593,7 +626,10 @@ def _check_report_impl(results, *, repro_command, corpus=None, corpus_sha256=Non
 
 
 def main(argv=None):
-    argv = list(sys.argv[1:] if argv is None else argv)
+    try:
+        argv = list(sys.argv[1:] if argv is None else argv)
+    except Exception:
+        argv = []  # uniterable argv -> argparse usage error (exit 2, documented)
     parser = argparse.ArgumentParser(prog="audit.py")
     parser.add_argument("results")
     parser.add_argument("--corpus", default=None)
@@ -632,15 +668,18 @@ def main(argv=None):
     try:
         out = json.dumps(report, ensure_ascii=True, sort_keys=True)
     except Exception as err:
-        out = json.dumps(_fallback_report(
-            repro_command, err, corpus=args.corpus,
-            corpus_sha256=corpus_sha, commit=args.commit),
-            ensure_ascii=True, sort_keys=True)
+        try:
+            out = json.dumps(_fallback_report(
+                repro_command, err, corpus=args.corpus,
+                corpus_sha256=corpus_sha, commit=args.commit),
+                ensure_ascii=True, sort_keys=True)
+        except Exception:
+            out = '{"verdict": "invalid"}'  # last-resort constant emission
         report = {"verdict": "invalid"}
     try:
         sys.stdout.write(out + "\n")
         sys.stdout.flush()  # surface EPIPE here, not at interpreter shutdown
-    except OSError:  # BrokenPipeError (closed pipe) and other emit failures
+    except (OSError, ValueError):  # broken pipe / closed stdout / emit failures
         import contextlib
         with contextlib.suppress(Exception):
             _devnull = os.open(os.devnull, os.O_WRONLY)

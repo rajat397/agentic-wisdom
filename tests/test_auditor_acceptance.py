@@ -1075,8 +1075,10 @@ def test_fallback_params_sanitized(tmp_path):
     rep = mod.check_report(good, repro_command=123, commit=["x"],
                            corpus_sha256=999)
     assert rep["verdict"] == "invalid"
-    assert rep["candidate"]["commit"] is None
-    assert rep["corpus"]["sha256"] is None
+    # Boundary-sanitized to safe strings (hex gate fails closed, R9 F1);
+    # schema-valid either way — evidence preserved, never a bare int/list.
+    assert rep["candidate"]["commit"] == "['x']"
+    assert rep["corpus"]["sha256"] == "999"
     assert _mini_validate(rep, schema) == []
 
 
@@ -1107,6 +1109,71 @@ def test_jsonschema_crosscheck(tmp_path):
     schema = json.loads((AUDIT.parent / "report.schema.json").read_text())
     r = _run_audit(_good_results(), tmp_path)
     jsonschema.validate(json.loads(r.stdout), schema)  # raises if invalid
+    # Fallback path (missing results file) must also be schema-valid.
+    r = subprocess.run([sys.executable, str(AUDIT), "/nonexistent.json"],
+                       capture_output=True, text=True, check=False)
+    jsonschema.validate(json.loads(r.stdout), schema)
+
+
+def test_direct_api_mistyped_params_schema_valid(tmp_path):
+    """Boundary sanitize: mistyped params -> schema-valid invalid (R9 F1)."""
+    mod = _load_audit_module()
+    schema = json.loads((AUDIT.parent / "report.schema.json").read_text())
+    good = _good_results()
+    rep = mod.check_report(good, repro_command=123, corpus_sha256=999,
+                           commit=None)
+    assert _mini_validate(rep, schema) == [], rep["corpus"]
+    rep = mod.check_report(good, repro_command="probe", commit=0)
+    assert rep["verdict"] == "invalid"
+    assert _mini_validate(rep, schema) == []
+
+
+def test_launch_failures_are_p1_findings(tmp_path):
+    """Empty/NUL/non-UTF8 reproduce launches -> P1 findings, no fallback (R9 F2)."""
+    mod = _load_audit_module()
+    good = _good_results()
+    rep = mod.check_report(good, repro_command="probe", reproduce_cmd="   ")
+    assert rep["verdict"] == "not_reproduced"
+    assert any(f["severity"] == "P1" and "empty" in f["claim"]
+               for f in rep["findings"]), rep["findings"]
+    rep = mod.check_report(good, repro_command="probe",
+                           reproduce_cmd="echo \x00")
+    assert rep["verdict"] == "not_reproduced"
+    assert any(f["severity"] == "P1" for f in rep["findings"])
+    script = tmp_path / "repro-nonutf8.py"
+    script.write_text("import sys\nsys.stdout.buffer.write(b'\\xff\\xfe')\n")
+    rep = mod.check_report(good, repro_command="probe",
+                           reproduce_cmd=f"{sys.executable} {script}")
+    assert rep["verdict"] == "not_reproduced"
+    assert any(f["severity"] == "P1" for f in rep["findings"])
+
+
+def test_fallback_exploding_objects_no_raise(tmp_path):
+    """_fallback_report total for exotic objects (R9 F3)."""
+    mod = _load_audit_module()
+
+    class Boom:
+        def __repr__(self):
+            raise RuntimeError("boom")
+
+    class BadPath:
+        def __fspath__(self):
+            raise RuntimeError("boom-fspath")
+
+    good = _good_results()
+    rep = mod.check_report(good, repro_command=Boom(), commit=123)
+    assert rep["verdict"] == "invalid"
+    rep = mod.check_report(good, repro_command="probe", corpus=BadPath())
+    assert rep["verdict"] == "invalid"
+
+
+def test_padded_dc100_scale_follows_raw_name(tmp_path):
+    """Identity/scale use the raw metric string; padding is significant (R9 F5)."""
+    env = metric_envelope("M4-DC100 ", value=0.5, k=1, n=2,
+                          denominator="d", weighting="uniform")
+    env["ci95"] = [0.0, 1.0]
+    r = _run_audit({"metrics": [env]}, tmp_path)
+    assert r.returncode == 0, r.stdout  # scale 1.0 for trailing-space name
 
 
 def test_prereg_corpus_hash_mismatch_rejected(tmp_path):

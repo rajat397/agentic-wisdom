@@ -60,7 +60,12 @@ contradiction, or not reproduced at all.
 
 Run: `python3 auditor/audit.py <results.json> [--corpus F] [--prereg F]
 [--commit SHA] [--reproduce-cmd CMD --seeds 3] [--baseline F --baseline-cmd CMD]`
-(exit 0 iff reproduced/partially_reproduced, else 1).
+(exit 0 iff reproduced/partially_reproduced, else 1; exit 2 on usage
+errors such as missing arguments — argparse's contract, deliberately
+outside the JSON-report guarantee). Metric identity is the exact raw
+(metric, denominator, weighting) tuple: padding is significant, and the
+value scale follows the raw metric spelling (e.g. a trailing space
+takes `"M4-DC100 "` out of the ×100 class).
 
 ## Assembling a results file
 
