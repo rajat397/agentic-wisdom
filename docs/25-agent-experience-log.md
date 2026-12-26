@@ -541,3 +541,16 @@ auditor harness (`auditor/audit.py` + report schema + README) with
 seeded-fake rejection, determinism, and per-finding repro commands.
 Crash-resume verified clean tree + green suite before resuming.
 313 tests green.
+
+
+## 2026-12-25 — WP12 distribution prep
+
+**What happened.** server.json in MCP-registry shape (name bound to
+pyproject version by test), CONTRIBUTING, awesome-wisdom seed, adapter
+README rewritten to the one-command story, 60-second demo polished and
+run literally. The demo run caught its own dishonesty twice (FTS token
+mismatch, missing forget authorization). One-command install from an
+installed wheel failed verbatim (`adapter source missing`) — plugin now
+ships inside the package (`wisdom/adapters/`, byte-identical to the repo
+source by test) and `adapter remove` mirrors install's overwrite guards.
+321 tests green. Publication stays consent-gated per channel.

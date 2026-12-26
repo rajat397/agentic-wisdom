@@ -394,7 +394,7 @@ Tick per package: RED test seen failing → implementation → full suite green
 - [x] **WP10** Bench v1: JSONL+ground-truth apparatus · plain-FTS baseline · M1/M2/M5/M6 (a) · M3/M4/M7/M8 (b) · corpora+licenses (c). *R2 gate decidable.*
  (Landed 2026-12-25: apparatus + M1–M8 metrics with §16.1 envelopes; corpora/publication remain WP10c through WP11 auditor.)
 - [x] **WP11** Auditor: separate-context agent · pre-registration hashes · seeded-artifact acceptance · first report published w/ negatives. ⛔ auditor ≠ implementer. (Landed 2026-12-25: in-repo checker + report schema + seeded-artifact acceptance; the independent party signing published numbers runs outside this codebase per docs/22.)
-- [ ] **WP12** Distribution prep: server.json · CONTRIBUTING · awesome-wisdom seed · 60s demo · one-command install test. ⛔ publication per-channel consent.
+- [x] **WP12** Distribution prep: server.json · CONTRIBUTING · awesome-wisdom seed · 60s demo · one-command install test. ⛔ publication per-channel consent. (Landed 2026-12-25: prep in-repo — server.json (registry shape), CONTRIBUTING, awesome seed, polished 60s demo run literally, one-command install verified from an installed wheel incl. `adapter remove`; found+fixed wheel plugin-source resolution. Publication pending per-channel consent.)
 - [ ] **WP13** Neutrality: third-party conformance runner · C-803 both ways · venue drafts. ⛔ external names need consent; gate judged late.
 - [ ] **WP14** R4 enterprise: design-only, blocked on WP13 gate. Do not build early.
 

@@ -85,7 +85,26 @@ def _parser():
     _ai.add_argument("harness")
     _ai.add_argument("--dest", default=None)
     _ai.add_argument("--force", action="store_true")
+    _ar = ad_sub.add_parser("remove")
+    _ar.add_argument("harness")
+    _ar.add_argument("--dest", default=None)
+    _ar.add_argument("--force", action="store_true")
     return parser
+
+
+def _adapter_source():
+    """Plugin source: in-package copy first (wheel), repo checkout second."""
+    pkg_dir = Path(__file__).parent
+    for cand in (pkg_dir / "adapters" / "wisdom-opencode.ts",
+                 pkg_dir.parent / "adapters" / "opencode" / "wisdom-opencode.ts"):
+        if cand.exists():
+            return cand
+    raise WisdomError(STORAGE, f"adapter source missing: {pkg_dir / 'adapters'}")
+
+
+def _adapter_dest(args):
+    return (Path(args.dest) if args.dest else
+            Path.home() / ".config" / "opencode" / "plugins" / "wisdom-opencode.ts")
 
 
 def _request(args):
@@ -145,33 +164,43 @@ def main(argv=None):
             return 0
         if args.command == "adapter":
             import shutil as _shutil
-            from pathlib import Path as _Pth
 
             if args.harness != "opencode":
                 raise WisdomError(INVALID_REQUEST,
                                   f"no adapter for harness {args.harness!r}")
-            _src = _Pth(__file__).parent.parent / "adapters" / "opencode" / "wisdom-opencode.ts"
-            _dest = (_Pth(args.dest) if args.dest else
-                     _Pth.home() / ".config" / "opencode" / "plugins" / "wisdom-opencode.ts")
+            _src = _adapter_source()
+            _dest = _adapter_dest(args)
             try:
-                if not _src.exists():
-                    raise WisdomError(STORAGE, f"adapter source missing: {_src}")
-                if _dest.is_symlink() and not args.force:
-                    raise WisdomError(INVALID_REQUEST,
-                                      "refusing to overwrite a symlink dest (pass --force)")
-                if (_dest.exists() and not args.force
-                        and _dest.read_bytes() != _src.read_bytes()):
-                    raise WisdomError(INVALID_REQUEST,
-                                      "refusing to overwrite differing file (pass --force)")
-                if _dest.is_symlink():
-                    _dest.unlink()  # --force: replace the link itself, never its target
-                if _dest.is_symlink():
-                    _dest.unlink()  # --force: replace the link itself, not its target
-                _dest.parent.mkdir(parents=True, exist_ok=True)
-                _shutil.copy2(_src, _dest)
+                if args.adapter_action == "install":
+                    if _dest.is_symlink() and not args.force:
+                        raise WisdomError(INVALID_REQUEST,
+                                          "refusing to overwrite a symlink dest (pass --force)")
+                    if (_dest.exists() and not _dest.is_symlink() and not args.force
+                            and _dest.read_bytes() != _src.read_bytes()):
+                        raise WisdomError(INVALID_REQUEST,
+                                          "refusing to overwrite differing file (pass --force)")
+                    if _dest.is_symlink():
+                        _dest.unlink()  # --force: replace the link itself, never its target
+                    _dest.parent.mkdir(parents=True, exist_ok=True)
+                    _shutil.copy2(_src, _dest)
+                    _out({"status": "ok", "harness": "opencode", "dest": str(_dest)})
+                else:  # remove: undo install, never touch a differing file or a link target
+                    if not _dest.exists() and not _dest.is_symlink():
+                        _out({"status": "ok", "harness": "opencode",
+                              "dest": str(_dest), "removed": False})
+                    elif _dest.is_symlink() and not args.force:
+                        raise WisdomError(INVALID_REQUEST,
+                                          "refusing to remove a symlink dest (pass --force)")
+                    elif (not _dest.is_symlink() and not args.force
+                            and _dest.read_bytes() != _src.read_bytes()):
+                        raise WisdomError(INVALID_REQUEST,
+                                          "refusing to remove differing file (pass --force)")
+                    else:
+                        _dest.unlink()
+                        _out({"status": "ok", "harness": "opencode",
+                              "dest": str(_dest), "removed": True})
             except OSError as err:
-                raise WisdomError(STORAGE, f"adapter install failed: {err}") from err
-            _out({"status": "ok", "harness": "opencode", "dest": str(_dest)})
+                raise WisdomError(STORAGE, f"adapter {args.adapter_action} failed: {err}") from err
             return 0
         log = TxLog.open(args.project)
         if args.command == "export":

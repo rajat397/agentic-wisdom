@@ -1,0 +1,18 @@
+{
+  "name": "io.github.rajat397/agentic-wisdom",
+  "description": "Authority plane for agent beliefs: bitemporal log, five ops, MCP stdio server.",
+  "repository": {
+    "url": "https://github.com/rajat397/agentic-wisdom",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "wisdom",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

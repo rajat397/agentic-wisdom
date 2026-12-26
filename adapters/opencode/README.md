@@ -11,25 +11,35 @@ contract. No memory logic lives in the adapter.
 | injection | `experimental.chat.system.transform` | append the cached brief to the system prompt |
 | pre-compact | `experimental.session.compacting` | `checkpoint` task state before the summary destroys it |
 | stop | bus event `session.idle` | `checkpoint` task state |
+| subagent spawn | `tool.execute.before` (task tool) | background brief into the subagent prompt |
+| tool output | `tool.execute.after` | checkpoint the observation as untrusted data |
 
 Every handler is fail-open: errors go to
 `~/.local/share/wisdom/opencode-adapter.log` and the session continues.
 
-## Install (what was done on 2026-12-23)
+## Install (one command)
 
-1. CLI: `python3 -m pip install --user -e /home/rajat/agentic-wisdom`
-   (puts `wisdom` in `~/.local/bin`).
-2. Plugin: this file copied to
-   `~/.config/opencode/plugins/wisdom-opencode.ts` - opencode auto-loads the
-   `./plugins` directory (already listed in `opencode.json`), so **no config
-   edit was needed**.
-3. Activate per project: `wisdom init --project <dir>`. The plugin does
-   nothing in projects without a `.wisdom/` directory.
+```bash
+python3 -m pip install --user wisdom        # or: pip install --user -e <checkout>
+wisdom adapter install opencode             # -> ~/.config/opencode/plugins/wisdom-opencode.ts
+wisdom init --project <your-repo>           # activates the plugin for that project
+```
 
-## Remove
+opencode auto-loads `~/.config/opencode/plugins/`, so **no config edit is
+needed**. The plugin does nothing in projects without a `.wisdom/`
+directory. Install refuses to overwrite a differing file or a symlink
+unless `--force` is passed; it works from an installed wheel, not only
+from a checkout.
 
-Delete `~/.config/opencode/plugins/wisdom-opencode.ts`; optionally remove the
-`.wisdom/` directories. Nothing else was changed.
+## Remove (one command, reversible)
+
+```bash
+wisdom adapter remove opencode              # deletes the plugin file only
+rm -rf <your-repo>/.wisdom                  # optional: the project's log
+```
+
+Remove likewise refuses a differing file or a symlink without `--force`,
+and never deletes a symlink's target. Nothing else was changed.
 
 ## Configuration
 
@@ -38,7 +48,6 @@ Delete `~/.config/opencode/plugins/wisdom-opencode.ts`; optionally remove the
 
 ## Known limits
 
-- Subagent handoff is not wired yet (the spawn mechanism is unverified).
-- Tool-output capture is not wired yet.
 - The brief is primed from the session title; a session with an empty title
-  gets no brief.
+  gets no primed brief (lazy prime on first message covers resumed
+  sessions).

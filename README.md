@@ -39,8 +39,10 @@ Working reference implementation: the five ops over an append-only
 bitemporal SQLite log (encrypted at rest), trust by channel, budgeted
 paging, conflict detection, as-of queries, signed cursors, portability
 export/import with offline verification, MCP stdio server, opencode and
-Claude Code hook adapters, and 304 tests. Public repo and Pages live;
-no packaged release yet (WP12).
+Claude Code hook adapters, MCP registry manifest (`server.json`), and
+321 tests. Public repo and Pages live; wheel builds with schemas,
+profiles, and adapters inside — publication (PyPI/MCP registry) is
+pending per-channel consent (WP12 prep landed).
 
 ## Start here
 
