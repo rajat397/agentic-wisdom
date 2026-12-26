@@ -90,86 +90,92 @@ def _project_id(log):
 
 
 def export_log(log, out_dir):
-    out = Path(out_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    _holds = sorted(k[len("legal_hold:"):] for (k,) in log.conn.execute(
-        "SELECT key FROM meta WHERE key LIKE 'legal_hold:%'"))
-    _redacted_ids = set()
-    _ref_all = set()
-    for _did9, _vtext in log.conn.execute(
-            "SELECT id, v_json FROM datom WHERE op='redact'"):
-        try:
-            _pv9 = log.plain_v(json.loads(_vtext), _did9)
-            _oid = _pv9.get("original_id") if isinstance(_pv9, dict) else None
-        except Exception:
-            continue
-        if _oid:
-            _redacted_ids.add(_oid)
-    lines = []
-    for (tx_seq, envelope_text, digest) in log.conn.execute(
-        "SELECT tx_seq, envelope, tx_digest FROM tx ORDER BY tx_seq"
-    ):
-        envelope = json.loads(envelope_text)
-        full = []
-        for did in envelope["datoms"]:
-            (ctext,) = log.conn.execute(
-                "SELECT content FROM datom WHERE id = ?", (did,)
-            ).fetchone()
-            content = log.plain_content(ctext, did)
-            _stack = [content.get("v")]
-            while _stack:
-                _o = _stack.pop()
-                if isinstance(_o, str):
-                    _m = re.fullmatch(r"blob:sha256:([0-9a-f]{64})", _o)
-                    if _m:
-                        _ref_all.add(_m.group(1))
-                elif isinstance(_o, dict):
-                    _stack.extend(_o.values())
-                elif isinstance(_o, list):
-                    _stack.extend(_o)
-            content["id"] = did
-            if did in _redacted_ids:
-                # Interim (b): payload scrubbed from exports; the log itself
-                # keeps plaintext until WP5b encryption-at-rest (DD-1).
-                content = {**content,
-                           "v": {"redacted": True, "original_id": did}}
-            full.append(content)
-        line = {**envelope, "datoms": full, "tx_digest": digest}
-        lines.append(canonical_bytes(line).decode("utf-8"))
-    (out / "log.jsonl").write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
-    _keep_blobs = set()
-    for _ln in lines:
-        for _d in json.loads(_ln)["datoms"]:
-            _stack = [_d.get("v")]
-            while _stack:
-                _o = _stack.pop()
-                if isinstance(_o, str):
-                    _m = re.fullmatch(r"blob:sha256:([0-9a-f]{64})", _o)
-                    if _m:
-                        _keep_blobs.add(_m.group(1))
-                elif isinstance(_o, dict):
-                    _stack.extend(_o.values())
-                elif isinstance(_o, list):
-                    _stack.extend(_o)
-    blobs = []
-    blob_src = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256"
-    if blob_src.exists():
-        dest = out / "blobs" / "sha256"
-        dest.mkdir(parents=True, exist_ok=True)
-        for name in sorted(p.name for p in blob_src.iterdir() if p.is_file()):
-            if name in _ref_all and name not in _keep_blobs:
-                continue  # referenced only by erased datoms: stays out (11.3)
-            shutil.copy2(blob_src / name, dest / name)
-            blobs.append(name)
-    (out / "manifest.json").write_text(json.dumps({
-        "project_id": _project_id(log),
-        "log_head": log.head(),
-        "tx_count": len(lines),
-        "schema_versions": ["1"],
-        "tokenizer": "approx:chars/4",
-        "blobs": blobs, "legal_holds": _holds,
-    }, indent=2) + "\n", encoding="utf-8")
-    return {"status": "ok", "txs": len(lines), "out": str(out)}
+    _lease = log.acquire_lease("export", ttl_seconds=30)
+    try:
+        out = Path(out_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        _holds = sorted(k[len("legal_hold:"):] for (k,) in log.conn.execute(
+            "SELECT key FROM meta WHERE key LIKE 'legal_hold:%'"))
+        _redacted_ids = set()
+        _ref_all = set()
+        for _did9, _vtext in log.conn.execute(
+                "SELECT id, v_json FROM datom WHERE op='redact'"):
+            try:
+                _pv9 = log.plain_v(json.loads(_vtext), _did9)
+                _oid = _pv9.get("original_id") if isinstance(_pv9, dict) else None
+            except Exception:
+                continue
+            if _oid:
+                _redacted_ids.add(_oid)
+        lines = []
+        for (tx_seq, envelope_text, digest) in log.conn.execute(
+            "SELECT tx_seq, envelope, tx_digest FROM tx ORDER BY tx_seq"
+        ):
+            envelope = json.loads(envelope_text)
+            full = []
+            for did in envelope["datoms"]:
+                (ctext,) = log.conn.execute(
+                    "SELECT content FROM datom WHERE id = ?", (did,)
+                ).fetchone()
+                content = log.plain_content(ctext, did)
+                _stack = [content.get("v")]
+                while _stack:
+                    _o = _stack.pop()
+                    if isinstance(_o, str):
+                        _m = re.fullmatch(r"blob:sha256:([0-9a-f]{64})", _o)
+                        if _m:
+                            _ref_all.add(_m.group(1))
+                    elif isinstance(_o, dict):
+                        _stack.extend(_o.values())
+                    elif isinstance(_o, list):
+                        _stack.extend(_o)
+                content["id"] = did
+                if did in _redacted_ids:
+                    # Interim (b): payload scrubbed from exports; the log itself
+                    # keeps plaintext until WP5b encryption-at-rest (DD-1).
+                    content = {**content,
+                               "v": {"redacted": True, "original_id": did}}
+                full.append(content)
+            line = {**envelope, "datoms": full, "tx_digest": digest}
+            lines.append(canonical_bytes(line).decode("utf-8"))
+        (out / "log.jsonl").write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+        _keep_blobs = set()
+        for _ln in lines:
+            for _d in json.loads(_ln)["datoms"]:
+                _stack = [_d.get("v")]
+                while _stack:
+                    _o = _stack.pop()
+                    if isinstance(_o, str):
+                        _m = re.fullmatch(r"blob:sha256:([0-9a-f]{64})", _o)
+                        if _m:
+                            _keep_blobs.add(_m.group(1))
+                    elif isinstance(_o, dict):
+                        _stack.extend(_o.values())
+                    elif isinstance(_o, list):
+                        _stack.extend(_o)
+        blobs = []
+        blob_src = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256"
+        if blob_src.exists():
+            dest = out / "blobs" / "sha256"
+            dest.mkdir(parents=True, exist_ok=True)
+            for name in sorted(p.name for p in blob_src.iterdir() if p.is_file()):
+                if name in _ref_all and name not in _keep_blobs:
+                    continue  # referenced only by erased datoms: stays out (11.3)
+                shutil.copy2(blob_src / name, dest / name)
+                blobs.append(name)
+        (out / "manifest.json").write_text(json.dumps({
+            "project_id": _project_id(log),
+            "log_head": log.head(),
+            "tx_count": len(lines),
+            "schema_versions": ["1"],
+            "tokenizer": "approx:chars/4",
+            "blobs": blobs, "legal_holds": _holds,
+        }, indent=2) + "\n", encoding="utf-8")
+        return {"status": "ok", "txs": len(lines), "out": str(out)}
+
+
+    finally:
+        log.release_lease(_lease)
 
 
 def verify_export(out_dir):

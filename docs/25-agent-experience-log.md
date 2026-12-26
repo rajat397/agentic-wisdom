@@ -445,3 +445,21 @@ reads, docs/tick/transcript corrections, force-unlink for symlinks,
 pipe-shutdown + param-type tests, wheel smoke test in CI. Claude hooks
 installed from the user's standing "finish pending" directive (backup
 kept); WP7 tick stays open only for live-session evidence. 281 tests green.
+
+## 2026-12-25 — Deferred closures + WP9 outcome loop
+
+**What happened.** Per standing rule, the deferred tail closed before WP9:
+legacy (pre-`v_hash`) databases upgrade on open (column ensured before
+indexes, backfill independent of `enc_version`); redacted blobs excluded
+from exports by pre-destruction ref collection and unlinked on redact too;
+dry-run repeat path no longer heals (destroys) keys; lease scope recorded
+as multi-step ops wired, single-append ops tokenless-legal (§12.3 text);
+tail dedupe extended against selected+tail; README/docs counts corrected;
+TS pid fallback never cached and structured tool output canonicalized.
+WP9 then landed: `delivery_audit` v2 (exposed/decision/outcome/page/
+verdict/freshness), `record_exposure` (deny rows never exposed) and
+`record_outcome` linkage with orphan rejection, hook injection marks
+exposure, `measure` emits the §20.3 catalogue with an explicit
+`unavailable` set instead of silent zeros. Brief/scan measurements at
+10^6: recall p95 92.0 ms, brief 28.0 ms (bench/perf_results.md).
+289 tests green.

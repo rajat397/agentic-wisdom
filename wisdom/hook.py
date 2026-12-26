@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 
 from .canonical import canonical_bytes
-from .ops import checkpoint, recall
+from .ops import checkpoint, recall, record_exposure
 from .txlog import TxLog
 
 # Events where stdout becomes context for the model.
@@ -105,6 +105,9 @@ def handle(harness, event, doc, now=None):
                 page = recall(log, _request(session, harness, project_id=pid,
                                             query=query, tier=tier,
                                             budget=budget), now=now)
+                if page["items"]:
+                    record_exposure(log, session,
+                                    [i["datom_ids"][0] for i in page["items"]])
                 body = "\n".join(item["text"] for item in page["items"]) or "memory empty"
                 text = f"{identity}\n{body}"
             brief.parent.mkdir(parents=True, exist_ok=True)

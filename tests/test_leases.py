@@ -196,3 +196,29 @@ def test_recall_during_long_write_snapshot(project, tmp_path):
         assert [i["text"] for i in page["items"]] == ["snapshot visible fact"]
     finally:
         proc.wait(timeout=30)
+
+
+def test_tokenless_single_append_ops_run_under_lease(project):
+    # Scope decision (12.3): leases guard multi-step writers; single-tx
+    # checkpoint/commit/endorse stay tokenless-legal and are serialized by
+    # BEGIN IMMEDIATE. Pinned here so the cut is explicit, not accidental.
+    log = TxLog.open(project)
+    tid = checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp6-lease-seed8",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:lease8", "a": "wisdom.fact.claim",
+                          "v": "tokenless ops fact"}],
+    }, now=NOW)["accepted"][0]
+    log.acquire_lease("multi-step-holder", ttl_seconds=3600)
+    out = checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp6-lease-op-8",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:lease9", "a": "wisdom.fact.claim",
+                          "v": "tokenless checkpoint fact"}],
+    }, now=NOW)
+    assert out["accepted"]
+    assert tid

@@ -54,10 +54,6 @@ CREATE TABLE IF NOT EXISTS datom_keys (
     datom_id TEXT PRIMARY KEY,
     wrapped  TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_datom_ea ON datom(e, a, tx_seq);
-CREATE INDEX IF NOT EXISTS idx_datom_op ON datom(op, tx_seq);
-CREATE INDEX IF NOT EXISTS idx_datom_vhash ON datom(v_hash);
-CREATE INDEX IF NOT EXISTS idx_datom_a ON datom(a, tx_seq);
 CREATE TABLE IF NOT EXISTS imported_datoms (
     datom_id  TEXT PRIMARY KEY,
     imported_at TEXT NOT NULL
@@ -125,7 +121,14 @@ CREATE TABLE IF NOT EXISTS delivery_audit (
     tier       TEXT NOT NULL,
     tokens     INTEGER NOT NULL,
     tx_head    TEXT NOT NULL,
-    delivered_at TEXT NOT NULL
+    delivered_at TEXT NOT NULL,
+    exposed    INTEGER NOT NULL DEFAULT 0,
+    decision_id TEXT,
+    outcome    TEXT,
+    page_id    TEXT,
+    verdict    TEXT,
+    reason_codes TEXT,
+    freshness_state TEXT
 );
 CREATE TABLE IF NOT EXISTS view_head (
     view            TEXT PRIMARY KEY,
@@ -147,6 +150,14 @@ def _parse_ts(value):
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt
+
+_INDEX_SCHEMA = """
+CREATE INDEX IF NOT EXISTS idx_datom_ea ON datom(e, a, tx_seq);
+CREATE INDEX IF NOT EXISTS idx_datom_a ON datom(a, tx_seq);
+CREATE INDEX IF NOT EXISTS idx_datom_op ON datom(op, tx_seq);
+CREATE INDEX IF NOT EXISTS idx_datom_vhash ON datom(v_hash);
+"""
+
 
 def _search_text(content):
     """What a datom contributes to the full-text view."""
@@ -234,7 +245,20 @@ class TxLog:
         log = cls(project_dir)
         log.db_path.parent.mkdir(parents=True, exist_ok=True)
         log.conn.executescript(_SCHEMA)
+        _cols = {r[1] for r in log.conn.execute("PRAGMA table_info(datom)")}
+        if "v_hash" not in _cols:
+            log.conn.execute("ALTER TABLE datom ADD COLUMN v_hash TEXT")
+            log.conn.commit()
+        log.conn.executescript(_INDEX_SCHEMA)
         log.conn.executescript(_VIEW_SCHEMA)
+        _acols = {r[1] for r in log.conn.execute("PRAGMA table_info(delivery_audit)")}
+        for _col, _ddl in (("exposed", "INTEGER NOT NULL DEFAULT 0"),
+                           ("decision_id", "TEXT"), ("outcome", "TEXT"),
+                           ("page_id", "TEXT"), ("verdict", "TEXT"),
+                           ("reason_codes", "TEXT"), ("freshness_state", "TEXT")):
+            if _col not in _acols:
+                log.conn.execute(f"ALTER TABLE delivery_audit ADD COLUMN {_col} {_ddl}")
+        log.conn.commit()
         if not log.conn.execute("SELECT 1 FROM meta WHERE key='cursor_secret'").fetchone():
             import secrets as _secrets
 
@@ -267,9 +291,6 @@ class TxLog:
         self.conn.commit()  # flush schema/secret implicit tx before explicit BEGIN
         self.conn.execute("BEGIN IMMEDIATE")
         try:
-            if self.get_meta("enc_version") == "1":
-                self.conn.rollback()
-                return False
             self.conn.execute("DROP TRIGGER IF EXISTS datom_no_update")
             for did, ctext in self.conn.execute(
                     "SELECT id, content FROM datom ORDER BY tx_seq").fetchall():
@@ -559,8 +580,9 @@ class TxLog:
                 _v = self.plain_v(json.loads(_vtext), _did2)
             except WisdomError:
                 raise
-            except Exception:
-                continue
+            except Exception as err:
+                raise WisdomError(STORAGE,
+                                  f"corrupt tombstone in rebuild: {err}") from err
             if isinstance(_v, str):
                 _dead.add(_v)
             elif isinstance(_v, dict) and _v.get("original_id"):

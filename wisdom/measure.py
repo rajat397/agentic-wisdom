@@ -15,8 +15,10 @@ def measure(log, since=None):
     ).fetchall()
     by_trust = Counter(t for t, _ in datoms)
     by_channel = Counter(c or "unknown" for _, c in datoms)
+    def _rung_key(v):
+        return v if isinstance(v, str) else "shredded"
     rungs = Counter(
-        log.plain_v(json.loads(vtext), did)
+        _rung_key(log.plain_v(json.loads(vtext), did))
         for did, vtext in conn.execute(
             "SELECT id, v_json FROM datom WHERE a='wisdom.rung'")
     )
@@ -26,15 +28,60 @@ def measure(log, since=None):
         "SELECT tier, sum(tokens) FROM delivery_audit GROUP BY tier").fetchall()))
     sessions = conn.execute(
         "SELECT count(DISTINCT session_id) FROM delivery_audit").fetchone()[0]
+    datoms_by_op = Counter(op for (op,) in conn.execute("SELECT op FROM datom"))
+    pages_by_tier = dict(conn.execute(
+        "SELECT tier, count(DISTINCT page_id) FROM delivery_audit"
+        " WHERE page_id IS NOT NULL GROUP BY tier").fetchall())
+    tokens_exposed = Counter(dict(conn.execute(
+        "SELECT tier, sum(tokens) FROM delivery_audit WHERE exposed = 1"
+        " GROUP BY tier").fetchall()))
+    stale_returns = conn.execute(
+        "SELECT count(*) FROM delivery_audit WHERE exposed = 1"
+        " AND freshness_state IN ('stale', 'expired')").fetchone()[0]
+    verdicts_by_reason = Counter(
+        code for (codes,) in conn.execute(
+            "SELECT reason_codes FROM delivery_audit WHERE reason_codes IS NOT NULL")
+        for code in codes.split(",") if code)
+    conflicts_resolved = conn.execute(
+        "SELECT count(*) FROM datom WHERE a = 'wisdom.supersedes'").fetchone()[0]
+    try:
+        lease_acquisitions = int(log.get_meta("lease_token_highwater", "0") or 0)
+    except (TypeError, ValueError):
+        lease_acquisitions = 0
+    _vh = conn.execute(
+        "SELECT built_from_head FROM view_head WHERE view = 'fts'").fetchone()
+    _lag = 0
+    if _vh:
+        _lag = conn.execute(
+            "SELECT count(*) FROM tx WHERE tx_seq >"
+            " (SELECT COALESCE(MAX(tx_seq), 0) FROM tx WHERE tx_digest = ?)",
+            (_vh[0],)).fetchone()[0]
     return {
         "project_id": log.get_meta("project_id"),
         "log": {"txs": txs, "datoms": len(datoms), "head": log.head(),
                 "chain_ok": log.verify_chain() is None},
         "datoms_by_trust": dict(by_trust),
         "datoms_by_channel": dict(by_channel),
+        "datoms_by_op": dict(datoms_by_op),
         "rungs": dict(rungs),
         "redactions": redactions,
         "deliveries": deliveries,
         "tokens_by_tier": dict(tokens),
+        "tokens_exposed_by_tier": dict(tokens_exposed),
+        "pages_by_tier": pages_by_tier,
+        "stale_returns": stale_returns,
+        "conflicts_resolved": conflicts_resolved,
+        "verdicts_by_reason": dict(verdicts_by_reason),
+        "lease_acquisitions": lease_acquisitions,
+        "index_lag_tx": _lag,
+        "unavailable": {
+            "budget_drops": "not persisted per page (page budget reports only)",
+            "promotion_denials_by_code": "denials are receipt-only, not logged",
+            "erasure_verification_results": "receipt-only; tombstones prove erasure",
+            "conflicts_created": "derived at recall time, not persisted",
+            "lease_fences": "rejections are not logged",
+            "degraded_seconds": "not tracked",
+            "idempotent_replays": "replay hits are not counted",
+        },
         "delivering_sessions": sessions,
     }

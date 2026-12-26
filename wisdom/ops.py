@@ -664,6 +664,7 @@ def recall(log, req, now=None, record_delivery=True):
     deliverable, _dd = rank_candidates(deliverable, eff, conflicts, limit=max_items)
     deduped += _dd
     items = []
+    _audit_ids = []
     used = dropped = 0
     consumed = 0
     for c, rung in deliverable[offset:]:
@@ -684,11 +685,15 @@ def recall(log, req, now=None, record_delivery=True):
         authority = authority_for(effective, fresh["state"], rung=rung,
                                   conflicted=conflict["conflicted"])
         if record_delivery:
-            log.conn.execute(
+            _cur = log.conn.execute(
                 "INSERT INTO delivery_audit (datom_id, session_id, tier, tokens, tx_head,"
-                " delivered_at) VALUES (?,?,?,?,?,?)",
-                (c["did"], req["session_id"], tier, tokens, log.head(), now),
+                " delivered_at, verdict, reason_codes, freshness_state)"
+                " VALUES (?,?,?,?,?,?,?,?,?)",
+                (c["did"], req["session_id"], tier, tokens, log.head(), now,
+                 authority["verdict"], ",".join(authority["reason_codes"]),
+                 fresh["state"]),
             )
+            _audit_ids.append(_cur.lastrowid)
         items.append({
             "datom_ids": [c["did"]] + c.get("superseded_ids", []),
             "rung": rung,
@@ -720,6 +725,12 @@ def recall(log, req, now=None, record_delivery=True):
         canonical_bytes({"query": text, "tier": tier,
                          "ids": [i["datom_ids"] for i in items]})
     ).hexdigest()[:16]
+    if _audit_ids:
+        _ph_a = ",".join("?" * len(_audit_ids))
+        log.conn.execute(
+            f"UPDATE delivery_audit SET page_id = ? WHERE id IN ({_ph_a})",
+            (page_id, *_audit_ids))
+        log.conn.commit()
     _head_seq = log.conn.execute(
         "SELECT COALESCE(MAX(tx_seq), 0) FROM tx").fetchone()[0]
     cursor_out = (
@@ -744,6 +755,41 @@ def recall(log, req, now=None, record_delivery=True):
         "cursor": cursor_out,
     }
 
+
+def record_exposure(log, session_id, datom_ids):
+    """Mark assignment rows exposed (actually injected). Deny rows never
+    count as exposed (8.7/16.1 assignment != exposure)."""
+    updated = 0
+    for did in datom_ids:
+        cur = log.conn.execute(
+            "UPDATE delivery_audit SET exposed = 1 WHERE session_id = ?"
+            " AND datom_id = ? AND (verdict IS NULL OR verdict != 'deny')",
+            (session_id, did))
+        updated += cur.rowcount
+    log.conn.commit()
+    return {"exposed": updated}
+
+def record_outcome(log, session_id, datom_ids, decision_id, outcome):
+    """Link delivered datoms to a decision record + outcome (16.1).
+    Orphan outcomes (no assignment row) are rejected."""
+    if outcome not in ("changed", "unchanged"):
+        raise WisdomError(INVALID_REQUEST,
+                          "outcome must be changed or unchanged")
+    if not log.conn.execute(
+            "SELECT 1 FROM datom WHERE id = ?", (decision_id,)).fetchone():
+        raise WisdomError(TARGET_NOT_FOUND, decision_id)
+    updated = 0
+    for did in datom_ids:
+        cur = log.conn.execute(
+            "UPDATE delivery_audit SET decision_id = ?, outcome = ?"
+            " WHERE session_id = ? AND datom_id = ?",
+            (decision_id, outcome, session_id, did))
+        updated += cur.rowcount
+    if not updated:
+        raise WisdomError(INVALID_REQUEST,
+                          "orphan outcome: no assignment for these datoms in this session")
+    log.conn.commit()
+    return {"updated": updated}
 
 def _load_datoms(log, target_ids):
     loaded = []
@@ -1114,6 +1160,8 @@ def ttl_sweep(log, now=None):
             "SELECT id, v_json FROM datom WHERE op IN ('retract','redact')"):
         try:
             v = log.plain_v(json.loads(vtext), _did3)
+        except WisdomError:
+            raise
         except Exception:
             continue
         if isinstance(v, str):
@@ -1256,6 +1304,8 @@ def forget(log, req, now=None):
                 "SELECT id, v_json FROM datom WHERE op='assert'"):
             try:
                 _vals = list(_strings(log.plain_v(json.loads(_vtext), _did)))
+            except WisdomError:
+                raise
             except Exception:
                 continue
             if any(h in _vals or f"blob:sha256:{h}" in _vals for h in _hashes):
@@ -1384,7 +1434,7 @@ def forget(log, req, now=None):
     if not todo and not held:
         # Idempotent repeat: heal any surviving keys (crash-window), then
         # re-verify rather than silently reporting success.
-        if mode in ("redact", "shred"):
+        if mode in ("redact", "shred") and not dry_run:
             for _tid in existing:
                 if log.has_key(_tid):
                     log.destroy_key(_tid)

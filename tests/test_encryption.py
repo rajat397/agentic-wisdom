@@ -283,3 +283,36 @@ def test_measure_project_id_and_rungs(project):
     assert m["project_id"] == "project:test"
     assert m["rungs"].get("belief", 0) >= 1
 
+
+
+def test_legacy_db_without_vhash_upgrades_on_open(project):
+    log = TxLog.open(project)
+    tid = _seed(log)
+    log.conn.execute("DROP INDEX IF EXISTS idx_datom_vhash")
+    log.conn.execute("ALTER TABLE datom DROP COLUMN v_hash")
+    log.conn.commit()
+    log.close()
+    log2 = TxLog.open(project)  # must not raise; must backfill
+    (vh,) = log2.conn.execute(
+        "SELECT v_hash FROM datom WHERE id = ?", (tid,)).fetchone()
+    assert vh
+    assert _recall_texts(log2) == ["zebra-atrest-6789 fact"]
+
+
+def test_dry_run_repeat_shred_does_not_destroy_keys(project):
+    log = TxLog.open(project)
+    tid = _seed(log)
+    forget(log, _forget_req(mode="shred", selectors={"datom_ids": [tid]}), now=NOW)
+    assert log.has_key(tid) is False
+    # Simulate crash-window survivor: key row reinserted (wrap lost, use donor)
+    donor = _seed(log, text="zebra donor fact", key="enc2", entity="fact:enc2")
+    (wrapped,) = log.conn.execute(
+        "SELECT wrapped FROM datom_keys WHERE datom_id = ?", (donor,)).fetchone()
+    log.conn.execute(
+        "INSERT OR REPLACE INTO datom_keys (datom_id, wrapped) VALUES (?,?)",
+        (tid, wrapped))
+    log.conn.commit()
+    out = forget(log, _forget_req(mode="shred", dry_run=True,
+                                  selectors={"datom_ids": [tid]}), now=NOW)
+    assert out["dry_run"] is True
+    assert log.has_key(tid) is True  # dry-run repeat must not heal-destroy

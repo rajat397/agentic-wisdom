@@ -69,6 +69,12 @@ def _parser():
         _pp = pf_sub.add_parser(_act)
         _pp.add_argument("name")
         _pp.add_argument("--project", required=True)
+    ro = sub.add_parser("record-outcome", help="link delivered datoms to a decision outcome")
+    ro.add_argument("--project", required=True)
+    ro.add_argument("--session", required=True)
+    ro.add_argument("--datom", action="append", required=True)
+    ro.add_argument("--decision", required=True)
+    ro.add_argument("--outcome", required=True, choices=["changed", "unchanged"])
     ad = sub.add_parser("adapter", help="install harness adapters")
     ad_sub = ad.add_subparsers(dest="adapter_action", required=True)
     _ai = ad_sub.add_parser("install")
@@ -190,8 +196,18 @@ def main(argv=None):
 
             _out({"status": "ok", **measure_fn(log, since=args.since)})
             return 0
+        if args.command == "record-outcome":
+            from .ops import record_outcome
+
+            _out({"status": "ok", **record_outcome(
+                log, args.session, args.datom, args.decision, args.outcome)})
+            return 0
         if args.command == "rebuild":
-            log.rebuild_views()
+            _lease_rb = log.acquire_lease("rebuild", ttl_seconds=30)
+            try:
+                log.rebuild_views()
+            finally:
+                log.release_lease(_lease_rb)
             _out({"status": "ok", "log_head": log.head(),
                     "view_head": log.head(),
                     "view_digest": log.view_digest()})

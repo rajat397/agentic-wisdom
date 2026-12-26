@@ -63,11 +63,13 @@ function resolvePid(directory: string, sessionID: string): string {
   const cached = pidCache.get(directory)
   if (cached) return cached
   const m = call(directory, "measure", sessionID, {})
-  const pid = typeof m?.project_id === "string" && m.project_id
-    ? m.project_id
-    : `project:${path.basename(directory)}`
-  pidCache.set(directory, pid)
-  return pid
+  if (typeof m?.project_id === "string" && m.project_id) {
+    pidCache.set(directory, m.project_id)
+    return m.project_id
+  }
+  // Unbound/measure failed: fall back for this call only, never cache it
+  // (a later bind must be picked up by the next prime).
+  return `project:${path.basename(directory)}`
 }
 
 function harness() {
@@ -223,7 +225,8 @@ export const WisdomOpencode: Plugin = async ({ directory }) => {
     "tool.execute.after": async (input: any, output: any) => {
       try {
         if (!optedIn()) return
-        const raw = typeof output?.output === "string" ? output.output : ""
+        const rawOut = output?.output
+        const raw = typeof rawOut === "string" ? rawOut : JSON.stringify(rawOut ?? output ?? "")
         if (!raw.trim()) return
         const text = raw.trim().slice(0, 10000)
         checkpoint(directory, input.sessionID, "tool_output", "tool_output", [

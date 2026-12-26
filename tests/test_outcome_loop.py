@@ -1,0 +1,142 @@
+"""WP9 RED tests: outcome loop (audit v2, assignment≠exposure, linkage, §20.3)."""
+import pytest
+
+from wisdom.errors import INVALID_REQUEST, WisdomError
+from wisdom.measure import measure
+from wisdom.ops import checkpoint, commit, forget, recall, record_exposure, record_outcome
+from wisdom.txlog import TxLog
+
+NOW = "2026-12-25T00:00:00.000000Z"
+
+
+def _seed(log, text="port outcome fact", key="oc1", entity="fact:oc",
+          channel="user_message", session="session:test"):
+    return checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": f"wp9-seed-{key}",
+        "project_id": "project:test", "session_id": session,
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": channel,
+        "observations": [{"e": entity, "a": "wisdom.fact.claim", "v": text}],
+    }, now=NOW)["accepted"][0]
+
+
+def _recall_req(**over):
+    req = {
+        "protocol_version": "0.1", "idempotency_key": "wp9-recall-0001",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "query": {"text": "port"}, "tier": "on_demand",
+        "budget": {"max_tokens": 2000, "max_items": 50},
+    }
+    req.update(over)
+    return req
+
+
+def _audit(log):
+    return log.conn.execute(
+        "SELECT datom_id, exposed, decision_id, outcome, verdict, page_id"
+        " FROM delivery_audit ORDER BY id").fetchall()
+
+
+def test_assignment_vs_exposure_distinguished(project):
+    log = TxLog.open(project)
+    ids = [_seed(log, text=f"port fact {i}", key=f"as{i}", entity=f"fact:as{i}")
+           for i in range(3)]
+    page = recall(log, _recall_req(budget={"max_tokens": 2000, "max_items": 2}),
+                  now=NOW)
+    assert len(page["items"]) == 2
+    rows = _audit(log)
+    assert len(rows) == 2 and all(r[1] == 0 for r in rows)  # assigned, not exposed
+    out = record_exposure(log, "session:test", [rows[0][0]])
+    assert out["exposed"] == 1
+    rows = _audit(log)
+    assert rows[0][1] == 1 and rows[1][1] == 0
+
+
+def test_outcome_links_delivered_ids_and_orphan_rejected(project):
+    log = TxLog.open(project)
+    tid = _seed(log)
+    recall(log, _recall_req(), now=NOW)
+    receipt = commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp9-commit-001",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "record_decision",
+        "targets": [{"e": "decision:oc", "a": "wisdom.fact.claim", "v": "use 8443"}],
+        "rationale": "outcome test",
+    }, now=NOW)
+    decision_id = receipt["committed"][0]["datom_id"]
+    out = record_outcome(log, "session:test", [tid], decision_id, "changed")
+    assert out["updated"] == 1
+    rows = _audit(log)
+    assert rows[0][2] == decision_id and rows[0][3] == "changed"
+    # Orphan: datom never delivered in this session.
+    other = _seed(log, text="port orphan fact", key="orph", entity="fact:orph")
+    with pytest.raises(WisdomError) as err:
+        record_outcome(log, "session:test", [other], decision_id, "changed")
+    assert err.value.code == INVALID_REQUEST
+
+
+def test_deny_verdict_deliveries_not_exposed(project):
+    log = TxLog.open(project)
+    a = _seed(log, text="port conflict alpha", key="dn1", entity="fact:dn")
+    _seed(log, text="port conflict beta", key="dn2", entity="fact:dn")
+    page = recall(log, _recall_req(), now=NOW)
+    assert all(i["authority"]["verdict"] == "deny" for i in page["items"])
+    record_exposure(log, "session:test", [a])
+    rows = _audit(log)
+    assert rows and all(r[1] == 0 for r in rows)  # deny rows never exposed
+
+
+def test_measure_section_20_3_counters(project):
+    log = TxLog.open(project)
+    tid = _seed(log)
+    commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp9-commit-002",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [tid], "target_rung": "belief",
+        "rationale": "test",
+    }, now=NOW)
+    recall(log, _recall_req(), now=NOW)
+    record_exposure(log, "session:test", [tid])
+    forget(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp9-forget-001",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "mode": "redact", "reason_code": "user_request",
+        "selectors": {"datom_ids": [tid]},
+        "authorization": {"principal": "user:rajat", "role": "owner"},
+    }, now=NOW)
+    log.acquire_lease("measurer", ttl_seconds=3600)
+    m = measure(log)
+    assert m["datoms_by_op"].get("assert", 0) >= 1
+    assert m["pages_by_tier"].get("on_demand", 0) >= 1
+    assert m["tokens_exposed_by_tier"].get("on_demand", 0) > 0
+    assert m["stale_returns"] == 0
+    assert m["lease_acquisitions"] >= 1
+    assert m["index_lag_tx"] == 0
+    assert "budget_drops" in m["unavailable"]
+    assert "verdicts_by_reason" in m
+
+
+def test_hook_injection_marks_exposure(project):
+    from wisdom.hook import handle
+    log = TxLog.open(project)
+    tid = _seed(log)
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp9-seed-rung1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:oc", "a": "wisdom.rung", "v": "wisdom"}],
+    }, now=NOW)
+    log.close()
+    out = handle("opencode", "UserPromptSubmit",
+                 {"cwd": str(project), "session_id": "session:test",
+                  "prompt": "port"}, now=NOW)
+    assert "port outcome fact" in out
+    log2 = TxLog.open(project)
+    rows = log2.conn.execute(
+        "SELECT exposed FROM delivery_audit WHERE datom_id = ?", (tid,)).fetchall()
+    assert rows and all(r[0] == 1 for r in rows)
