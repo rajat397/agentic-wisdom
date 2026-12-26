@@ -1170,4 +1170,27 @@ AttributeError traceback. Dispositioned under R-2/R-12, class fixes:
 - verify_export hardened for non-object shapes: manifest/line/datoms/
   blobs type guards return ok=False reasons; datom_id/tx_digest
   computation wrapped — crafted exports fail closed with reasons.
-443 tests green.
+446 tests green.
+
+
+## 2026-12-26 — Round-22 re-review: 0 P1 tenth time; commit/verify seams
+
+**What happened.** Twenty-second review of f0777cb: PARTIAL, 0 P1 / 3 P2 /
+3 P3. Probes re-run verbatim first: commit targets=123 TypeError crash;
+targets="abc" char-wise denied loop; targets={tid:1} dict PROMOTED the
+keyed id; verify datoms=[123] AttributeError in redact scan; bench
+depth-100 observation rejected while ops accepts it. Dispositioned
+under R-2/R-12, class fixes:
+
+- commit() targets container gate: targets must be a list for every
+  action (int/str/dict are INVALID_REQUEST, never iterated as
+  ids/chars/keys); docstring records envelope-vs-denied[] semantics
+  (structural mistype aborts, semantic denial per-target).
+- verify_export hardened for element shapes: redact scan guards
+  non-dict elements and non-str original_id; log read wrapped
+  (bad UTF-8 -> ok:false "log unreadable"); datom_id/tx_digest
+  computation wrapped to reason strings.
+- Bench finite walk parity: per-observation v walked from its own
+  root (same depth accounting as ops), other kinds walk their body;
+  depth-100 accepted and depth-101 rejected identically in bench/ops.
+446 tests green.
