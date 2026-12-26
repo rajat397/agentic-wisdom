@@ -2230,6 +2230,66 @@ def test_hook_now_tx_time_pinned(project):
     assert stored == "2026-01-01T00:00:00Z", stored
 
 
+def test_lease_token_alias_rejected(project):
+    """Bool/float/str lease tokens never alias int fencing tokens (R37 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.txlog import TxLog
+
+    def datom():
+        return {"e": "fact:tc", "a": "wisdom.fact.claim", "v": "y",
+                "valid_from": None, "valid_to": None, "op": "assert",
+                "trust": "user",
+                "provenance": {"channel": "user_message", "harness_id": "h",
+                               "session_id": "s", "actor": "a",
+                               "source_ref": None}}
+
+    log = TxLog.open(project)
+    lease = log.acquire_lease("holder-a", ttl_seconds=3600)
+    assert lease["fencing_token"] == 1
+    # Presented-lease alias: True/1.0 must not count as presented token 1.
+    for tok in (True, 1.0):
+        with pytest.raises(WisdomError) as ei:
+            log.acquire_lease("holder-a", ttl_seconds=30,
+                              lease={"lease_id": lease["lease_id"],
+                                     "fencing_token": tok})
+        assert ei.value.code == "WISDOM_E_LEASE_LOST", tok
+    # Scalar/dict token aliases at append: typed INVALID_REQUEST.
+    for tok in (1.0, True, "1", ["1"]):
+        with pytest.raises(WisdomError) as ei:
+            log.append(op="checkpoint", writer_session_id="s",
+                       datoms=[datom()], lease_token=tok)
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST", tok
+    with pytest.raises(WisdomError) as ei:
+        log.append(op="checkpoint", writer_session_id="s", datoms=[datom()],
+                   lease_token={"fencing_token": True})
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    # Genuine int token still appends under lease.
+    log.append(op="checkpoint", writer_session_id="s", datoms=[datom()],
+               lease_token=lease)
+    log.close()
+
+
+def test_ttl_extremes_typed(project):
+    """Huge/nan/inf ttl values are INVALID_REQUEST, never OverflowError (R37 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    for bad in (10**20, 10**400, float("inf"), float("nan"), True):
+        with pytest.raises(WisdomError) as ei:
+            log.acquire_lease("holder-x", ttl_seconds=bad)
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST", bad
+    lease = log.acquire_lease("holder-x", ttl_seconds=3600)
+    with pytest.raises(WisdomError) as ei:
+        log.renew_lease(lease, ttl_seconds=10**400)
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    log.close()
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

@@ -1293,7 +1293,7 @@ R-2/R-12, class fixes at the remaining shared boundaries:
 
 ## 2026-12-26 — Round-27 re-review: 0 P1 fifteenth time; container typing
 
-**What happened.** Twenty-seventh review of 5c0933f: PARTIAL, 0 P1 / 1 P2 /
+**What happened.** Twenty-seventh review of e9c96df: PARTIAL, 0 P1 / 1 P2 /
 2 P3. Probes re-run verbatim first: channel/actor container values
 (list) crashed trust_for_channel with TypeError unhashable on
 checkpoint+forget, and list actor was silently STORED in provenance
@@ -1524,3 +1524,26 @@ the no-.wisdom path. Dispositioned under R-2/R-12, class fixes:
   entry's lineage (residuals recorded at entry creation, headings
   qualified in round 26).
 488 tests green.
+
+
+## 2026-12-26 — Round-38 re-review: 0 P1 twenty-sixth time; lease alias closure
+
+**What happened.** Thirty-eighth review of 2a72cc1: PARTIAL, 0 P1 / 1 P2 /
+3 P3. Probes re-run verbatim first: presented lease with
+fencing_token=True/1.0 renewed token 1 (Python equality alias);
+append lease_token=1.0 appended silently; ttl_seconds=10**400 crashed
+OverflowError raw. Dispositioned under R-2/R-12, class fixes:
+
+- Lease-token typing is now strict int everywhere: _lease_token_value
+  scalar path accepts only None or non-bool int (bool/float/str/list
+  tokens are INVALID_REQUEST, never aliasing 1); acquire live-branch
+  presented check requires int non-bool fencing_token equality.
+- _validate_ttl is overflow-safe: float conversion + timedelta
+  representability bound — 10**20/10**400/nan/inf are INVALID_REQUEST
+  at acquire and renew, never raw OverflowError.
+- Pins: alias matrix (presented True/1.0 -> LEASE_LOST; append
+  1.0/True/"1"/list/dict-True -> INVALID_REQUEST; genuine int token
+  still appends under lease).
+- Record correction: round-37 entry's reviewed hash corrected in
+  place above (e9c96df); test labels denote finding-origin rounds.
+490 tests green.

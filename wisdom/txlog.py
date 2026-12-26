@@ -190,17 +190,29 @@ def _lease_fields(lease):
 
 def _validate_ttl(ttl_seconds):
     import math
+    from datetime import timedelta
 
     if isinstance(ttl_seconds, bool) \
-            or not isinstance(ttl_seconds, (int, float)) \
-            or not math.isfinite(ttl_seconds) or ttl_seconds < 0:
+            or not isinstance(ttl_seconds, (int, float)):
+        raise WisdomError(INVALID_REQUEST,
+                          "ttl_seconds must be a non-negative number")
+    try:
+        _f = float(ttl_seconds)
+        _ok = math.isfinite(_f) and _f >= 0
+        if _ok:
+            timedelta(seconds=_f)  # representability bound (OverflowError)
+    except (OverflowError, ValueError, TypeError) as err:
+        raise WisdomError(INVALID_REQUEST,
+                          "ttl_seconds must be a non-negative number") from err
+    if not _ok:
         raise WisdomError(INVALID_REQUEST,
                           "ttl_seconds must be a non-negative number")
 
 
 def _lease_token_value(lease_token):
-    """Shared lease-dict unwrap (R35 F1): dicts must carry a non-None
-    fencing_token; scalars pass through (None means unleashed append)."""
+    """Shared lease-dict unwrap (R35 F1/R37 F1): dicts must carry a
+    non-None int fencing_token; scalars must be None (unleashed) or a
+    non-bool int — bool/float/str aliases never earn pin credit."""
     if isinstance(lease_token, dict):
         try:
             tok = lease_token["fencing_token"]
@@ -215,9 +227,12 @@ def _lease_token_value(lease_token):
             raise WisdomError(INVALID_REQUEST,
                               "lease_token fencing_token must be an integer")
         return tok
-    if isinstance(lease_token, bool):
-        raise WisdomError(INVALID_REQUEST,
-                          "lease_token fencing_token must be an integer")
+    if lease_token is None:
+        return None
+    if isinstance(lease_token, bool) or not isinstance(lease_token, int):
+        raise WisdomError(
+            INVALID_REQUEST,
+            "lease_token must be an integer fencing token or lease dict")
     return lease_token
 
 
@@ -431,8 +446,10 @@ class TxLog:
             row = self._lease_row()
             _live = row and _parse_ts(row[2]) and _parse_ts(row[2]) > _parse_ts(now)
             if _live:
-                _presented = (lease is not None
+                _presented = (isinstance(lease, dict)
                               and lease.get("lease_id") == row[0]
+                              and isinstance(lease.get("fencing_token"), int)
+                              and not isinstance(lease.get("fencing_token"), bool)
                               and lease.get("fencing_token") == row[3])
                 if not _presented:
                     raise WisdomError(LEASE_LOST,
