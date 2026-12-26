@@ -1,0 +1,5 @@
+{"checkpoint": {"channel": "user_message", "observations": [{"e": "fact:port", "a": "wisdom.fact.claim", "v": "the staging port is 8443"}]}}
+{"checkpoint": {"channel": "tool_output", "observations": [{"e": "fact:note", "a": "wisdom.fact.claim", "v": "deploy window opens at noon"}]}}
+{"commit": {"action": "promote", "target": "last", "target_rung": "belief"}}
+{"recall": {"query": "port", "budget": {"max_tokens": 2000, "max_items": 10}}}
+{"ground_truth": {"note": "exchange fixture (WP13): replay in A, export, import into B; canonical projections of A and B must match exactly (interop/differ.py). Promote targets the note fact (last accepted) so rung datoms travel too."}}

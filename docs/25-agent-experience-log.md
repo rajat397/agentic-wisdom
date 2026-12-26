@@ -922,3 +922,18 @@ to generic fallback. Dispositioned under R-2 (recorded here), delivered:
   fallback for 1e400); allow_nan=False retained at emit.
 - Last-resort emission is a module constant, schema-validated by test.
 399 tests green.
+
+
+## 2026-12-26 — WP13 prep landed (buildable parts; R3 gate external)
+
+**What happened.** Per R-1/R-3, built every in-repo part of WP13 instead
+of parking on the external gate: conformance registry extracted to
+wisdom/conformance.py as single source (tests/test_conformance.py now
+imports it; meta-tests green unchanged), `wisdom conformance list|verify`
+runner (registry document for third parties + integrity verify with
+exit codes; tamper detection tested), interop/ exchange fixture +
+projection differ (A->export->B import -> identical projections;
+tamper detected), venue drafts in docs/28 (MCP thread + UMP bridge,
+marked NOT SENT — sending is operator-gated per R-9). WP13 tick stays
+open: the gate is a non-author implementation passing, which cannot be
+manufactured in-repo. 403 tests green.

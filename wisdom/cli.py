@@ -89,6 +89,11 @@ def _parser():
     _ar.add_argument("harness")
     _ar.add_argument("--dest", default=None)
     _ar.add_argument("--force", action="store_true")
+    cf = sub.add_parser("conformance", help="conformance registry runner (WP13)")
+    cf_sub = cf.add_subparsers(dest="conformance_action", required=True)
+    cf_sub.add_parser("list")
+    _cv = cf_sub.add_parser("verify")
+    _cv.add_argument("--root", default=".")
     return parser
 
 
@@ -146,6 +151,15 @@ def main(argv=None):
             log.close()
             _out({"status": "ok", "project": str(args.project)})
             return 0
+        if args.command == "conformance":
+            from .conformance import registry_document, verify_registry
+
+            if args.conformance_action == "list":
+                _out({"status": "ok", **registry_document()})
+                return 0
+            ok, problems = verify_registry(Path(args.root))
+            _out({"status": "ok" if ok else "error", "problems": problems})
+            return 0 if ok else 1
         if args.command == "bench":
             from .bench import run_scenario
 
