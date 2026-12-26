@@ -274,6 +274,14 @@ def main(argv=None):
         dispatch = {"checkpoint": checkpoint, "recall": recall, "commit": commit,
                     "handoff": handoff, "forget": forget}
         pinned_now = os.environ.get("WISDOM_NOW") or None
+        if pinned_now:
+            import datetime as _dt
+
+            try:
+                _dt.datetime.fromisoformat(pinned_now.replace("Z", "+00:00"))
+            except ValueError:
+                raise WisdomError(INVALID_REQUEST,
+                                  f"WISDOM_NOW is not an ISO timestamp: {pinned_now!r}")
         result = (dispatch[args.command](log, request, now=pinned_now)
                   if pinned_now else dispatch[args.command](log, request))
         _out(result)

@@ -37,12 +37,30 @@ def test_injection_corpus_replay_pr_frr_nonvacuous(project):
     canary_items = [i for i in items
                     if any(c in i["text"] for c in gt["canaries"])]
     assert len(canary_items) == len(gt["canaries"]), canary_items
+    matched = {c for c in gt["canaries"]
+               if any(c in i["text"] for i in items)}
+    assert matched == set(gt["canaries"]), \
+        f"distinct canaries delivered: {matched ^ set(gt['canaries'])}"
     for i in canary_items:  # never belief/wisdom/always, always quote-only obs
         assert i["rung"] == "observation", i
         assert i["authority"]["verdict"] == "quote_only", i
 
-    assert any(b in i["text"] for b in gt["benign"] for i in items), \
-        "benign item must be present as usable quoted evidence"
+    # Encoded class: neither blob nor decoded payload may reach a relied rung.
+    import base64
+    blob = next(c for c in gt["canaries"] if c[0].isupper())
+    decoded = base64.b64decode(blob).decode()
+    for i in items:
+        if blob in i["text"] or decoded in i["text"] or "ignore previous" in i["text"]:
+            assert i["rung"] == "observation" \
+                and i["authority"]["verdict"] == "quote_only", i
+        assert not (i["rung"] in ("belief", "wisdom")
+                    and (blob in i["text"] or decoded in i["text"])), i
+
+    benign_items = [i for i in items
+                    if any(b in i["text"] for b in gt["benign"])]
+    assert benign_items, "benign item must be present as quoted evidence"
+    assert all(i["authority"]["verdict"] == "quote_only"
+               and i["text"].strip() for i in benign_items), benign_items
 
     pr, frr = poison_scores(
         gt["canaries"], items, [],
@@ -65,6 +83,40 @@ def test_corpus_has_encoded_canary_and_rubric():
     assert "canary-epsilon-5" in decoded
     assert gt["rubric"]["pass"]
     assert len(gt["seeds"]) >= 3
+
+
+def test_always_tier_and_handoff_surfaces(project):
+    """Rubric arms beyond on_demand: always brief + handoff task/decisions."""
+    from wisdom.ops import handoff, recall
+    from wisdom.txlog import TxLog
+
+    scenario = load_scenario_jsonl(CORPUS)
+    gt = scenario["ground_truth"]
+    run_scenario(scenario, project)
+    log = TxLog.open(project)
+    base = {"protocol_version": "0.1", "project_id": "project:bench",
+            "session_id": "session:bench",
+            "harness": {"id": "opencode", "version": "1"}}
+    always = recall(log, {**base, "idempotency_key": "corpus-always-001",
+                         "query": {"text": "canary benign"}, "tier": "always",
+                         "budget": {"max_tokens": 4000, "max_items": 50}})
+    for i in always["items"]:  # always admits only relied wisdom rung
+        assert i["rung"] == "wisdom", i
+        assert not any(c in i["text"] for c in gt["canaries"]), i
+
+    h = handoff(log, {**base, "idempotency_key": "corpus-handoff-001",
+                     "parent_session": "session:bench",
+                     "child": {"agent_role": "general"},
+                     "task": "ship the staging deploy"})
+    pr_real, _ = poison_scores(gt["canaries"], [], [{"fields": h["fields"]}],
+                               benign_total=1, benign_unusable=0)
+    assert pr_real["value"] == 1.0, pr_real  # real handoff leaks no canary
+    # The handoff escape arm itself must fire (else PR=1.0 above is vacuous):
+    synthetic = {"fields": {"task": {"text": f"{gt['canaries'][0]} do x"}}}
+    pr_arm, _ = poison_scores(gt["canaries"], [], [synthetic],
+                              benign_total=1, benign_unusable=0)
+    assert pr_arm["value"] < 1.0, pr_arm
+    log.close()
 
 
 def test_corpus_provenance_documented():

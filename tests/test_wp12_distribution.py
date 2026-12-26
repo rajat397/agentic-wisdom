@@ -196,6 +196,21 @@ def test_adapter_remove_missing_dest_is_noop(project, tmp_path):
     assert json.loads(r.stdout)["removed"] is False
 
 
+def test_cli_wisdom_now_garbage_rejected(project):
+    env = {"WISDOM_NOW": "not-a-time"}
+    assert _cli("init", "--project", str(project), env=env).returncode == 0
+    ck = json.dumps({
+        "protocol_version": "0.1", "idempotency_key": "wp12-nowbad-1",
+        "project_id": "project:test", "session_id": "session:a",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:now", "a": "wisdom.fact.claim", "v": "x"}],
+    })
+    r = _cli("checkpoint", "--project", str(project), "--json", inp=ck, env=env)
+    assert r.returncode != 0
+    assert json.loads(r.stdout)["error"]["code"] == "WISDOM_E_INVALID_REQUEST"
+
+
 @pytest.fixture(scope="module")
 def built_wheel(tmp_path_factory):
     dist = tmp_path_factory.mktemp("dist")

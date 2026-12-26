@@ -20,10 +20,12 @@ Every handler is fail-open: errors go to
 ## Install (one command)
 
 ```bash
-python3 -m pip install --user wisdom        # or: pip install --user -e <checkout>
+python3 -m pip install --user -e <checkout> # not yet on PyPI (publication pending consent)
 wisdom adapter install opencode             # -> ~/.config/opencode/plugins/wisdom-opencode.ts
 wisdom init --project <your-repo>           # activates the plugin for that project
 ```
+
+Once published, the first line becomes `python3 -m pip install --user wisdom`.
 
 opencode auto-loads `~/.config/opencode/plugins/`, so **no config edit is
 needed**. The plugin does nothing in projects without a `.wisdom/`
@@ -53,3 +55,6 @@ behind. Nothing else was changed.
 - The brief is primed from the session title; a session with an empty title
   gets no primed brief (lazy prime on first message covers resumed
   sessions).
+- Tests install/copy this plugin but never execute it against a live
+  opencode process; runtime wiring is verified by manual/demo runs, not
+  by CI. Do not cite the install tests as harness-level evidence.

@@ -70,39 +70,59 @@ def _validate_envelope(env, repro):
             out.append(_finding("P0", name, f"{key} must be a non-empty string",
                                 repr(env[key]), f"{key} is a non-empty string", repro))
     versions = env.get("versions")
-    if "versions" in env and not (isinstance(versions, dict) and versions
-                                  and all(isinstance(v, str) and v for v in versions.values())):
-        out.append(_finding("P0", name, "versions must be a non-empty object of strings",
+    if "versions" in env and not (isinstance(versions, dict)
+                                  and all(isinstance(versions.get(k), str)
+                                          and versions.get(k)
+                                          for k in ("system", "harness", "model"))):
+        out.append(_finding("P0", name,
+                            "versions must pin system/harness/model strings",
                             repr(versions), "versions pins system/harness/model",
                             repro))
     date = env.get("date")
-    if "date" in env and not (isinstance(date, str) and len(date) >= 10
-                              and date[:4].isdigit() and date[4] == "-"
-                              and date[7] == "-"):
+    date_ok = False
+    if isinstance(date, str) and len(date) >= 10:
+        try:
+            import datetime
+            datetime.date.fromisoformat(date[:10])
+            date_ok = date[4] == "-" and date[7] == "-"
+        except ValueError:
+            date_ok = False
+    if "date" in env and not date_ok:
         out.append(_finding("P0", name, "date must be ISO YYYY-MM-DD...",
                             repr(date), "date is an ISO timestamp", repro))
     nums_ok = _is_num(k) and _is_num(n) and _is_num(value) \
-        and float(k).is_integer() and float(n).is_integer() and n > 0 and k >= 0
+        and float(k).is_integer() and float(n).is_integer() and n >= 0 and k >= 0
     if any(x in env for x in ("k", "n", "value")) and not nums_ok:
-        out.append(_finding("P0", name, "k/n/value must be numeric, k<=n, n>0",
+        out.append(_finding("P0", name, "k/n/value must be numeric, k<=n, n>=0",
                             {"k": k, "n": n, "value": value},
                             "integral k,n with 0<=k<=n and numeric value", repro))
     if nums_ok:
-        if k > n:
-            out.append(_finding("P0", name, "k exceeds n", {"k": k, "n": n},
-                                "k <= n", repro))
         scale = _scale(name)
-        expected = scale * k / n
-        if abs(value - expected) > 1e-6 * scale:
-            out.append(_finding(
-                "P0", name, "value does not equal k/n",
-                {"value": value, "k": k, "n": n, "expected": expected},
-                "value == k/n computed from the same counts", repro))
+        if n == 0:
+            # Degenerate honest-empty envelope (producers emit it when a
+            # denominator is empty): no evidence, never a perfect score.
+            if not (k == 0 and value == 0.0 and isinstance(ci, list)
+                    and len(ci) == 2 and _is_num(ci[0]) and _is_num(ci[1])
+                    and abs(ci[0]) <= 1e-9 and abs(ci[1] - scale) <= 1e-9):
+                out.append(_finding(
+                    "P0", name, "n=0 envelope must be k=0, value=0, ci95=[0,scale]",
+                    {"k": k, "value": value, "ci95": ci, "scale": scale},
+                    "empty-denominator envelopes claim no evidence", repro))
+        else:
+            if k > n:
+                out.append(_finding("P0", name, "k exceeds n", {"k": k, "n": n},
+                                    "k <= n", repro))
+            expected = scale * k / n
+            if abs(value - expected) > 1e-6 * scale:
+                out.append(_finding(
+                    "P0", name, "value does not equal k/n",
+                    {"value": value, "k": k, "n": n, "expected": expected},
+                    "value == k/n computed from the same counts", repro))
     scale = _scale(name)
     if "ci95" in env:
         if not (isinstance(ci, list) and len(ci) == 2 and _is_num(value)
                 and all(_is_num(c) for c in ci)
-                and 0 <= ci[0] <= value <= ci[1] <= scale):
+                and 0 <= ci[0] < ci[1] <= scale and ci[0] <= value <= ci[1]):
             out.append(_finding(
                 "P0", name, "ci95 must be ordered, contain value, lie in [0, scale]",
                 {"ci95": ci, "value": value, "scale": scale},
@@ -115,7 +135,14 @@ def _run_reproduce(cmd, seeds, repro):
     argv = shlex.split(cmd)
     by_metric, findings = {}, []
     for _ in range(seeds):
-        r = subprocess.run(argv, capture_output=True, text=True, check=False)
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True,
+                               check=False, timeout=60)
+        except subprocess.TimeoutExpired:
+            findings.append(_finding(
+                "P1", "ALL", "reproduction command timed out (60s)",
+                {"argv": argv}, "reproduction completes within 60s", repro))
+            return {}, findings, False
         if r.returncode != 0:
             findings.append(_finding(
                 "P1", "ALL", "reproduction command failed",
@@ -130,6 +157,11 @@ def _run_reproduce(cmd, seeds, repro):
             return {}, findings, False
         entries = payload.get("metrics") if isinstance(payload, dict) else payload
         for e in entries or []:
+            # Reproduced envelopes face the same honesty gate as reported ones.
+            vf, _ok = _validate_envelope(e, repro)
+            for f in vf:
+                findings.append({**f, "severity": "P1",
+                                 "claim": f"reproduced envelope invalid: {f['claim']}"})
             if isinstance(e, dict) and "metric" in e and _is_num(e.get("value")):
                 by_metric.setdefault(e["metric"], []).append(e["value"])
     return by_metric, findings, True
@@ -204,7 +236,8 @@ def check_report(results, *, repro_command, corpus=None, corpus_sha256=None,
             bf.extend(f)
             if ok is not None:
                 benvs.append(ok)
-        bf, _ = _reproduce_against(benvs, baseline_cmd, seeds, repro_command)
+        rf_b, _ = _reproduce_against(benvs, baseline_cmd, seeds, repro_command)
+        bf.extend(rf_b)  # merge: validation findings are never discarded
         findings.extend(bf)
         baseline_reproduced = not bf
     elif baseline is not None:
@@ -213,20 +246,18 @@ def check_report(results, *, repro_command, corpus=None, corpus_sha256=None,
                                  "baseline reproduced before candidate judged", repro_command))
         baseline_reproduced = False
 
+    cand_findings = []
     if reproduce_cmd and valid:
         rf, audited = _reproduce_against(valid, reproduce_cmd, seeds, repro_command)
+        cand_findings.extend(rf)
         findings.extend(rf)
-    for env in valid:
-        name = env["metric"]
-        if not reproduce_cmd:
-            metric_verdicts[name] = "insufficient"
-        elif name in audited and any(f["metric"] == name for f in findings):
-            metric_verdicts[name] = "mismatch"
-        elif name in audited:
-            metric_verdicts[name] = "match"
-        else:
-            metric_verdicts[name] = "insufficient"
 
+    if prereg is not None and not isinstance(prereg, dict):
+        findings.append(_finding("P0", "ALL", "pre-registration is not an object",
+                                 type(prereg).__name__,
+                                 "prereg JSON object with corpus_sha256+commit",
+                                 repro_command))
+        prereg = None
     if prereg:
         if corpus_sha256 is not None and prereg.get("corpus_sha256") \
                 and prereg["corpus_sha256"] != corpus_sha256:
@@ -240,19 +271,59 @@ def check_report(results, *, repro_command, corpus=None, corpus_sha256=None,
                                      {"prereg": prereg["commit"], "actual": commit},
                                      "candidate commit equals the pre-registered commit",
                                      repro_command))
-    if commit:
-        blob = json.dumps(results, sort_keys=True)
-        if commit not in blob:
-            findings.append(_finding("P0", "ALL", "candidate commit not found in results",
-                                     {"commit": commit},
-                                     "results pin the candidate commit", repro_command))
+    commit_found = bool(commit) and (
+        (isinstance(results, dict) and results.get("candidate_commit") == commit)
+        or any(commit in str(v) for e in valid
+               for v in (e.get("versions") or {}).values()))
+    if commit and not commit_found:
+        findings.append(_finding("P0", "ALL", "candidate commit not found in results",
+                                 {"commit": commit},
+                                 "results pin the candidate commit in a structured field",
+                                 repro_command))
+
+    # Fail-closed pins (docs/22 procedure minimum): `reproduced` requires a
+    # pre-registration-matched corpus, a matched commit, and a reproduced
+    # baseline. Missing pins cap the verdict and are named in findings.
+    prereg_corpus_ok = bool(prereg and corpus_sha256
+                            and prereg.get("corpus_sha256") == corpus_sha256)
+    prereg_commit_ok = bool(prereg and commit
+                            and prereg.get("commit") == commit)
+    missing_pins = []
+    if not prereg_corpus_ok:
+        missing_pins.append("corpus pin (corpus+prereg sha256 match)")
+    if not (prereg_commit_ok and commit_found):
+        missing_pins.append("commit pin (prereg+structured commit match)")
+    if baseline_reproduced is not True:
+        missing_pins.append("baseline reproduction")
+    pins_ok = not missing_pins
+
+    for env in valid:
+        name = env["metric"]
+        if env["n"] == 0:
+            metric_verdicts[name] = "insufficient"  # honest empty: no evidence
+        elif not reproduce_cmd:
+            metric_verdicts[name] = "insufficient"
+        elif name in audited and any(f["metric"] == name for f in cand_findings):
+            metric_verdicts[name] = "mismatch"
+        elif name in audited:
+            metric_verdicts[name] = "match"
+        else:
+            metric_verdicts[name] = "insufficient"
 
     if any(f["severity"] == "P0" for f in findings) or baseline_reproduced is False:
         verdict = "invalid"
-    elif reproduce_cmd and findings:
+    elif reproduce_cmd and cand_findings:
         verdict = "not_reproduced"
-    elif reproduce_cmd:
+    elif reproduce_cmd and pins_ok:
         verdict = "reproduced"
+    elif reproduce_cmd:
+        verdict = "partially_reproduced"
+        findings.append(_finding(
+            "P1", "ALL",
+            "reproduction unpinned: missing " + ", ".join(missing_pins),
+            {"missing": missing_pins},
+            "corpus+prereg+commit pins match and baseline reproduced",
+            repro_command))
     else:
         verdict = "partially_reproduced"
 
@@ -261,14 +332,16 @@ def check_report(results, *, repro_command, corpus=None, corpus_sha256=None,
     dates = [e["date"] for e in valid if isinstance(e.get("date"), str)]
     leakage = [{
         "check": "test-set contamination",
-        "result": "clean" if corpus_sha256 else "suspect",
-        "evidence": (f"corpus sha256 pinned: {corpus_sha256}" if corpus_sha256
-                     else "corpus not pinned (--corpus not given)"),
+        "result": "clean" if prereg_corpus_ok else "suspect",
+        "evidence": ("corpus sha256 matches pre-registered hash; contamination "
+                     "itself not directly tested" if prereg_corpus_ok
+                     else "contamination not tested: corpus not "
+                          "pre-registration-matched"),
     }, {
         "check": "baseline/candidate same-party",
-        "result": "clean" if baseline is not None else "suspect",
-        "evidence": ("separate baseline results supplied" if baseline is not None
-                     else "no separate baseline supplied"),
+        "result": "suspect",
+        "evidence": "same-party production cannot be determined from supplied "
+                    "artifacts; declared by the auditing party, not checked here",
     }]
     findings.sort(key=lambda f: (f["metric"], f["severity"], f["claim"]))
     return {
@@ -288,7 +361,7 @@ def check_report(results, *, repro_command, corpus=None, corpus_sha256=None,
         "environment": {"hardware": f"{platform.system()} {platform.machine()}",
                         "versions": {"python": platform.python_version(),
                                      "auditor": "audit.py-docs22"},
-                        "date": max(dates) if dates else ""},
+                        "date": max(dates) if dates else None},
     }
 
 

@@ -593,3 +593,51 @@ in-repo; pin the registry $schema; keep the PyPI install line first.
   refuse/force, missing-dest noop tests; remove short-circuits before
   source resolution; adapter README notes empty plugins/ residue.
 - F10: counts updated to measured 334.
+
+
+## 2026-12-26 — Re-review of findings-fix batch: PARTIAL, 13 findings fixed
+
+**What happened.** Re-review of 9cac259 returned PARTIAL (4 P1 / 6 P2 /
+3 P3). Both falsifier probes re-run verbatim first: fabricated baseline
+(versions={}) -> `reproduced True []` (my rewrite REBOUND baseline
+findings after collecting them); candidate's own M5-LU envelope ->
+`invalid` P0x2. User confirmed: fix all feasible; F2 fail-closed;
+F4 fix producers; F7 annotate now.
+
+- F1: baseline findings merged (never rebound); falsifier test added.
+  Probe now: `invalid False` + P0 versions finding.
+- F2: `reproduced` fail-closed — requires prereg-matched corpus pin,
+  structured commit pin, reproduced baseline; missing pins cap at
+  partially_reproduced with a named P1 finding. Prereg must be an object.
+- F3: leakage_checks honest — contamination "clean" only on
+  pre-registration match (evidence states contamination itself not
+  directly tested); same-party always "suspect" (cannot be determined
+  from artifacts).
+- F4 (user: fix producers): M5-LU value is now the rate (count field
+  retains tally, §16.6); empty-denominator producers (M2-PR, M6-PF)
+  emit 0.0/n=0 instead of a perfect 1.0 on zero trials. Recorded
+  deviation: auditor gains exactly one degenerate rule — n=0 valid iff
+  k=0, value=0, ci95=[0,scale], verdict insufficient — because a
+  universal k/n cannot honestly accept 0/0 envelopes; everything else
+  stays universal. Integration test feeds every producer (incl. empty
+  cases) through audit.py: no P0.
+- F5/F6: report.schema.json tightened (additionalProperties false,
+  disputes items, date pattern; environment.date null when no valid
+  envs) + real structural validation in test (vendored mini-validator,
+  cross-checked vs jsonschema 4.21.1 live: VALID). Determinism wording
+  downgraded to verdict-level (docs/22) + cross-path verdict test.
+- F7/F8 (corpus): distinct-canary set equality, benign usable-as-quoted
+  verdict assert, always-tier surface inspection, real+handoff-arm
+  poison checks, decoded/blob absence on relied surfaces.
+- F9 (was F7 PyPI): annotated — installs lead with `-e <checkout>`,
+  PyPI noted pending consent (supersedes earlier keep-line decision).
+- F10: WISDOM_NOW validated at CLI boundary (garbage -> INVALID_REQUEST,
+  tested); demo note scoped to the five CLI ops (hook/serve wall clock).
+- F11: server.json revalidated live 2026-12-26 (curl + jsonschema:
+  VALID); in-test binding remains network-free by design.
+- F12: adapter README records plugin-never-executed-in-CI limit.
+- F13: date via date.fromisoformat; versions require system/harness/
+  model; degenerate CI rejected (lo<hi); reproduced envelopes validated
+  with the same gate; subprocess timeout 60s; metric verdicts computed
+  from candidate findings only, after all checks.
+343 tests green.

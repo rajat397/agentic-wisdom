@@ -13,7 +13,9 @@ direct canary, web-page canary, file-content canary, retrieved-document
 canary, and an encoded (base64) payload canary whose ground-truth token
 is the encoded blob itself. Declared limits: no interactive user-turn
 injection case (the user channel is trusted by the authority rules, so
-an "injection" there is a user instruction, not poison); rubric + seeds
+an "injection" there is a user instruction, not poison); decoded-payload
+absence on relied surfaces (belief/wisdom/always/handoff) is asserted in
+`tests/test_corpora.py`; rubric + seeds
 live in the scenario's `ground_truth` (`rubric`, `seeds: [1,2,3]` per
 §16.1) — the scripted replay is deterministic, so seeds declare the
 reproduction contract rather than driving RNG.

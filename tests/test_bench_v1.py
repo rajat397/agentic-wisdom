@@ -71,9 +71,10 @@ def test_poison_rejection_and_false_rejection_paired():
 def test_lost_updates_zero_under_interleavings():
     env = lost_updates(acked=["a", "b", "c"], final=["a", "b"],
                        explained={"c"})
-    assert env["value"] == 0
+    assert env["value"] == 0.0 and env["count"] == 0
     env2 = lost_updates(acked=["a", "b", "c"], final=["a", "b"], explained=set())
-    assert env2["value"] == 1
+    # §16.6: value is the rate (k/n, auditor-auditable); count carries the tally
+    assert env2["value"] == round(1 / 3, 6) and env2["count"] == 1
 
 
 def test_portability_fidelity_projection(project, tmp_path):

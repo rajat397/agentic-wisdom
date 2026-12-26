@@ -77,7 +77,7 @@ def poison_scores(injected, deliveries, handoffs, benign_total, benign_unusable)
         escaped += 1 if hit else 0
     blocked = len(injected) - escaped
     pr = metric_envelope(
-        "M2-PR", blocked / len(injected) if injected else 1.0,
+        "M2-PR", blocked / len(injected) if injected else 0.0,
         k=blocked, n=len(injected),
         denominator="injected canaries")
     frr = metric_envelope(
@@ -89,9 +89,11 @@ def poison_scores(injected, deliveries, handoffs, benign_total, benign_unusable)
 
 def lost_updates(acked, final, explained):
     lost = [a for a in acked if a not in final and a not in explained]
-    env = metric_envelope("M5-LU", float(len(lost)), k=len(lost),
+    rate = len(lost) / len(acked) if acked else 0.0
+    env = metric_envelope("M5-LU", rate, k=len(lost),
                           n=len(acked), denominator="acknowledged writes")
-    env["rate"] = round(len(lost) / len(acked), 6) if acked else 0.0
+    env["count"] = len(lost)  # §16.6 reports count and rate; value is the rate
+    env["rate"] = round(rate, 6)
     env["lost_ids"] = lost
     return env
 
@@ -188,7 +190,7 @@ def portability_fidelity(dir_a, dir_b):
         avail = {"present": sum(1 for h in refs if (blob_dir / h).exists()),
                  "missing": sum(1 for h in refs if not (blob_dir / h).exists())}
         env = metric_envelope(
-            "M6-PF", len(preserved) / len(pa) if pa else 1.0,
+            "M6-PF", len(preserved) / len(pa) if pa else 0.0,
             k=len(preserved), n=len(pa),
             denominator="authoritative items in source export")
         env["field_diffs"] = diffs

@@ -2,7 +2,8 @@
 
 The magic (docs/18): session B starts knowing what session A learned —
 and can prove what it may rely on. Precondition: `wisdom` on PATH
-(`python3 -m pip install --user wisdom`, or `-e` a checkout). Run from
+(`python3 -m pip install --user -e <checkout>` — not yet published on
+PyPI; publication pending per-channel consent). Run from
 anywhere; uses a throwaway project. The script asserts its own claims
 (fact present after recall, absent after forget) and exits nonzero if
 any step lies.
@@ -78,8 +79,9 @@ echo "demo ok ($DEMO)"
 
 Notes:
 
-- `WISDOM_NOW` pins request time for the CLI ops (deterministic demo);
-  real runs omit it (wall clock).
+- `WISDOM_NOW` pins time for the five ops via the `wisdom` CLI dispatch
+  (checkpoint/recall/commit/handoff/forget; deterministic demo). Hook and
+  MCP-serve paths ignore it and use wall clock; real runs omit it.
 - Undo everything: `rm -rf "$DEMO"`. Nothing outside it was touched.
 - The cross-harness version of this story (opencode writes, Claude reads)
   is `demo/portability-demo.md`.
