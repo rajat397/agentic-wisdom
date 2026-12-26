@@ -73,15 +73,28 @@ def decrypt_value(master, wrapped_b64, wrapper, context=b""):
 
 
 def _read_master(key_path):
-    raw = bytes.fromhex(key_path.read_text(encoding="utf-8").strip())
-    if len(raw) != 32:
-        raise ValueError("corrupt master key (expected 32 bytes)")
-    try:
-        if key_path.stat().st_mode & 0o077:
-            os.chmod(key_path, 0o600)
-    except OSError:
-        pass
-    return raw
+    # A concurrent creator may be mid-write: retry brief reads before
+    # declaring corruption (O_EXCL winner writes promptly, then fsyncs).
+    import time
+    for _ in range(40):
+        try:
+            text = key_path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            time.sleep(0.05)
+            continue
+        if len(text) < 64:
+            time.sleep(0.05)
+            continue
+        raw = bytes.fromhex(text)
+        if len(raw) != 32:
+            raise ValueError("corrupt master key (expected 32 bytes)")
+        try:
+            if key_path.stat().st_mode & 0o077:
+                os.chmod(key_path, 0o600)
+        except OSError:
+            pass
+        return raw
+    raise ValueError("corrupt master key (expected 32 bytes)")
 
 
 def load_or_create_master(project_dir):

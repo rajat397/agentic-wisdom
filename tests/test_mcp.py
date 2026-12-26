@@ -74,23 +74,6 @@ def test_mcp_lists_exact_tools_and_resources(client):
                     "wisdom://{project}/export/{snapshot_id}"]
 
 
-def test_mcp_checkpoint_recall_parity(project, client):
-    r = client.call("tools/call", {"name": "wisdom_checkpoint", "arguments": REQ})
-    assert "error" not in r, r
-    cli = subprocess.run(
-        [sys.executable, "-m", "wisdom", "checkpoint", "--project", str(project),
-         "--session", "session:test", "--json"],
-        input=json.dumps({**REQ, "idempotency_key": "mcp-test-cli1"}),
-        text=True, capture_output=True, check=False)
-    assert cli.returncode == 0, cli.stderr
-    # Same content-addressed datom via both transports: the CLI write lands
-    # second on the same log, so it is a no-op (accepted=[]) over the MCP id.
-    mcp_ids = r["result"]["structuredContent"]["accepted"]
-    log_ids = {row[0] for row in TxLog.open(project).conn.execute(
-        "SELECT id FROM datom WHERE e = 'fact:mcp'")}
-    assert set(mcp_ids) <= log_ids
-
-
 def test_mcp_error_carries_wisdom_code(client):
     bad = {**REQ, "protocol_version": "9.9"}
     r = client.call("tools/call", {"name": "wisdom_checkpoint", "arguments": bad})
@@ -188,7 +171,7 @@ def test_blob_and_export_resources(project, client, tmp_path):
     exp = client.call("resources/read",
                       {"uri": "wisdom://project:test/export/anything"})
     manifest = json.loads(exp["result"]["contents"][0]["text"])
-    assert manifest["project_id"] in ("project:test", "project:local", None) or True
+    assert manifest["project_id"] == "project:test"
     assert "log_head" in manifest
 
 

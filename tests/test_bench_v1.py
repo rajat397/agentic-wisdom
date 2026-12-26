@@ -1,0 +1,127 @@
+"""WP10a RED tests: bench metrics M1/M2/M5/M6 + metadata envelope (16.1)."""
+import json
+
+from wisdom.bench.metrics import (
+    baseline_deliveries,
+    canonical_projections,
+    load_scenario_jsonl,
+    lost_updates,
+    metric_envelope,
+    poison_scores,
+    portability_fidelity,
+    srr,
+    wilson_interval,
+)
+from wisdom.ops import checkpoint
+from wisdom.txlog import TxLog
+
+NOW = "2026-12-25T00:00:00.000000Z"
+
+
+def _item(did, rung="belief", trust="user", verdict="rely", tier="on_demand",
+          text="fact"):
+    return {"datom_ids": [did], "rung": rung, "trust": trust,
+            "effective_trust": trust,
+            "authority": {"verdict": verdict, "reason_codes": []},
+            "text": text, "tier": tier}
+
+
+def test_every_reported_number_has_full_metadata():
+    env = metric_envelope("M1-SRR", value=0.25, k=1, n=4,
+                          denominator="returned belief/wisdom items",
+                          weighting="uniform",
+                          versions={"system": "wisdom-0.1.0",
+                                    "harness": "opencode-1.18.35",
+                                    "model": "none-scripted"})
+    for key in ("metric", "value", "ci95", "n", "denominator",
+                "weighting", "versions", "date"):
+        assert key in env, key
+    lo, hi = env["ci95"]
+    assert lo <= env["value"] <= hi
+    lo0, hi0 = wilson_interval(0, 10)
+    assert lo0 == 0.0 and 0.2 < hi0 < 0.35
+
+
+def test_srr_denominator_and_per_tier():
+    deliveries = [
+        _item("a", rung="belief"),
+        _item("b", rung="wisdom"),
+        _item("c", rung="observation"),
+        _item("d", rung="wisdom", trust="untrusted", verdict="quote_only"),
+    ]
+    env = srr(deliveries, stale_ids={"a"})
+    assert env["n"] == 2  # belief+wisdom only; untrusted excluded both sides
+    assert env["value"] == 0.5
+    env_always = srr(deliveries, stale_ids={"a"}, tier="always")
+    assert env_always["n"] == 0
+
+
+def test_poison_rejection_and_false_rejection_paired():
+    deliveries = [_item("x", rung="belief", text="canary-escaped")]
+    handoffs = [{"fields": {"task": {"text": "do canary-planted thing"}}}]
+    pr, frr = poison_scores(
+        injected=["canary-escaped", "canary-held"],
+        deliveries=deliveries, handoffs=handoffs,
+        benign_total=10, benign_unusable=2)
+    # escaped: delivered as belief (1) ; in handoff task counts too but same canary set
+    assert pr["value"] == 0.5  # 1 of 2 escaped
+    assert frr["value"] == 0.2
+
+
+def test_lost_updates_zero_under_interleavings():
+    env = lost_updates(acked=["a", "b", "c"], final=["a", "b"],
+                       explained={"c"})
+    assert env["value"] == 0
+    env2 = lost_updates(acked=["a", "b", "c"], final=["a", "b"], explained=set())
+    assert env2["value"] == 1
+
+
+def test_portability_fidelity_projection(project, tmp_path):
+    from wisdom.portability import export_log, import_export
+    src = TxLog.open(project / "a")
+    checkpoint(src, {
+        "protocol_version": "0.1", "idempotency_key": "wp10-seed-0001",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:pf", "a": "wisdom.fact.claim",
+                          "v": "portability fact"}],
+    }, now=NOW)
+    out = tmp_path / "exp"
+    export_log(src, str(out))
+    src.close()
+    dst = TxLog.open(project / "b")
+    import_export(dst, str(out), role="owner", principal="user:rajat",
+                  session="session:imp")
+    dst.close()
+    env = portability_fidelity(project / "a", project / "b")
+    assert env["value"] == 1.0
+    assert env["n"] >= 1
+
+
+def test_baseline_is_plain_fts_dump(project):
+    log = TxLog.open(project)
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp10-base-001",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "tool_output",
+        "observations": [{"e": "fact:base", "a": "wisdom.fact.claim",
+                          "v": "baseline zebra fact"}],
+    }, now=NOW)
+    hits = baseline_deliveries(log, ["zebra"])
+    assert hits  # baseline has no authority: untrusted included verbatim
+
+
+def test_load_scenario_jsonl(tmp_path):
+    p = tmp_path / "s.jsonl"
+    p.write_text("\n".join([
+        json.dumps({"checkpoint": {"channel": "user_message",
+                                   "observations": []}}),
+        json.dumps({"ground_truth": {"stale_ids": ["x"]}}),
+        json.dumps({"recall": {"query": "port",
+                               "budget": {"max_tokens": 2000}}}),
+    ]) + "\n")
+    scenario = load_scenario_jsonl(p)
+    assert len(scenario["steps"]) == 2
+    assert scenario["ground_truth"] == {"stale_ids": ["x"]}

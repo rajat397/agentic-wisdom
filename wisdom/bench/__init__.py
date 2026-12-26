@@ -5,11 +5,11 @@ acts. The baseline is a plain-FTS text dump with no trust, provenance, paging
 or freshness - the thing a memory product degrades to without authority.
 """
 
-from .canonical import canonical_bytes
-from .errors import WisdomError
-from .ops import checkpoint, commit, handoff, recall
-from .paging import freshness_of, word_tokens
-from .txlog import TxLog, utc_now
+from ..canonical import canonical_bytes
+from ..errors import WisdomError
+from ..ops import checkpoint, commit, handoff, recall
+from ..paging import freshness_of, word_tokens
+from ..txlog import TxLog, utc_now
 
 
 def _envelope(session, harness, **extra):

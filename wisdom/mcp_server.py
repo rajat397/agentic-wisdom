@@ -178,11 +178,11 @@ def serve_stdio(project_dir):
                         {"uriTemplate": u, "name": n, "mimeType": m}
                         for u, n, m in _TEMPLATES]})
                 elif method == "resources/list":
-                    pid = log.get_meta("project_id") or "project:local"
-                    _reply(mid, {"resources": [
-                        {"uri": f"wisdom://{pid}/brief",
-                         "name": "the current always-loaded brief",
-                         "mimeType": "text/plain"}]})
+                    pid = log.get_meta("project_id")
+                    _res = ([{"uri": f"wisdom://{pid}/brief",
+                             "name": "the current always-loaded brief",
+                             "mimeType": "text/plain"}] if pid else [])
+                    _reply(mid, {"resources": _res})
                 elif method == "resources/read":
                     if not isinstance(params.get("uri"), str):
                         _error(mid, -32602, "invalid params: uri must be a string")

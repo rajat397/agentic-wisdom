@@ -128,10 +128,10 @@ Live run 2026-12-25 (key lines):
 ```
 A: promoted to wisdom
 {"status": "ok", "ok": true, "bad_tx": null, "txs": 5, "head": "sha256:fbfd354c2032d4596b67c0eb2863b5540c31b196ae0992d7ba5823dc6618bb2e"}
+{"status": "ok", "imported": 7, "skipped": 0, "awaiting_endorsement": 4, "holds_dropped": [], "awaiting_ids": ["sha256:373d4c9fd566a6a2a8260d175040f662c9cc67a9f22dd54f5b7ebb17cc958f19", "sha256:809f467230680cfb171db277920300b65325991977ed5784d2eb35431ebde713", "sha256:91d7edb0c5f42084234ac640a9442baa6af0f8f81779940777021bf62ab5fb8f", "sha256:455f73e44ba0458d785bab5cb2be5d92d03ca348d00f2567ffd8f442027455b1"], "endorse_hint": "wisdom endorse --project <dir> --role owner --principal <you> --datom <id...>", "log_head": "sha256:09e172593a53a9a5f9caa09e7b8bad40ea592ee7dc93230377aafd0e51294c7d"}
 B: endorsed + wrote timeout fact
 [wisdom brief] project:demo head:sha256:abe1f unit:approx:chars/4
 the staging port is 8443{"status": "ok", "txs": 7, "out": "/tmp/tmp.NIkKLw1pt4/exp2"}
+{"status": "ok", "imported": 5, "skipped": 7, "awaiting_endorsement": 5, "holds_dropped": [], "awaiting_ids": ["sha256:e38183dd4102345bcea1f7816673f9ec82a961bd9b4a476e1fe2fb221050f7de", "sha256:59b1aefc15cfdd4e877cd91f7b0dca7e2a46d40ccc955a1f0e36d8ea48d490b3", "sha256:ef0b37d36cd9249817e8ee82c599c762a9449ab9aeafa4f5dd496e47f04a0980", "sha256:9541e6d849b1985050c0faaabdc8db6de014c2c8139fc95bd9a0d583c296352b", "sha256:082f6e30c33f934a6eaf5425e20c27fb3147db65765b5426686f6288b170067c"], "endorse_hint": "wisdom endorse --project <dir> --role owner --principal <you> --datom <id...>", "log_head": "sha256:0e6389ed330c47156253b2e6258b9e1be6629bf4ad9206a766f3dafe7694666d"}
 return leg ok: timeout fact present in A
-{"status": "ok", "project_id": "project:demo", "log": {"txs": 7, "datoms": 12, "head": "sha256:0e6389ed330c47156253b2e6258b9e1be6629bf4ad9206a766f3dafe7694666d", "chain_ok": true}, "datoms_by_trust": {"user": 9, "assista
-{"status": "ok", "project_id": "project:demo", "log": {"txs": 7, "datoms": 12, "head": "sha256:abe1fcb286b68c6a09b4abd82f10e4faff752e5216a3957aee12e8d302c9d86d", "chain_ok": true}, "datoms_by_trust": {"user": 9, "assista
 ```

@@ -477,3 +477,13 @@ CLI verb + TS injection marking; validated all-or-nothing outcome linkage
 recursive $ref inlining; legacy-DB upgrade ordering. Lease scope decision
 recorded: multi-step ops (import/forget/sweep/export/rebuild) hold leases;
 single-append ops stay tokenless-legal per §12.3's scope list. 294 tests green.
+
+
+**Re-review addendum (fix batch `425f4c6` + deferred closures).** The
+fix-batch re-review (PARTIAL) found the closures incomplete in four places:
+legacy databases could not open (index built before the column existed,
+migration early-return skipping backfill), redacted blobs still exported
+(refs collected after key destruction), dry-run repeat path healing keys,
+and tail dedupe missing. All fixed TDD-first together with WP10a bench
+metrics (M1/M2/M5/M6 + envelope/Wilson/JSONL/plain-FTS baseline; M3/M4/M7/M8
+remain WP10b). Crash-resume verified: HEAD==origin, 300 tests green.
