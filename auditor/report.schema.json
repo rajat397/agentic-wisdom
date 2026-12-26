@@ -77,6 +77,8 @@
           "audited",
           "ci95",
           "n",
+          "denominator",
+          "weighting",
           "verdict"
         ],
         "properties": {
@@ -103,6 +105,12 @@
           "n": {
             "type": "integer",
             "minimum": 0
+          },
+          "denominator": {
+            "type": "string"
+          },
+          "weighting": {
+            "type": "string"
           },
           "verdict": {
             "type": "string",

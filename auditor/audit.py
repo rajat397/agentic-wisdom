@@ -17,6 +17,8 @@ candidate's scoring code. Procedure (docs/22 minimum):
    first; unreproduced baseline invalidates the comparison.
 4. Verdict: reproduced | partially_reproduced (valid, unreproduced) |
    not_reproduced | invalid. Exit 0 iff reproduced/partially_reproduced.
+   check_report itself is crash-proof on artifact shapes (wrapper guard);
+   main adds load/emit guards around it.
 
 Findings carry claim/evidence/what_would_falsify_it plus the exact repro
 command (the audit argv itself). Deterministic: environment date is the
@@ -162,12 +164,23 @@ def _validate_envelope(env, repro):
 
 def _run_reproduce(cmd, seeds, repro):
     """Run cmd `seeds` times; return (values-by-metric, findings, ran_ok)."""
-    argv = shlex.split(cmd)
+    try:
+        argv = shlex.split(cmd)
+    except ValueError as err:
+        return {}, [_finding("P1", "ALL", "reproduction command unparsable",
+                             f"{type(err).__name__}: {err}"[:300],
+                             "reproduction command parses as argv", repro)], False
     by_metric, findings = {}, []
     for _ in range(seeds):
         try:
             r = subprocess.run(argv, capture_output=True, text=True,
                                check=False, timeout=60)
+        except OSError as err:
+            findings.append(_finding(
+                "P1", "ALL", "reproduction command failed to launch",
+                {"argv": argv, "error": f"{type(err).__name__}: {err}"[:300]},
+                "reproduction executable exists and starts", repro))
+            return {}, findings, False
         except subprocess.TimeoutExpired:
             findings.append(_finding(
                 "P1", "ALL", "reproduction command timed out (60s)",
@@ -205,7 +218,7 @@ def _run_reproduce(cmd, seeds, repro):
             # mismatch to the right tier); unhashable shapes are skipped —
             # already P1-invalid above.
             ident = _identity(e) if isinstance(e, dict) and all(
-                isinstance(e.get(k), str)
+                isinstance(e.get(k), str) and e.get(k).strip()
                 for k in ("metric", "denominator", "weighting")) else None
             vf, _ok = _validate_envelope(e, repro)
             for f in vf:
@@ -277,7 +290,50 @@ def _reproduce_against(envs, cmd, seeds, repro):
     return findings, audited
 
 
+def _fallback_report(repro_command, err, *, corpus=None, corpus_sha256=None,
+                       commit=None):
+    """Schema-shaped invalid report for artifact-triggered failures."""
+    return {
+        "verdict": "invalid",
+        "corpus": {"id": Path(corpus).name if corpus else None,
+                   "sha256": corpus_sha256},
+        "candidate": {"commit": (commit.lower() if isinstance(commit, str)
+                                 else commit),
+                      "system": None},
+        "metrics": [],
+        "baseline_reproduced": None,
+        "leakage_checks": [],
+        "findings": [_finding(
+            "P0", "ALL", "auditor could not process artifacts",
+            f"{type(err).__name__}: {err}"[:300],
+            "artifacts parse and audit without internal errors",
+            repro_command)],
+        "disputes": [],
+        "environment": {"hardware": f"{platform.system()} {platform.machine()}",
+                        "versions": {"python": platform.python_version(),
+                                     "auditor": "audit.py-docs22"},
+                        "date": None},
+    }
+
+
 def check_report(results, *, repro_command, corpus=None, corpus_sha256=None,
+                 prereg=None, commit=None, reproduce_cmd=None, seeds=3,
+                 baseline=None, baseline_cmd=None):
+    """Crash-proof boundary (R7 F5 decision): crafted artifact shapes
+    yield a schema-shaped invalid report, never an exception."""
+    try:
+        return _check_report_impl(
+            results, repro_command=repro_command, corpus=corpus,
+            corpus_sha256=corpus_sha256, prereg=prereg, commit=commit,
+            reproduce_cmd=reproduce_cmd, seeds=seeds,
+            baseline=baseline, baseline_cmd=baseline_cmd)
+    except (ValueError, TypeError, OverflowError, KeyError, OSError,
+            RecursionError) as err:
+        return _fallback_report(repro_command, err, corpus=corpus,
+                                corpus_sha256=corpus_sha256, commit=commit)
+
+
+def _check_report_impl(results, *, repro_command, corpus=None, corpus_sha256=None,
                  prereg=None, commit=None, reproduce_cmd=None, seeds=3,
                  baseline=None, baseline_cmd=None):
     findings = []
@@ -472,7 +528,19 @@ def check_report(results, *, repro_command, corpus=None, corpus_sha256=None,
 
     system = next((e["versions"].get("system") for e in valid
                    if isinstance(e.get("versions"), dict)), None)
-    dates = [e["date"] for e in valid if isinstance(e.get("date"), str)]
+    # environment.date = latest envelope instant (parsed, not lexicographic)
+    import datetime as _dt
+    _parsed = []
+    for e in valid:
+        _raw = e.get("date")
+        if isinstance(_raw, str):
+            try:
+                _parsed.append(_dt.datetime.fromisoformat(
+                    _raw.replace("Z", "+00:00")))
+            except ValueError:
+                pass
+    env_date = (max(_parsed).isoformat().replace("+00:00", "Z")
+                if _parsed else None)
     leakage = [{
         "check": "test-set contamination",
         "result": "suspect",  # never "clean" from artifacts alone (hash = evidence, not proof)
@@ -495,8 +563,10 @@ def check_report(results, *, repro_command, corpus=None, corpus_sha256=None,
         "candidate": {"commit": commit_norm, "system": system},
         "metrics": [{"id": e["metric"], "reported": e["value"],
                      "audited": audited.get(_identity(e)), "ci95": e["ci95"],
-                     "n": e["n"], "verdict": metric_verdicts.get(_identity(e),
-                                                                  "insufficient")}
+                     "n": e["n"], "denominator": e["denominator"],
+                     "weighting": e["weighting"],
+                     "verdict": metric_verdicts.get(_identity(e),
+                                                     "insufficient")}
                     for e in valid],
         "baseline_reproduced": baseline_reproduced,
         "leakage_checks": leakage,
@@ -506,7 +576,7 @@ def check_report(results, *, repro_command, corpus=None, corpus_sha256=None,
         "environment": {"hardware": f"{platform.system()} {platform.machine()}",
                         "versions": {"python": platform.python_version(),
                                      "auditor": "audit.py-docs22"},
-                        "date": max(dates) if dates else None},
+                        "date": env_date},
     }
 
 
@@ -525,12 +595,13 @@ def main(argv=None):
 
     repro_command = "python3 " + shlex.join([str(Path(__file__).resolve()), *argv])
     corpus_sha = None
-    commit_norm = args.commit.lower() if isinstance(args.commit, str) else args.commit
     try:
-        results = json.loads(Path(args.results).read_text(encoding="utf-8"))
+        # Corpus first (R7 F2): its sha survives in the fallback even when
+        # results parsing crashes.
         if args.corpus:
             corpus_sha = hashlib.sha256(
                 Path(args.corpus).read_bytes()).hexdigest()
+        results = json.loads(Path(args.results).read_text(encoding="utf-8"))
         prereg = json.loads(Path(args.prereg).read_text(encoding="utf-8")) \
             if args.prereg else None
         baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8")) \
@@ -542,33 +613,26 @@ def main(argv=None):
             baseline=baseline, baseline_cmd=args.baseline_cmd)
     except (ValueError, TypeError, OverflowError, KeyError, OSError,
             RecursionError) as err:
-        # Boundary guard (R5 F3/R6 F1): crafted artifacts must yield a JSON
-        # invalid report, never a traceback.
-        report = {
-            "verdict": "invalid",
-            "corpus": {"id": Path(args.corpus).name if args.corpus else None,
-                       "sha256": corpus_sha},
-            "candidate": {"commit": commit_norm, "system": None},
-            "metrics": [],
-            "baseline_reproduced": None,
-            "leakage_checks": [],
-            "findings": [_finding(
-                "P0", "ALL", "auditor could not process artifacts",
-                f"{type(err).__name__}: {err}"[:300],
-                "artifacts parse and audit without internal errors",
-                repro_command)],
-            "disputes": [],
-            "environment": {"hardware": f"{platform.system()} {platform.machine()}",
-                            "versions": {"python": platform.python_version(),
-                                         "auditor": "audit.py-docs22"},
-                            "date": None},
-        }
-        report["findings"] = [{k: v for k, v in f.items()
-                               if not k.startswith("_")}
-                              for f in report["findings"]]
-    # ensure_ascii=True: lone surrogates in crafted artifacts escape as
-    # \udXXX instead of crashing print on strict UTF-8 stdout (R6 F1).
-    print(json.dumps(report, ensure_ascii=True, sort_keys=True))
+        # Boundary guard: crafted artifacts yield a JSON invalid report.
+        report = _fallback_report(repro_command, err, corpus=args.corpus,
+                                  corpus_sha256=corpus_sha, commit=args.commit)
+    # Guarded emit (R7 F1): serialization inside the guard's protection;
+    # ensure_ascii escapes lone surrogates instead of crashing print.
+    try:
+        out = json.dumps(report, ensure_ascii=True, sort_keys=True)
+    except (RecursionError, TypeError, ValueError, OverflowError) as err:
+        out = json.dumps(_fallback_report(
+            repro_command, err, corpus=args.corpus,
+            corpus_sha256=corpus_sha, commit=args.commit),
+            ensure_ascii=True, sort_keys=True)
+        report = {"verdict": "invalid"}
+    try:
+        print(out)
+    except BrokenPipeError:
+        import contextlib, os as _os
+        with contextlib.suppress(Exception):
+            _os.dup2(_os.open(_os.devnull, _os.O_WRONLY), sys.stdout.fileno())
+        return 1
     return 0 if report["verdict"] in ("reproduced", "partially_reproduced") else 1
 
 

@@ -679,6 +679,46 @@ def test_promr_ever_bearing_semantics(project):
     assert rates["prom_r"]["k"] == 1 and rates["prom_r"]["n"] == 1, rates["prom_r"]
 
 
+def test_promr_retract_before_promotion_counts(project):
+    """Ever-bearing: claim retracted BEFORE promotion still counts (R7 F7)."""
+    from wisdom.bench.metrics import promotion_rates
+    from wisdom.ops import checkpoint, commit, forget
+    from wisdom.txlog import TxLog
+
+    def base(key, **kw):
+        d = {"protocol_version": "0.1", "idempotency_key": key,
+             "project_id": "project:test", "session_id": "session:test",
+             "harness": {"id": "opencode", "version": "1.18.35"}}
+        d.update(kw)
+        return d
+
+    now = "2026-12-25T00:00:00.000000Z"
+    log = TxLog.open(project)
+    v1 = checkpoint(log, base("tmpr2-seed01", boundary="stop",
+                              channel="user_message",
+                              observations=[{"e": "fact:tb",
+                                             "a": "wisdom.fact.claim",
+                                             "v": "first claim"}]),
+                    now=now)["accepted"][0]
+    forget(log, base("tmpr2-exp001", boundary="user_message",
+                     channel="user_message", mode="expire",
+                     reason_code="user_request", dry_run=False,
+                     authorization={"principal": "user:demo", "role": "owner"},
+                     selectors={"datom_ids": [v1]}), now=now)
+    v2 = checkpoint(log, base("tmpr2-seed02", boundary="stop",
+                              channel="user_message",
+                              observations=[{"e": "fact:tb",
+                                             "a": "wisdom.fact.claim",
+                                             "v": "second claim"}]),
+                    now=now)["accepted"][0]
+    commit(log, base("tmpr2-prom1", action="promote", targets=[v2],
+                     target_rung="belief", rationale="t"), now=now)
+    rates = promotion_rates(log)
+    log.close()
+    # k=1 (entity ever-bearing), n=2 (both claim asserts ever in log)
+    assert rates["prom_r"]["k"] == 1 and rates["prom_r"]["n"] == 2, rates["prom_r"]
+
+
 def test_pf_empty_and_nonempty_pass_auditor(project, tmp_path):
     from wisdom.bench.metrics import portability_fidelity
     from wisdom.txlog import TxLog
@@ -933,8 +973,9 @@ def test_reproduced_invalid_attributed_per_tier(tmp_path):
                       % (clean, bad_od))
     rep = mod.check_report({"metrics": [clean, od]}, repro_command="probe",
                            reproduce_cmd=f"{sys.executable} {script}", seeds=3)
-    rows = {(m["id"], m["n"]): m["verdict"] for m in rep["metrics"]}
-    assert rows[("M1-SRR", 2)] == "mismatch", rep["metrics"]
+    rows = {m["denominator"]: m["verdict"] for m in rep["metrics"]}
+    assert rows["tier=all"] == "match", rep["metrics"]
+    assert rows["tier=on_demand"] == "mismatch", rep["metrics"]
     assert rep["verdict"] == "not_reproduced"
 
 
@@ -944,6 +985,63 @@ def test_date_grammar_aligned(tmp_path):
                           denominator="d", weighting="uniform")
     r = _run_audit({"metrics": [{**env, "date": "2026-01-01T00:00"}]}, tmp_path)
     assert r.returncode == 1  # auditor rejects: not in the shared grammar
+
+
+def test_check_report_direct_api_never_raises(tmp_path):
+    """Direct check_report calls survive crafted shapes (R7 F5 decision)."""
+    mod = _load_audit_module()
+    good = _good_results()
+    rep = mod.check_report(good, repro_command="probe", commit=123)
+    assert rep["verdict"] == "invalid"
+    rep = mod.check_report(good, repro_command="probe",
+                           reproduce_cmd="/nonexistent-bin-xyz")
+    assert rep["verdict"] in ("not_reproduced", "invalid")
+    assert any(f["severity"] == "P1" for f in rep["findings"])
+    rep = mod.check_report(good, repro_command="probe",
+                           reproduce_cmd="'unterminated")
+    assert rep["verdict"] in ("not_reproduced", "invalid")
+
+
+def test_fallback_preserves_corpus_sha(tmp_path):
+    import hashlib
+    corpus = tmp_path / "bench.jsonl"
+    corpus.write_text("{}\n")
+    sha = hashlib.sha256(corpus.read_bytes()).hexdigest()
+    deep = tmp_path / "deep.json"
+    deep.write_text('{"metrics":' + "[" * 5000 + "]" * 5000 + "}")
+    r = subprocess.run([sys.executable, str(AUDIT), str(deep),
+                        "--corpus", str(corpus)],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 1
+    report = json.loads(r.stdout)
+    assert report["corpus"]["sha256"] == sha
+
+
+def test_deep_disputes_evidence_no_traceback(tmp_path):
+    env = '{"metric":"M1-SRR","value":0.25,"k":1,"n":4,"ci95":[0,1],' \
+          '"denominator":"d","weighting":"u","versions":{"system":"s",' \
+          '"harness":"h","model":"m"},"date":"2026-01-01"}'
+    for depth in (990, 1500, 3000):
+        text = ('{"metrics":[' + env + '],"disputes":[{"claim":"c",'
+                '"evidence":' + "[" * depth + "]" * depth + "}]}")
+        p = tmp_path / f"deep-{depth}.json"
+        p.write_text(text)
+        r = subprocess.run([sys.executable, str(AUDIT), str(p)],
+                           capture_output=True, text=True, check=False)
+        assert "Traceback" not in r.stderr, (depth, r.stderr[-300:])
+        # stdout may itself be too deep for the test's parser (pytest stack
+        # depth differs from the subprocess's); assert by substring there.
+        if depth < 500:
+            assert json.loads(r.stdout)["verdict"] in (
+                "partially_reproduced", "invalid")
+        else:
+            assert '"verdict"' in r.stdout
+
+
+def test_metrics_rows_carry_denominator_weighting(tmp_path):
+    r = _run_audit(_good_results(), tmp_path)
+    row = json.loads(r.stdout)["metrics"][0]
+    assert row["denominator"] and row["weighting"]
 
 
 def test_prereg_corpus_hash_mismatch_rejected(tmp_path):

@@ -771,3 +771,34 @@ record-ever-bearing.
 - F6: fallback + missing-file schema-conformance tests (mini-validator
   over fallback reports).
 372 tests green.
+
+
+## 2026-12-26 — Round-7 re-review: FAIL (1 P1), crash class closed at boundary
+
+**What happened.** Seventh review of b11791f: FAIL, 1 P1 / 2 P2 / 3 P3
+(round-7 numbering in docs/25 Round-6 entry = session ses_d4dbd8de).
+Probes adjudicated by parent execution: depth sweep 100..3000 found NO
+loads/dumps window (<=990 both succeed; >=1000 loads RecursionError ->
+guard invalid), so the P1 depth path is unreachable on this Python —
+but print sat outside the guard (BrokenPipe/surrogate classes), and
+direct check_report crashed on commit=int / missing reproduce binary /
+unterminated shlex quote. User chose: harden check_report fully.
+
+- F1: emit path guarded (dumps inside try with shallow fallback
+  re-dump; BrokenPipe -> devnull + exit 1); RecursionError added to
+  main guard and _run_reproduce parse catches.
+- F2: corpus sha computed BEFORE results load (fallback preserves it
+  on results-parse crashes); test with valid corpus + deep results.
+- F3/F4: per-tier test re-keyed by denominator from emitted rows
+  (old (id,n) keying collided at n=2); metrics rows now carry
+  denominator+weighting (schema extended, required); identity gate
+  strengthened to validator non-empty-string parity.
+- F5: check_report wrapped (_check_report_impl + _fallback_report):
+  direct API never raises on artifact shapes; launch failures
+  (missing binary, shlex errors) are P1 findings inside
+  _run_reproduce. Contract documented in audit.py docstring.
+- F6: environment.date = max by parsed instant, emitted normalized
+  ISO; schema date pattern remains shape-only by design (calendar
+  validity enforced by the auditor validator) — noted here.
+- F7: retract-before-promotion PromR pin test (ever-bearing counts).
+377 tests green.
