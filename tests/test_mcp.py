@@ -177,6 +177,8 @@ def test_resource_project_mismatch_rejected(project, client):
 def test_blob_and_export_resources(project, client, tmp_path):
     import hashlib as _hl
 
+    client.call("tools/call", {"name": "wisdom_checkpoint", "arguments": REQ})
+
     blob_dir = project / ".wisdom" / "blobs" / "sha256"
     blob_dir.mkdir(parents=True, exist_ok=True)
     h = _hl.sha256(b"hello blob").hexdigest()
@@ -247,3 +249,87 @@ def test_server_no_network_subprocess(project):
     finally:
         proc.stdin.close()
         proc.wait(timeout=10)
+
+
+def _all_refs(node):
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if k == "$ref":
+                yield v
+            yield from _all_refs(v)
+    elif isinstance(node, list):
+        for x in node:
+            yield from _all_refs(x)
+
+
+def test_tools_schemas_are_standalone(client):
+    tools = client.call("tools/list")["result"]["tools"]
+    for t in tools:
+        assert list(_all_refs(t["inputSchema"])) == [], t["name"]
+
+
+def test_unbound_log_rejects_resource_project(project, client):
+    r = client.call("resources/read", {"uri": "wisdom://project:anything/brief"})
+    assert r["error"]["data"]["wisdom_code"] == "WISDOM_E_PROJECT_NOT_FOUND"
+
+
+def test_brief_read_does_not_write_audit(project, tmp_path):
+    from wisdom.ops import checkpoint as _cp
+    log = TxLog.open(project)
+    _cp(log, {**REQ, "idempotency_key": "brief-audit-001",
+              "observations": [{"e": "fact:brief", "a": "wisdom.fact.claim",
+                                "v": "brief audit fact"},
+                               {"e": "fact:brief", "a": "wisdom.rung",
+                                "v": "wisdom"}]}, now=NOW)
+    (before,) = log.conn.execute("SELECT count(*) FROM delivery_audit").fetchone()
+    log.close()
+    c = _Client(project)
+    try:
+        c.call("initialize", {"protocolVersion": "2024-11-05",
+                              "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}})
+        c.notify("notifications/initialized")
+        r = c.call("resources/read", {"uri": "wisdom://project:test/brief"})
+        assert "brief audit fact" in r["result"]["contents"][0]["text"]
+    finally:
+        c.close()
+    log2 = TxLog.open(project)
+    (after,) = log2.conn.execute("SELECT count(*) FROM delivery_audit").fetchone()
+    assert after == before
+
+
+def test_export_resource_content(project, client):
+    from wisdom.ops import checkpoint as _cp
+    log = TxLog.open(project)
+    _cp(log, {**REQ, "idempotency_key": "exp-res-00001"}, now=NOW)
+    log.close()
+    r = client.call("resources/read",
+                    {"uri": "wisdom://project:test/export/snap1"})
+    manifest = json.loads(r["result"]["contents"][0]["text"])
+    assert manifest["project_id"] == "project:test"
+    assert manifest["tx_count"] >= 1
+
+
+def test_broken_pipe_clean_exit(project):
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "wisdom", "serve", "--mcp", "stdio",
+         "--project", str(project)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True)
+    proc.stdin.write(json.dumps(
+        {"jsonrpc": "2.0", "id": 1, "method": "ping"}) + "\n")
+    proc.stdin.flush()
+    assert json.loads(proc.stdout.readline())["result"] == {}
+    proc.stdout.close()  # client disconnects mid-session
+    proc.stdin.write(json.dumps(
+        {"jsonrpc": "2.0", "id": 2, "method": "ping"}) + "\n")
+    proc.stdin.flush()
+    rc = proc.wait(timeout=10)
+    assert rc == 0
+    assert "Traceback" not in proc.stderr.read()
+
+
+def test_invalid_param_types(client):
+    r = client.call("tools/call", {"name": ["x"], "arguments": {}})
+    assert r["error"]["code"] == -32602
+    r = client.call("resources/read", {"uri": 123})
+    assert r["error"]["code"] == -32602

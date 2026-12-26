@@ -8,6 +8,7 @@ delimited JSON-RPC 2.0 on stdin/stdout, diagnostics to stderr.
 """
 
 import base64
+import os
 import json
 import re
 import sys
@@ -33,6 +34,8 @@ _DESCRIBE = {
     "wisdom_commit": "promote / correct / resolve / record decision",
     "wisdom_forget": "expire / redact / shred",
 }
+_EXPORT_CACHE = {}  # head digest -> manifest text (export resource cache)
+
 _TEMPLATES = [
     ("wisdom://{project}/brief", "the current always-loaded brief", "text/plain"),
     ("wisdom://{project}/datom/{id}", "one datom rendered with metadata", "application/json"),
@@ -51,7 +54,8 @@ def _load_schema(op):
     def resolve(node, seen=()):
         if isinstance(node, dict):
             ref = node.get("$ref")
-            if isinstance(ref, str) and ref.startswith("defs.json#/$defs/"):
+            if isinstance(ref, str) and (ref.startswith("defs.json#/$defs/")
+                                          or ref.startswith("#/$defs/")):
                 name = ref.rsplit("/", 1)[-1]
                 base = resolve(defs[name], seen + (name,)) if name not in seen else {}
                 merged = dict(base)
@@ -157,7 +161,7 @@ def serve_stdio(project_dir):
                 elif method == "tools/call":
                     name = params.get("name")
                     args = params.get("arguments")
-                    if name not in _TOOLS or not isinstance(args, dict):
+                    if not isinstance(name, str) or name not in _TOOLS or not isinstance(args, dict):
                         _error(mid, -32602, "invalid tool call params")
                         continue
                     op = _TOOLS[name][0]
@@ -180,7 +184,10 @@ def serve_stdio(project_dir):
                          "name": "the current always-loaded brief",
                          "mimeType": "text/plain"}]})
                 elif method == "resources/read":
-                    _reply(mid, {"contents": [_read_resource(log, params.get("uri") or "")]})
+                    if not isinstance(params.get("uri"), str):
+                        _error(mid, -32602, "invalid params: uri must be a string")
+                    else:
+                        _reply(mid, {"contents": [_read_resource(log, params["uri"])]})
                 else:
                     _error(mid, -32601, f"method not found: {method}")
             except _Gone:
@@ -196,7 +203,14 @@ def serve_stdio(project_dir):
                     _error(mid, -32603, "internal error")
                 except _Gone:
                     break
+    except _Gone:
+        pass
     finally:
+        try:
+            _devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(_devnull, sys.stdout.fileno())
+        except Exception:  # noqa: BLE001 - shutdown path; nothing else to do
+            pass
         try:
             log.close()
         except Exception as _close_err:  # noqa: BLE001 - shutdown must not mask exit
@@ -209,7 +223,7 @@ def _read_resource(log, uri):
     if not m:
         raise WisdomError(TARGET_NOT_FOUND, f"bad resource uri {uri!r}")
     _bound = log.get_meta("project_id")
-    if _bound and m.group(1) != _bound:
+    if not _bound or m.group(1) != _bound:
         # The URI project segment must name this log (C-905 on the new surface).
         raise WisdomError(PROJECT_NOT_FOUND,
                           f"project {m.group(1)!r} is not this log's project")
@@ -222,7 +236,7 @@ def _read_resource(log, uri):
             "harness": {"id": "mcp", "version": "1"},
             "query": {"rungs": ["wisdom"]}, "tier": "always",
             "budget": {"max_tokens": 300, "max_items": 8},
-        })
+        }, record_delivery=False)
         identity = (f"[wisdom brief] {pid} head:{log.head()[:12]} "
                     f"unit:approx:chars/4")
         body = "\n".join(i["text"] for i in page["items"]) or "memory empty"
@@ -260,8 +274,13 @@ def _read_resource(log, uri):
         # snapshot_id is accepted but reads always export current head in
         # this slice (documented semantics; no snapshot store exists).
         from .portability import export_log
-        with tempfile.TemporaryDirectory() as td:
-            export_log(log, td)
-            manifest = (Path(td) / "manifest.json").read_text(encoding="utf-8")
-        return {"uri": uri, "mimeType": "application/json", "text": manifest}
+        _head = log.head()
+        _cached = _EXPORT_CACHE.get(_head)
+        if _cached is None:
+            with tempfile.TemporaryDirectory() as td:
+                export_log(log, td)
+                _cached = (Path(td) / "manifest.json").read_text(encoding="utf-8")
+            _EXPORT_CACHE.clear()
+            _EXPORT_CACHE[_head] = _cached
+        return {"uri": uri, "mimeType": "application/json", "text": _cached}
     raise WisdomError(TARGET_NOT_FOUND, f"unknown resource {uri!r}")

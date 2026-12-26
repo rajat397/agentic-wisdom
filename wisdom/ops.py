@@ -390,7 +390,7 @@ def _corroboration_map(log, candidates, eff, retracted, superseded,
     return _corr_best, _src_verified
 
 
-def recall(log, req, now=None):
+def recall(log, req, now=None, record_delivery=True):
     """Assemble one page of memory under the tier's token budget."""
     from .txlog import utc_now
 
@@ -683,11 +683,12 @@ def recall(log, req, now=None):
         effective = eff.get(c["did"], c["trust"])
         authority = authority_for(effective, fresh["state"], rung=rung,
                                   conflicted=conflict["conflicted"])
-        log.conn.execute(
-            "INSERT INTO delivery_audit (datom_id, session_id, tier, tokens, tx_head,"
-            " delivered_at) VALUES (?,?,?,?,?,?)",
-            (c["did"], req["session_id"], tier, tokens, log.head(), now),
-        )
+        if record_delivery:
+            log.conn.execute(
+                "INSERT INTO delivery_audit (datom_id, session_id, tier, tokens, tx_head,"
+                " delivered_at) VALUES (?,?,?,?,?,?)",
+                (c["did"], req["session_id"], tier, tokens, log.head(), now),
+            )
         items.append({
             "datom_ids": [c["did"]] + c.get("superseded_ids", []),
             "rung": rung,

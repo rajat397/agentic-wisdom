@@ -431,3 +431,17 @@ wheel), and a pre-existing pyproject bug repaired (`requires-python` and
 setuptools rejects). Adapter TS remains repo-carried for editable installs;
 wheel installs get a loud STORAGE error from `adapter install` until WP12
 packages it.
+
+
+**Re-review addendum (same day).** PARTIAL again: 4 P2 (nested `$ref`s still
+dangling in served schemas; export snapshot_id silently ignored with a
+tautological assert; brief reads still wrote audit rows; durable docs
+contradicting each other on install status + truncated demo transcript),
+5 P3 (weak parity/no-network tests, unbound-log project hole, `--force`
+symlink follow, broken-pipe untested + param type errors, wheel contents
+unlocked in CI). All fixed: recursive ref inlining with a zero-`$ref`
+assertion, head-cached exports with content assertions, audit-free brief
+reads, docs/tick/transcript corrections, force-unlink for symlinks,
+pipe-shutdown + param-type tests, wheel smoke test in CI. Claude hooks
+installed from the user's standing "finish pending" directive (backup
+kept); WP7 tick stays open only for live-session evidence. 281 tests green.

@@ -49,7 +49,7 @@ Claude Code passes the event JSON on stdin (includes `cwd` and
 `session_id`); the hook reads it, opens `<cwd>/.wisdom/wisdom.db`, and acts.
 Projects without `.wisdom/` are ignored (fail-open, prints nothing).
 
-Removal: delete the five entries above. The hook never blocks a session:
+Removal: delete the six entries above. The hook never blocks a session:
 errors exit 0 with empty stdout, except that injection stdout becomes
 context exactly like a `SessionStart` hook text.
 

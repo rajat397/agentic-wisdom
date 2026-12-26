@@ -111,3 +111,36 @@ def test_adapter_install_refuses_symlink_dest(project, tmp_path):
     r = _cli("adapter", "install", "opencode", "--dest", str(link))
     assert r.returncode != 0
     assert target.read_text() == "// real\n"
+
+
+def test_wheel_contains_package_data(tmp_path):
+    import zipfile
+
+    r = subprocess.run(
+        [sys.executable, "-m", "pip", "wheel", ".", "--no-deps",
+         "-w", str(tmp_path / "dist")],
+        capture_output=True, text=True, cwd=str(project_root()), check=False)
+    assert r.returncode == 0, r.stderr[-500:]
+    whl = sorted((tmp_path / "dist").glob("*.whl"))[-1]
+    names = zipfile.ZipFile(whl).namelist()
+    for need in ("wisdom/mcp_server.py", "wisdom/schemas/defs.json",
+                 "wisdom/schemas/recall.json", "wisdom/profiles/opencode.json",
+                 "wisdom/profiles/wisdom-min.json"):
+        assert any(n.endswith(need) for n in names), need
+
+
+def project_root():
+    import pathlib as _pl
+    return _pl.Path(__file__).resolve().parents[1]
+
+
+def test_adapter_force_symlink_replaces_link_not_target(project, tmp_path):
+    target = tmp_path / "real.ts"
+    target.write_text("// real\n")
+    link = tmp_path / "link.ts"
+    link.symlink_to(target)
+    r = _cli("adapter", "install", "opencode", "--dest", str(link), "--force")
+    assert r.returncode == 0, r.stderr
+    assert target.read_text() == "// real\n"
+    assert not link.is_symlink()
+    assert "WisdomOpencode" in link.read_text()

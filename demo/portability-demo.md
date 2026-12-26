@@ -99,6 +99,16 @@ echo '{"cwd":"'"$DEMO/b"'","session_id":"s1","prompt":"staging"}' \
 wisdom export --project "$DEMO/b" --out "$DEMO/exp2"
 wisdom import --project "$DEMO/a" --from "$DEMO/exp2" \
   --role owner --principal user:you --session session:imp2
+python3 - <<PY
+import sys
+sys.path.insert(0, ".")
+from wisdom.txlog import TxLog
+log = TxLog.open("$DEMO/a")
+(n,) = log.conn.execute(
+    "SELECT count(*) FROM datom WHERE e='fact:timeout'").fetchone()
+assert n == 1, n
+print("return leg ok: timeout fact present in A")
+PY
 wisdom measure --project "$DEMO/a"
 wisdom measure --project "$DEMO/b"
 echo "DEMO_DIR=$DEMO"
@@ -113,14 +123,15 @@ Expected:
 
 ## Recorded run
 
-Recorded live run (2026-12-25):
+Live run 2026-12-25 (key lines):
 
 ```
 A: promoted to wisdom
 {"status": "ok", "ok": true, "bad_tx": null, "txs": 5, "head": "sha256:fbfd354c2032d4596b67c0eb2863b5540c31b196ae0992d7ba5823dc6618bb2e"}
 B: endorsed + wrote timeout fact
-[wisdom brief] project:demo head:sha256:000a9 unit:approx:chars/4
-the staging port is 8443{"status": "ok", "txs": 7, "out": "/tmp/tmp.09EWreDOII/exp2"}
-{"status": "ok", "project_id": "project:demo", "log": {"txs": 7, "datoms": 12, "head": "sha256:dbc31926fd983d9021537fdde9fa76256c8f8c607565e6770ebaa4a8f0b723b8", "chain_ok": true}, "datoms_by_trust": 
-{"status": "ok", "project_id": "project:demo", "log": {"txs": 7, "datoms": 12, "head": "sha256:000a9b0dffd5f8921943f4e5e496f7f00d1a79448060f14a293dd22d5f53a807", "chain_ok": true}, "datoms_by_trust": 
+[wisdom brief] project:demo head:sha256:abe1f unit:approx:chars/4
+the staging port is 8443{"status": "ok", "txs": 7, "out": "/tmp/tmp.NIkKLw1pt4/exp2"}
+return leg ok: timeout fact present in A
+{"status": "ok", "project_id": "project:demo", "log": {"txs": 7, "datoms": 12, "head": "sha256:0e6389ed330c47156253b2e6258b9e1be6629bf4ad9206a766f3dafe7694666d", "chain_ok": true}, "datoms_by_trust": {"user": 9, "assista
+{"status": "ok", "project_id": "project:demo", "log": {"txs": 7, "datoms": 12, "head": "sha256:abe1fcb286b68c6a09b4abd82f10e4faff752e5216a3957aee12e8d302c9d86d", "chain_ok": true}, "datoms_by_trust": {"user": 9, "assista
 ```

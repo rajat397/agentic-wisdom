@@ -153,6 +153,8 @@ def main(argv=None):
                         and _dest.read_bytes() != _src.read_bytes()):
                     raise WisdomError(INVALID_REQUEST,
                                       "refusing to overwrite differing file (pass --force)")
+                if _dest.is_symlink():
+                    _dest.unlink()  # --force: replace the link itself, never its target
                 _dest.parent.mkdir(parents=True, exist_ok=True)
                 _shutil.copy2(_src, _dest)
             except OSError as err:
