@@ -1241,6 +1241,115 @@ def test_nonutf8_repro_output_labeled_decode(tmp_path):
     assert any("decod" in f["claim"] for f in rep["findings"]), rep["findings"]
 
 
+def test_sha_sentinel_no_pin_credit(tmp_path):
+    """Mistyped sha must not match sentinel prereg sha for pin credit (R10 F1)."""
+    mod = _load_audit_module()
+    script = tmp_path / "repro-sha.py"
+    env = metric_envelope("M1-SRR", value=0.25, k=1, n=4,
+                          denominator="d", weighting="uniform")
+    script.write_text("import json\nprint(json.dumps({'metrics':[%r]}))\n" % env)
+    res = {"metrics": [{**env, "ci95": [0.0, 1.0]}],
+           "candidate_commit": "abc1234"}
+    rep = mod.check_report(
+        res, repro_command="probe", corpus_sha256=999,
+        prereg={"corpus_sha256": "<non-string sha>", "commit": "abc1234"},
+        commit="abc1234", reproduce_cmd=f"{sys.executable} {script}",
+        baseline={"metrics": [{**env, "ci95": [0.0, 1.0]}]},
+        baseline_cmd=f"{sys.executable} {script}")
+    assert rep["verdict"] == "invalid", rep["verdict"]
+    assert any(f["severity"] == "P0" for f in rep["findings"])
+
+
+def test_prereg_int_commit_no_credit(tmp_path):
+    """Numeric prereg commit is malformed, never pin credit (R10 F2)."""
+    mod = _load_audit_module()
+    script = tmp_path / "repro-pc.py"
+    env = metric_envelope("M1-SRR", value=0.25, k=1, n=4,
+                          denominator="d", weighting="uniform")
+    script.write_text("import json\nprint(json.dumps({'metrics':[%r]}))\n" % env)
+    res = {"metrics": [{**env, "ci95": [0.0, 1.0]}],
+           "candidate_commit": "1234567"}
+    rep = mod.check_report(
+        res, repro_command="probe", corpus_sha256="x" * 64,
+        prereg={"corpus_sha256": "x" * 64, "commit": 1234567},
+        commit="1234567", reproduce_cmd=f"{sys.executable} {script}",
+        baseline={"metrics": [{**env, "ci95": [0.0, 1.0]}]},
+        baseline_cmd=f"{sys.executable} {script}")
+    assert rep["verdict"] == "invalid"
+    assert any(f["severity"] == "P0" for f in rep["findings"])
+
+
+def test_empty_commit_and_prereg_invalid(tmp_path):
+    """Supplied-but-empty pins are P0, not absent (R10 F3)."""
+    p = tmp_path / "results.json"
+    p.write_text(json.dumps(_good_results()))
+    r = subprocess.run([sys.executable, str(AUDIT), str(p), "--commit", ""],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 1
+    assert json.loads(r.stdout)["verdict"] == "invalid"
+    prereg = tmp_path / "prereg.json"
+    prereg.write_text("{}")
+    r = subprocess.run([sys.executable, str(AUDIT), str(p),
+                        "--prereg", str(prereg)],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 1
+    assert json.loads(r.stdout)["verdict"] == "invalid"
+
+
+def test_baseline_cmd_without_baseline_p1(tmp_path):
+    mod = _load_audit_module()
+    script = tmp_path / "repro-bc.py"
+    script.write_text("print('{\"metrics\": []}')\n")
+    rep = mod.check_report(_good_results(), repro_command="probe",
+                           baseline_cmd=f"{sys.executable} {script}")
+    assert rep["verdict"] != "reproduced"
+    assert any("baseline command given but no baseline" in f["claim"]
+               for f in rep["findings"]), rep["findings"]
+
+
+def test_seeds_mistyped_named_finding(tmp_path):
+    mod = _load_audit_module()
+    rep = mod.check_report(_good_results(), repro_command="probe",
+                           reproduce_cmd="echo hi", seeds="3")
+    assert rep["verdict"] == "invalid"
+    assert any("seeds" in f["claim"] for f in rep["findings"]), rep["findings"]
+    assert not any("could not process" in f["claim"] for f in rep["findings"])
+
+
+def test_seeds_zero_empty_cmd_claim_visible(tmp_path):
+    mod = _load_audit_module()
+    rep = mod.check_report(_good_results(), repro_command="probe",
+                           reproduce_cmd="", seeds=0)
+    claims = [f["claim"] for f in rep["findings"]]
+    assert any("seeds" in c for c in claims), claims
+    assert any("empty" in c for c in claims), claims
+
+
+def test_infinity_evidence_preserves_findings(tmp_path):
+    p = tmp_path / "inf.json"
+    p.write_text('{"metrics":[{"metric":"M1","value":1e400,"k":1,"n":4,'
+                 '"ci95":[0,1],"denominator":"d","weighting":"u",'
+                 '"versions":{"system":"s","harness":"h","model":"m"},'
+                 '"date":"2026-01-01"}]}')
+    r = subprocess.run([sys.executable, str(AUDIT), str(p)],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 1
+
+    def _boom(c):
+        raise ValueError(c)
+    report = json.loads(r.stdout, parse_constant=_boom)
+    assert report["verdict"] == "invalid"
+    assert not any("could not process" in f["claim"] for f in report["findings"]), \
+        report["findings"]
+
+
+def test_last_resort_constant_schema_valid():
+    mod = _load_audit_module()
+    schema = json.loads((AUDIT.parent / "report.schema.json").read_text())
+    report = json.loads(mod._MINIMAL_INVALID_JSON)
+    assert _mini_validate(report, schema) == []
+
+
 def test_prereg_corpus_hash_mismatch_rejected(tmp_path):
     corpus = tmp_path / "bench.jsonl"
     corpus.write_text("{}\n")

@@ -893,3 +893,32 @@ Dispositioned under R-2, class fixes:
   crosscheck actually runs there; main argv element-types guarded
   (argparse exit-2 contract documented in README).
 391 tests green.
+
+
+## 2026-12-26 — Round-11 re-review: 0 P1 thrice; supplied-vs-absent completed
+
+**What happened.** Eleventh review of 9aebece: PARTIAL-equivalent FAIL
+with 0 P1 (third consecutive), 3 P2 / 3 P3 — all supplied-vs-absent and
+pin-typing residuals. Probes re-run verbatim first: sha sentinel earns
+pin credit (`reproduced`), numeric prereg commit earns credit, empty
+--commit/--prereg exit 0 partially (silently absent), seeds="3" degrades
+to generic fallback. Dispositioned under R-2 (recorded here), delivered:
+
+- Pin typing strict both sides: non-string commit/sha at the wrapper
+  become sentinels failing format gates (no credit by stringification —
+  int 1234567 test); prereg fields must be non-empty strings else P0
+  (numeric prereg commit test); sha format gate (64-hex P0) added —
+  sentinel sha can no longer match for credit.
+- Supplied-empty = present: commit "" fails hex gate P0; prereg {} is
+  malformed P0 (missing fields); CLI empty-string path args are errors
+  (OSError -> guard), never absent.
+- baseline_cmd without baseline results -> P1 + baseline_reproduced
+  False (mirrors baseline-without-cmd).
+- seeds validated at impl entry (named P0, coerced safe); empty-cmd
+  claim stays visible alongside seeds P0 (reproduction launch runs
+  before the seeds gate).
+- Evidence sanitized at source (_json_safe in _finding + disputes):
+  non-finite floats become strings, findings preserved (no whole-report
+  fallback for 1e400); allow_nan=False retained at emit.
+- Last-resort emission is a module constant, schema-validated by test.
+399 tests green.

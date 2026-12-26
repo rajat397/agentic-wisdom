@@ -28,6 +28,7 @@ latest envelope date, hardware/versions are host facts.
 import argparse
 import hashlib
 import json
+import math
 import os
 import platform
 import re
@@ -36,13 +37,38 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Last-resort emission when even the fallback report cannot serialize:
+# minimal schema-valid constant (all required top-level fields present).
+_MINIMAL_INVALID_JSON = (
+    '{"verdict":"invalid","corpus":{"id":null,"sha256":null},'
+    '"candidate":{"commit":null,"system":null},"metrics":[],'
+    '"baseline_reproduced":null,"leakage_checks":[],'
+    '"findings":[],"disputes":[],'
+    '"environment":{"hardware":"","versions":{},"date":null}}')
+
 _REQUIRED = ("metric", "value", "k", "ci95", "n", "denominator",
              "weighting", "versions", "date")
 
 
+def _json_safe(v, _depth=0):
+    """Recursively stringify non-finite floats / exotic values so report
+    evidence always strict-JSON serializes (R10 F4)."""
+    if _depth > 50:
+        return "<deep>"
+    if isinstance(v, float) and not math.isfinite(v):
+        return str(v)
+    if isinstance(v, dict):
+        return {str(k): _json_safe(val, _depth + 1) for k, val in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_json_safe(x, _depth + 1) for x in v]
+    if isinstance(v, (str, int, bool)) or v is None:
+        return v
+    return _safe_str(v)
+
+
 def _finding(severity, metric, claim, evidence, falsifier, repro, identity=None):
     f = {"severity": severity, "metric": str(metric), "claim": claim,
-         "evidence": evidence, "what_would_falsify_it": falsifier,
+         "evidence": _json_safe(evidence), "what_would_falsify_it": falsifier,
          "repro_command": repro}
     if identity is not None:
         f["_identity"] = identity  # internal attribution; stripped at emit
@@ -263,12 +289,14 @@ def _run_reproduce(cmd, seeds, repro):
 def _reproduce_against(envs, cmd, seeds, repro):
     """Compare reproduced values to reported envelopes. Returns (findings, audited)."""
     findings, audited = [], {}
+    # Launch first so empty/unparsable claims stay visible even when the
+    # seed count is invalid (R10 F5).
+    by_metric, run_findings, ran = _run_reproduce(cmd, seeds, repro)
+    findings.extend(run_findings)
     if seeds < 3:
         findings.append(_finding("P0", "ALL", "reproduction needs >= 3 seeds (docs/22)",
                                  {"seeds": seeds}, "at least 3 seeds declared", repro))
         return findings, audited
-    by_metric, run_findings, ran = _run_reproduce(cmd, seeds, repro)
-    findings.extend(run_findings)
     if not ran:
         return findings, audited
     for env in envs:
@@ -392,6 +420,12 @@ def _check_report_impl(results, *, repro_command, corpus=None, corpus_sha256=Non
                  prereg=None, commit=None, reproduce_cmd=None, seeds=3,
                  baseline=None, baseline_cmd=None):
     findings = []
+    if not isinstance(seeds, int) or isinstance(seeds, bool):
+        findings.append(_finding("P0", "ALL", "seeds must be an integer",
+                                 repr(seeds)[:100],
+                                 "integer seed count for reproduction",
+                                 repro_command))
+        seeds = 3
     metrics_in = results.get("metrics") if isinstance(results, dict) else None
     valid = []
     if not isinstance(metrics_in, list) or not metrics_in:
@@ -428,7 +462,8 @@ def _check_report_impl(results, *, repro_command, corpus=None, corpus_sha256=Non
         for d in raw_disputes:
             if isinstance(d, dict) and isinstance(d.get("claim"), str) \
                     and d["claim"] and "evidence" in d:
-                disputes.append({"claim": d["claim"], "evidence": d["evidence"]})
+                disputes.append({"claim": d["claim"],
+                                 "evidence": _json_safe(d["evidence"])})
             else:
                 dropped += 1
         if dropped:
@@ -473,6 +508,12 @@ def _check_report_impl(results, *, repro_command, corpus=None, corpus_sha256=Non
                     "baseline reproduced with n>0 evidence", repro_command))
         findings.extend(bf)
         baseline_reproduced = not bf
+    elif baseline_cmd is not None:
+        findings.append(_finding("P1", "ALL", "baseline command given but no baseline results",
+                                 "baseline_cmd supplied without baseline",
+                                 "baseline results supplied with a baseline command",
+                                 repro_command))
+        baseline_reproduced = False
     elif baseline is not None:
         findings.append(_finding("P1", "ALL", "baseline results given but no baseline command",
                                  "baseline not reproduced",
@@ -485,35 +526,58 @@ def _check_report_impl(results, *, repro_command, corpus=None, corpus_sha256=Non
         cand_findings.extend(rf)
         findings.extend(rf)
 
-    commit_norm = commit.lower() if isinstance(commit, str) and commit else commit
+    commit_norm = commit.lower() if isinstance(commit, str) else None
+    # Pin typing is strict (R10 F1-F3): supplied-but-empty/mistyped pins are
+    # P0 findings, never silently absent, and never earn pin credit.
+    commit_format_ok = True
+    if commit is not None and not re.fullmatch(r"[0-9a-fA-F]{7,40}", commit or ""):
+        commit_format_ok = False
+        findings.append(_finding("P0", "ALL", "commit must be 7-40 hex chars",
+                                 {"commit": commit},
+                                 "commit pin is a git short/full SHA", repro_command))
+    sha_format_ok = True
+    if corpus_sha256 is not None \
+            and not re.fullmatch(r"[0-9a-fA-F]{64}", corpus_sha256 or ""):
+        sha_format_ok = False
+        findings.append(_finding("P0", "ALL", "corpus sha256 must be 64 hex chars",
+                                 {"sha256": corpus_sha256},
+                                 "corpus sha256 is a SHA-256 hex digest",
+                                 repro_command))
     if prereg is not None and not isinstance(prereg, dict):
         findings.append(_finding("P0", "ALL", "pre-registration is not an object",
                                  type(prereg).__name__,
                                  "prereg JSON object with corpus_sha256+commit",
                                  repro_command))
         prereg = None
-    if prereg:
-        if corpus_sha256 is not None and prereg.get("corpus_sha256") \
+    if prereg is not None:
+        for _key in ("corpus_sha256", "commit"):
+            if not isinstance(prereg.get(_key), str) or not prereg.get(_key):
+                findings.append(_finding(
+                    "P0", "ALL",
+                    f"pre-registration {_key} must be a non-empty string",
+                    {"key": _key, "value": prereg.get(_key)},
+                    "prereg carries string corpus_sha256 and commit",
+                    repro_command))
+        if corpus_sha256 is not None \
+                and isinstance(prereg.get("corpus_sha256"), str) \
+                and prereg["corpus_sha256"] \
                 and prereg["corpus_sha256"] != corpus_sha256:
             findings.append(_finding("P0", "ALL", "corpus hash does not match pre-registration",
                                      {"prereg": prereg["corpus_sha256"],
                                       "actual": corpus_sha256},
                                      "corpus sha256 equals the pre-registered hash",
                                      repro_command))
-        if prereg.get("commit") and commit_norm \
-                and str(prereg["commit"]).lower() != commit_norm:
+        if isinstance(prereg.get("commit"), str) and prereg.get("commit") \
+                and commit_norm \
+                and prereg["commit"].lower() != commit_norm:
             findings.append(_finding("P0", "ALL", "commit does not match pre-registration",
                                      {"prereg": prereg["commit"], "actual": commit},
                                      "candidate commit equals the pre-registered commit",
                                      repro_command))
-    if commit and not re.fullmatch(r"[0-9a-fA-F]{7,40}", commit):
-        findings.append(_finding("P0", "ALL", "commit must be 7-40 hex chars",
-                                 {"commit": commit},
-                                 "commit pin is a git short/full SHA", repro_command))
     commit_found = bool(commit_norm) and isinstance(results, dict) \
         and isinstance(results.get("candidate_commit"), str) \
         and results["candidate_commit"].lower() == commit_norm
-    if commit and not commit_found:
+    if commit is not None and commit_format_ok and not commit_found:
         findings.append(_finding("P0", "ALL", "candidate commit not found in results",
                                  {"commit": commit},
                                  "results pin the candidate commit in a structured field",
@@ -522,10 +586,12 @@ def _check_report_impl(results, *, repro_command, corpus=None, corpus_sha256=Non
     # Fail-closed pins (docs/22 procedure minimum): `reproduced` requires a
     # pre-registration-matched corpus, a matched commit, and a reproduced
     # baseline. Missing pins cap the verdict and are named in findings.
-    prereg_corpus_ok = bool(prereg and corpus_sha256
+    prereg_corpus_ok = bool(prereg and sha_format_ok and corpus_sha256
+                            and isinstance(prereg.get("corpus_sha256"), str)
                             and prereg.get("corpus_sha256") == corpus_sha256)
     prereg_commit_ok = bool(prereg and commit_norm
-                            and str(prereg.get("commit") or "").lower() == commit_norm)
+                            and isinstance(prereg.get("commit"), str)
+                            and prereg["commit"].lower() == commit_norm)
     missing_pins = []
     if not prereg_corpus_ok:
         missing_pins.append("corpus pin (corpus+prereg sha256 match)")
@@ -661,15 +727,16 @@ def main(argv=None):
     corpus_sha = None
     try:
         # Corpus first (R7 F2): its sha survives in the fallback even when
-        # results parsing crashes.
-        if args.corpus:
+        # results parsing crashes. Supplied-but-empty paths are errors
+        # (OSError -> guard), never silently absent (R10 F4).
+        if args.corpus is not None:
             corpus_sha = hashlib.sha256(
                 Path(args.corpus).read_bytes()).hexdigest()
         results = json.loads(Path(args.results).read_text(encoding="utf-8"))
         prereg = json.loads(Path(args.prereg).read_text(encoding="utf-8")) \
-            if args.prereg else None
+            if args.prereg is not None else None
         baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8")) \
-            if args.baseline else None
+            if args.baseline is not None else None
         report = check_report(
             results, repro_command=repro_command, corpus=args.corpus,
             corpus_sha256=corpus_sha, prereg=prereg, commit=args.commit,
@@ -691,12 +758,7 @@ def main(argv=None):
                 corpus_sha256=corpus_sha, commit=args.commit),
                 ensure_ascii=True, sort_keys=True, allow_nan=False)
         except Exception:
-            # Last-resort constant: minimal schema-valid report (R10 F6).
-            out = ('{"verdict":"invalid","corpus":{"id":null,"sha256":null},'
-                   '"candidate":{"commit":null,"system":null},"metrics":[],'
-                   '"baseline_reproduced":null,"leakage_checks":[],'
-                   '"findings":[],"disputes":[],'
-                   '"environment":{"hardware":"","versions":{},"date":null}}')
+            out = _MINIMAL_INVALID_JSON  # last-resort constant emission
         report = {"verdict": "invalid"}
     try:
         sys.stdout.write(out + "\n")
