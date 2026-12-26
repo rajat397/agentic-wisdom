@@ -163,12 +163,19 @@ def main(argv=None):
         if args.command == "bench":
             from .bench import run_scenario
 
-            if str(args.scenario).endswith(".jsonl"):
-                from .bench.metrics import load_scenario_jsonl
+            try:
+                if str(args.scenario).lower().endswith(".jsonl"):
+                    from .bench.metrics import load_scenario_jsonl
 
-                scenario = load_scenario_jsonl(args.scenario)
-            else:
-                scenario = json.loads(open(args.scenario, encoding="utf-8").read())
+                    scenario = load_scenario_jsonl(args.scenario)
+                else:
+                    scenario = json.loads(
+                        open(args.scenario, encoding="utf-8").read())
+            except OSError as err:
+                raise WisdomError(STORAGE, f"cannot read scenario: {err}")
+            except (ValueError, TypeError, AttributeError) as err:
+                raise WisdomError(INVALID_REQUEST,
+                                  f"malformed scenario: {err}")
             _out({"status": "ok", **run_scenario(scenario, args.project,
                                                   now=pinned_now)})
             return 0

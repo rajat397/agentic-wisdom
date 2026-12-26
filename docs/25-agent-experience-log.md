@@ -987,3 +987,30 @@ replay command was broken). Dispositioned under R-2, class fixes:
 - Verify diagnostics: unreadable test files report once (no per-C-ID
   missing spam); foreign-cwd default-root verify tested fail-closed.
 412 tests green.
+
+
+## 2026-12-26 — Round-14 re-review: 0 P1 fifth time; wal/bench/seam closure
+
+**What happened.** Fourteenth review of ffb7584: PARTIAL, 0 P1 (fifth
+consecutive), 1 P2 / 6 P3. Probes re-run verbatim first: bench CLI
+tracebacks on malformed/missing .jsonl (JSONDecodeError/FileNotFound);
+differ missing-path behavior already fail-closed post round-12.
+Operator directive same day codified R-12 (review definitions
+pre-confirmed; never halt a round for definition confirmation) in
+ENFORCED-RULES.md + AGENTS.md index. Dispositioned under R-2:
+
+- Wal guard: non-regular -wal (FIFO/dir/broken symlink) now fails
+  closed instead of silently projecting stale db; symlinked db
+  resolves wal/keys beside the target; wal-only tx recovery tested.
+- Differ minimal copy documented quiesced precondition in README
+  procedure (stop writers/close log before differ).
+- Error shape: both sides always attempted, per-side errors dict,
+  counts null (not 0) for unreadable sides — documented + tested
+  both-corrupt and corrupt-B shapes.
+- Bench CLI: .jsonl dispatch case-insensitive; scenario load errors
+  (OSError/parse) become WisdomError JSON documents, no tracebacks;
+  malformed/missing/uppercase tests.
+- Verify: unreadable-file suppression now emits one summary problem
+  instead of silence; foreign-cwd default-root verify tested.
+- Helper wrappers delegation pinned by behavioral equivalence test.
+418 tests green.

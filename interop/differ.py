@@ -6,7 +6,10 @@ Prints JSON {equal, only_a, only_b, different, counts[, error, errors]};
 exit 0 iff equal. Fail-closed: missing/corrupt projects yield
 equal=false with per-side error evidence and are never created or
 mutated — projections are computed on a throwaway copy of each log
-(R12 F1), copying only db+wal+master.key over a quiesced log.
+(R12 F1), copying only db+wal+master.key over a quiesced log. On error,
+counts for unreadable sides are null (not 0) and errors maps side ->
+message; a non-regular -wal entry fails closed rather than projecting
+stale db-only state.
 
 Projection fields are those of wisdom.bench.metrics.canonical_projections
 (e, a, v, valid_from, valid_to, trust, rung, provenance_digest,
@@ -36,6 +39,8 @@ def projections(project_dir):
     db = Path(project_dir) / ".wisdom" / "wisdom.db"
     if not db.is_file():
         raise FileNotFoundError(f"no wisdom log at {project_dir}")
+    # Symlinked db: wal/keys resolve beside the TARGET (R13 F1 secondary).
+    real_db = db.resolve() if db.is_symlink() else db
     with tempfile.TemporaryDirectory() as td:
         copy_root = Path(td) / "proj"
         # Minimal copy scope (R13 F3): db + wal + master key only. Blobs,
@@ -46,10 +51,12 @@ def projections(project_dir):
         dest_dir = copy_root / ".wisdom"
         dest_dir.mkdir(parents=True)
         shutil.copy2(db, dest_dir / "wisdom.db")
-        wal = db.with_name(db.name + "-wal")
-        if wal.is_file():
+        wal = real_db.with_name(real_db.name + "-wal")
+        if wal.exists() or wal.is_symlink():
+            if not wal.is_file():
+                raise ValueError(f"non-regular wal entry at {wal}")
             shutil.copy2(wal, dest_dir / (db.name + "-wal"))
-        master = db.parent / "keys" / "master.key"
+        master = real_db.parent / "keys" / "master.key"
         if master.is_file():
             (dest_dir / "keys").mkdir(parents=True, exist_ok=True)
             shutil.copy2(master, dest_dir / "keys" / "master.key")

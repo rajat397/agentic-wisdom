@@ -246,6 +246,112 @@ def test_verify_foreign_cwd_default_root(tmp_path):
     assert json.loads(r.stdout)["problems"]
 
 
+def test_differ_wal_fifo_fails_closed(project, tmp_path):
+    """Non-regular -wal entry must fail closed, never silently stale (R13 F1)."""
+    import os
+
+    from wisdom.bench import run_scenario
+    from wisdom.bench.metrics import load_scenario_jsonl
+
+    differ = _load_differ()
+    fixture = load_scenario_jsonl(ROOT / "interop" / "fixtures" / "exchange.jsonl")
+    a_dir, b_dir = project / "a", project / "b"
+    run_scenario(fixture, a_dir, now=NOW)
+    run_scenario(fixture, b_dir, now=NOW)
+    wal = b_dir / ".wisdom" / "wisdom.db-wal"
+    if wal.exists():
+        wal.unlink()
+    os.mkfifo(wal)
+    result = differ.differ(a_dir, b_dir)
+    assert result["equal"] is False
+    assert "wal" in result.get("error", "").lower(), result
+
+
+def test_differ_wal_only_tx_recovered(project):
+    """Uncheckpointed WAL tx is copied and visible to differ (R13 F1)."""
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    differ = _load_differ()
+    a_dir = project / "a"
+    log = TxLog.open(a_dir)
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "r13-wal-only1",
+        "project_id": "project:test", "session_id": "session:t",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:wal", "a": "wisdom.fact.claim",
+                          "v": "only in wal"}],
+    }, now=NOW)
+    try:
+        result = differ.differ(a_dir, a_dir)  # log still open: data is WAL-only
+    finally:
+        log.close()
+    assert result["equal"] is True, result
+    assert result["counts"]["a"] > 0
+
+
+def test_differ_both_corrupt_error_shape(tmp_path):
+    """Both sides attempted: per-side errors, null counts (R13 F4)."""
+    differ = _load_differ()
+    made = []
+    for name in ("bad-a", "bad-b"):
+        d = tmp_path / name
+        (d / ".wisdom").mkdir(parents=True)
+        (d / ".wisdom" / "wisdom.db").write_bytes(b"garbage not sqlite")
+        made.append(d)
+    result = differ.differ(made[0], made[1])
+    assert result["equal"] is False
+    assert set(result["errors"]) == {"a", "b"}
+    assert result["counts"] == {"a": None, "b": None}
+
+
+def test_bench_cli_malformed_no_traceback(tmp_path):
+    """Bench scenario load failures are JSON errors, never tracebacks (R13 F4)."""
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text('{"checkpoint": {"channel": "user_message", '
+                   '"observations": []}}\nnot json\n')
+    r = _cli("bench", "--project", str(tmp_path / "p"), "--scenario", str(bad))
+    assert r.returncode != 0
+    assert "Traceback" not in r.stderr
+    assert json.loads(r.stdout)["error"]["code"]
+    r = _cli("bench", "--project", str(tmp_path / "p"),
+             "--scenario", str(tmp_path / "nope.jsonl"))
+    assert r.returncode != 0
+    assert "Traceback" not in r.stderr
+    upper = tmp_path / "EXCHANGE.JSONL"
+    upper.write_text((ROOT / "interop" / "fixtures" / "exchange.jsonl").read_text())
+    r = _cli("bench", "--project", str(tmp_path / "p2"), "--scenario", str(upper))
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_verify_unreadable_summary_problem(tmp_path):
+    """Unreadable files: one summary problem, no per-C-ID missing spam (R13 F6)."""
+    badroot = tmp_path / "badroot"
+    (badroot / "docs").mkdir(parents=True)
+    (badroot / "tests").mkdir()
+    (badroot / "docs" / "09-protocol-spec.md").write_text(
+        (ROOT / "docs" / "09-protocol-spec.md").read_text())
+    (badroot / "tests" / "test_bad.py").write_bytes(b"\xff\xfe invalid")
+    r = _cli("conformance", "verify", "--root", str(badroot))
+    assert r.returncode == 1
+    problems = json.loads(r.stdout)["problems"]
+    assert any("unreadable" in p for p in problems)
+    assert any("suppressed" in p for p in problems), problems
+    assert not any("missing" in p for p in problems), problems
+
+
+def test_helper_wrappers_delegate():
+    """Meta-test wrappers delegate to package helpers (R13 F6)."""
+    from wisdom import conformance as pkg
+    spec = importlib.util.spec_from_file_location(
+        "conf_test_mod3", ROOT / "tests" / "test_conformance.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod._spec_ids() == pkg.spec_ids(mod.ROOT)
+    assert mod._test_names() == pkg.test_names(mod.ROOT)
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

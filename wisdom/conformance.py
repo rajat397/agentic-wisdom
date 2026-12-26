@@ -57,7 +57,11 @@ def verify_registry(root):
     names = test_names(root, problems)
     # Unreadable files already reported once above; per-C-ID "missing"
     # spam for tests they may contain would conflate root cause (R13 F6).
-    if not any(p.startswith("unreadable test file") for p in problems):
+    if any(p.startswith("unreadable test file") for p in problems):
+        problems.append(
+            f"{len(SHIPPED) + len(PARTIAL)} mapped-test checks suppressed "
+            "due to unreadable test file(s)")
+    else:
         for cid, test_name in list(SHIPPED.items()) + \
                 [(k, v[0]) for k, v in PARTIAL.items()]:
             if test_name not in names:
