@@ -39,7 +39,9 @@ rm -rf <your-repo>/.wisdom                  # optional: the project's log
 ```
 
 Remove likewise refuses a differing file or a symlink without `--force`,
-and never deletes a symlink's target. Nothing else was changed.
+never deletes a symlink's target, and is a no-op (`removed: false`) when
+nothing is installed. It leaves the now-empty `plugins/` directory
+behind. Nothing else was changed.
 
 ## Configuration
 

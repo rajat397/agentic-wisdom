@@ -1,6 +1,8 @@
 {
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.rajat397/agentic-wisdom",
   "description": "Authority plane for agent beliefs: bitemporal log, five ops, MCP stdio server.",
+  "version": "0.1.0",
   "repository": {
     "url": "https://github.com/rajat397/agentic-wisdom",
     "source": "github"

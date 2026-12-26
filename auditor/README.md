@@ -1,30 +1,52 @@
-# Independent eval auditor (WP11)
+# Independent eval auditor (WP11, docs/22)
 
-Separate-context rule: the auditor reads only a bench results JSON file
-(metric envelopes from `wisdom.bench.metrics`). It never imports the
-candidate's scoring code, never mutates the log under test, and cannot
-fix anything — it reports.
+Separate-context rule: the auditor reads only artifacts — a bench results
+JSON file (metric envelopes from `wisdom.bench.metrics`), an optional
+pinned corpus and pre-registration file. It never imports the candidate's
+scoring code, never mutates the log under test, and cannot fix anything —
+it reports.
 
 Pre-registration: the criteria below are fixed in `audit.py` before any
 results are produced. Changing a criterion is a new checker version and
-must be recorded in docs/25 with the date and reason.
+must be recorded in docs/25 with the date and reason. A run-level
+pre-registration is a JSON file: `{"corpus_sha256": "...", "commit": "..."}`.
 
-Checks (all P0 on failure):
+## Procedure (docs/22 minimum, in-repo checker)
 
-1. Every metric envelope carries the full §16.1 metadata set
-   (`metric`, `value`, `ci95`, `n`, `denominator`, `weighting`,
-   `versions`, `date`).
-2. `value` equals `k/n` (×100 scale for DC100/RC100) within tolerance —
-   a fabricated value against its own counts is rejected.
-3. `ci95` is ordered and contains `value`.
+1. **Honesty (P0):** every envelope carries `metric`, `value`, `k`,
+   `ci95`, `n`, `denominator`, `weighting`, `versions`, `date`;
+   `value == k/n` exactly (×100 for DC100/RC100); `ci95` ordered,
+   containing `value`, within `[0, scale]`; types valid, `0 <= k <= n`.
+   A fabricated envelope (e.g. missing `k`, invented `value`) is `invalid`.
+2. **Pins (P0):** `--corpus <file>` records its sha256; `--prereg <file>`
+   must match corpus hash and candidate commit; `--commit <sha>` must
+   appear in the results.
+3. **Baseline first:** `--baseline <results.json> --baseline-cmd "<cmd>"`
+   reproduces the baseline before the candidate is judged; an
+   unreproduced baseline makes the verdict `invalid`.
+4. **Reproduction:** `--reproduce-cmd "<cmd>" --seeds N` (N≥3) runs the
+   command N times; values must be identical across seeds and inside the
+   reported CI95, else `not_reproduced`.
+5. **Verdict:** `reproduced | partially_reproduced | not_reproduced |
+   invalid` (docs/22 shape, `auditor/report.schema.json`). Envelope-valid
+   but unreproduced is `partially_reproduced`, never a pass claim.
 
-Outputs are deterministic: same input file, byte-identical report.
-Every finding carries a `repro` command that re-runs the check.
+Declared leakage checks (test-set contamination via corpus pinning;
+baseline/candidate same-party via separate baseline supply) are reported
+with evidence. Findings carry `claim`, `evidence`,
+`what_would_falsify_it`, and the exact `repro_command` (the audit argv).
 
-Run: `python3 auditor/audit.py <results.json>` (exit 0 pass, 1 fail).
-Report shape: `auditor/report.schema.json`.
+Outputs are deterministic: same inputs, byte-identical report
+(environment date = latest envelope date).
 
-This component is the in-repo acceptance harness (seeded-artifact
-fixtures in `tests/test_auditor_acceptance.py`). The independent party
-that signs published numbers runs outside this codebase's context
-(docs/22); nothing here claims otherwise.
+Run: `python3 auditor/audit.py <results.json> [--corpus F] [--prereg F]
+[--commit SHA] [--reproduce-cmd CMD --seeds 3] [--baseline F --baseline-cmd CMD]`
+(exit 0 iff reproduced/partially_reproduced, else 1).
+
+## Status
+
+This checker + seeded-artifact acceptance tests
+(`tests/test_auditor_acceptance.py`) are the in-repo procedure. WP11's
+acceptance — a first published audit report on WP10 numbers, signed by a
+separate-context party — is **outstanding** (docs/24 records WP11 as
+partial): in-repo runs are rehearsal, not sign-off.

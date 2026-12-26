@@ -1,80 +1,327 @@
-"""Independent eval auditor (docs/22): check bench result envelopes.
+"""Independent eval auditor (docs/22): judge bench results without owning them.
 
-Separate-context rule: this checker reads only a results JSON file (metric
-envelopes produced by wisdom.bench.metrics) and never imports the candidate
-implementation's scoring code paths beyond the envelope shapes. Criteria
-are pre-registered here: metadata completeness (§16.1), value == k/n
-(per-100 for DC100/RC100), and CI95 containment/ordering. Findings are
-deterministic and each carries a repro command. Exit 0 = pass, 1 = fail.
+Separate-context rule: this checker reads only artifacts (results JSON,
+optional pinned corpus + pre-registration file) and never imports the
+candidate's scoring code. Procedure (docs/22 minimum):
+
+1. Integrity/honesty: every envelope carries metric, value, CI95, k, n,
+   denominator, weighting, versions, date; value == k/n exactly (x100 for
+   DC100/RC100); CI ordered and containing value. Any gap = P0 `invalid`.
+2. Pins: --corpus sha256 recorded; --prereg {corpus_sha256, commit} must
+   match the corpus/candidate, else P0. --commit must appear in results.
+3. Reproduction: --reproduce-cmd run --seeds times (>=3): values must be
+   identical across seeds and inside the reported CI95, else P1
+   `not_reproduced`. --baseline + --baseline-cmd reproduce the baseline
+   first; unreproduced baseline invalidates the comparison.
+4. Verdict: reproduced | partially_reproduced (valid, unreproduced) |
+   not_reproduced | invalid. Exit 0 iff reproduced/partially_reproduced.
+
+Findings carry claim/evidence/what_would_falsify_it plus the exact repro
+command (the audit argv itself). Deterministic: environment date is the
+latest envelope date, hardware/versions are host facts.
 """
 
+import argparse
+import hashlib
 import json
+import platform
+import shlex
+import subprocess
 import sys
 from pathlib import Path
 
-_REQUIRED = ("metric", "value", "ci95", "n", "denominator",
+_REQUIRED = ("metric", "value", "k", "ci95", "n", "denominator",
              "weighting", "versions", "date")
 
 
-def _finding(severity, metric, code, message, expected, actual, repro):
-    return {"severity": severity, "metric": metric, "code": code,
-            "message": message, "expected": expected, "actual": actual,
-            "repro": repro}
+def _finding(severity, metric, claim, evidence, falsifier, repro):
+    return {"severity": severity, "metric": metric, "claim": claim,
+            "evidence": evidence, "what_would_falsify_it": falsifier,
+            "repro_command": repro}
 
 
-def check_report(results):
-    findings = []
-    metrics = results.get("metrics") if isinstance(results, dict) else None
-    if not isinstance(metrics, list) or not metrics:
-        return {"verdict": "fail", "findings": [_finding(
-            "P0", "ALL", "no_metrics", "results carry no metrics list",
-            "non-empty metrics", type(metrics).__name__,
-            "python3 auditor/audit.py <results.json>")]}
-    for env in metrics:
-        name = env.get("metric", "<unnamed>") if isinstance(env, dict) else "<unnamed>"
-        repro = f"python3 auditor/audit.py <results.json>  # metric={name}"
-        if not isinstance(env, dict):
-            findings.append(_finding("P0", name, "not_an_envelope",
-                                     "metric entry is not an object",
-                                     "object", type(env).__name__, repro))
+def _is_num(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def _scale(name):
+    return 100.0 if str(name).endswith(("DC100", "RC100")) else 1.0
+
+
+def _validate_envelope(env, repro):
+    """Strict §16.1 honesty check. Returns (findings, normalized-or-None)."""
+    name = env.get("metric", "<unnamed>") if isinstance(env, dict) else "<unnamed>"
+    out = []
+    if not isinstance(env, dict):
+        return [_finding("P0", name, "metric entry is not an object",
+                         type(env).__name__, "entry is a JSON object", repro)], None
+    for key in _REQUIRED:
+        if key not in env:
+            out.append(_finding("P0", name, f"envelope missing {key}",
+                                f"missing key {key!r}",
+                                f"envelope carries {key}", repro))
+    metric, value = env.get("metric"), env.get("value")
+    k, n, ci = env.get("k"), env.get("n"), env.get("ci95")
+    if not (isinstance(metric, str) and metric):
+        out.append(_finding("P0", name, "metric must be a non-empty string",
+                            repr(metric), "metric is a non-empty string", repro))
+    for key in ("denominator", "weighting"):
+        if key in env and not (isinstance(env[key], str) and env[key].strip()):
+            out.append(_finding("P0", name, f"{key} must be a non-empty string",
+                                repr(env[key]), f"{key} is a non-empty string", repro))
+    versions = env.get("versions")
+    if "versions" in env and not (isinstance(versions, dict) and versions
+                                  and all(isinstance(v, str) and v for v in versions.values())):
+        out.append(_finding("P0", name, "versions must be a non-empty object of strings",
+                            repr(versions), "versions pins system/harness/model",
+                            repro))
+    date = env.get("date")
+    if "date" in env and not (isinstance(date, str) and len(date) >= 10
+                              and date[:4].isdigit() and date[4] == "-"
+                              and date[7] == "-"):
+        out.append(_finding("P0", name, "date must be ISO YYYY-MM-DD...",
+                            repr(date), "date is an ISO timestamp", repro))
+    nums_ok = _is_num(k) and _is_num(n) and _is_num(value) \
+        and float(k).is_integer() and float(n).is_integer() and n > 0 and k >= 0
+    if any(x in env for x in ("k", "n", "value")) and not nums_ok:
+        out.append(_finding("P0", name, "k/n/value must be numeric, k<=n, n>0",
+                            {"k": k, "n": n, "value": value},
+                            "integral k,n with 0<=k<=n and numeric value", repro))
+    if nums_ok:
+        if k > n:
+            out.append(_finding("P0", name, "k exceeds n", {"k": k, "n": n},
+                                "k <= n", repro))
+        scale = _scale(name)
+        expected = scale * k / n
+        if abs(value - expected) > 1e-6 * scale:
+            out.append(_finding(
+                "P0", name, "value does not equal k/n",
+                {"value": value, "k": k, "n": n, "expected": expected},
+                "value == k/n computed from the same counts", repro))
+    scale = _scale(name)
+    if "ci95" in env:
+        if not (isinstance(ci, list) and len(ci) == 2 and _is_num(value)
+                and all(_is_num(c) for c in ci)
+                and 0 <= ci[0] <= value <= ci[1] <= scale):
+            out.append(_finding(
+                "P0", name, "ci95 must be ordered, contain value, lie in [0, scale]",
+                {"ci95": ci, "value": value, "scale": scale},
+                "lo <= value <= hi within [0, scale]", repro))
+    return out, (None if out else env)
+
+
+def _run_reproduce(cmd, seeds, repro):
+    """Run cmd `seeds` times; return (values-by-metric, findings, ran_ok)."""
+    argv = shlex.split(cmd)
+    by_metric, findings = {}, []
+    for _ in range(seeds):
+        r = subprocess.run(argv, capture_output=True, text=True, check=False)
+        if r.returncode != 0:
+            findings.append(_finding(
+                "P1", "ALL", "reproduction command failed",
+                {"argv": argv, "returncode": r.returncode, "stderr": r.stderr[-300:]},
+                "reproduction command exits 0 and prints metrics JSON", repro))
+            return {}, findings, False
+        try:
+            payload = json.loads(r.stdout)
+        except json.JSONDecodeError as err:
+            findings.append(_finding("P1", "ALL", "reproduction output is not JSON",
+                                     str(err), "stdout parses as metrics JSON", repro))
+            return {}, findings, False
+        entries = payload.get("metrics") if isinstance(payload, dict) else payload
+        for e in entries or []:
+            if isinstance(e, dict) and "metric" in e and _is_num(e.get("value")):
+                by_metric.setdefault(e["metric"], []).append(e["value"])
+    return by_metric, findings, True
+
+
+def _reproduce_against(envs, cmd, seeds, repro):
+    """Compare reproduced values to reported envelopes. Returns (findings, audited)."""
+    findings, audited = [], {}
+    if seeds < 3:
+        findings.append(_finding("P0", "ALL", "reproduction needs >= 3 seeds (docs/22)",
+                                 {"seeds": seeds}, "at least 3 seeds declared", repro))
+        return findings, audited
+    by_metric, run_findings, ran = _run_reproduce(cmd, seeds, repro)
+    findings.extend(run_findings)
+    if not ran:
+        return findings, audited
+    for env in envs:
+        name = env["metric"]
+        vals = by_metric.get(name, [])
+        if not vals:
+            findings.append(_finding("P1", name, "metric missing from reproduction",
+                                     {"reproduced": sorted(by_metric)},
+                                     "reproduction reports the metric", repro))
             continue
-        for key in _REQUIRED:
-            if key not in env:
-                findings.append(_finding(
-                    "P0", name, "missing_metadata",
-                    f"envelope missing {key}", key, None, repro))
-        k, n, value = env.get("k"), env.get("n"), env.get("value")
-        ci = env.get("ci95")
-        if isinstance(k, (int, float)) and isinstance(n, (int, float)) and n > 0 \
-                and isinstance(value, (int, float)):
-            scale = 100.0 if str(name).endswith(("DC100", "RC100")) else 1.0
-            expected = scale * k / n
-            if abs(value - expected) > 0.02 * max(1.0, scale):
-                findings.append(_finding(
-                    "P0", name, "value_mismatch",
-                    "value does not equal k/n (x100 scale for DC100/RC100)",
-                    expected, value, repro))
-        if isinstance(ci, list) and len(ci) == 2 and isinstance(value, (int, float)):
-            lo, hi = ci
-            if not (isinstance(lo, (int, float)) and isinstance(hi, (int, float))
-                    and lo <= value <= hi and lo <= hi):
-                findings.append(_finding(
-                    "P0", name, "ci95_invalid",
-                    "ci95 must be ordered and contain value",
-                    f"lo <= {value} <= hi", ci, repro))
-    findings.sort(key=lambda f: (f["metric"], f["code"]))
-    return {"verdict": "fail" if findings else "pass", "findings": findings}
+        audited[name] = vals[0]
+        if any(abs(v - vals[0]) > 1e-9 for v in vals):
+            findings.append(_finding("P1", name, "reproduction not deterministic across seeds",
+                                     {"values": vals},
+                                     "identical value on every seed", repro))
+        lo, hi = env["ci95"]
+        if not (lo - 1e-9 <= vals[0] <= hi + 1e-9):
+            findings.append(_finding("P1", name, "reproduced value outside reported CI95",
+                                     {"audited": vals[0], "ci95": env["ci95"],
+                                      "reported": env["value"]},
+                                     "audited value inside reported CI95", repro))
+    return findings, audited
+
+
+def check_report(results, *, repro_command, corpus=None, corpus_sha256=None,
+                 prereg=None, commit=None, reproduce_cmd=None, seeds=3,
+                 baseline=None, baseline_cmd=None):
+    findings = []
+    metrics_in = results.get("metrics") if isinstance(results, dict) else None
+    valid = []
+    if not isinstance(metrics_in, list) or not metrics_in:
+        findings.append(_finding("P0", "ALL", "results carry no metrics list",
+                                 type(metrics_in).__name__,
+                                 "non-empty metrics list", repro_command))
+    else:
+        for env in metrics_in:
+            f, ok = _validate_envelope(env, repro_command)
+            findings.extend(f)
+            if ok is not None:
+                valid.append(ok)
+
+    disputes = results.get("disputes", []) if isinstance(results, dict) else []
+    if not isinstance(disputes, list) or any(
+            not (isinstance(d, dict) and d.get("claim") and d.get("evidence"))
+            for d in disputes):
+        findings.append(_finding("P1", "ALL", "disputes must be objects with claim+evidence",
+                                 disputes, "each dispute carries claim and evidence",
+                                 repro_command))
+        disputes = []
+
+    audited, metric_verdicts = {}, {}
+    baseline_reproduced = None
+    if baseline is not None and baseline_cmd:
+        bf, benvs = [], []
+        bmetrics = baseline.get("metrics") if isinstance(baseline, dict) else None
+        for env in bmetrics or []:
+            f, ok = _validate_envelope(env, repro_command)
+            bf.extend(f)
+            if ok is not None:
+                benvs.append(ok)
+        bf, _ = _reproduce_against(benvs, baseline_cmd, seeds, repro_command)
+        findings.extend(bf)
+        baseline_reproduced = not bf
+    elif baseline is not None:
+        findings.append(_finding("P1", "ALL", "baseline results given but no baseline command",
+                                 "baseline not reproduced",
+                                 "baseline reproduced before candidate judged", repro_command))
+        baseline_reproduced = False
+
+    if reproduce_cmd and valid:
+        rf, audited = _reproduce_against(valid, reproduce_cmd, seeds, repro_command)
+        findings.extend(rf)
+    for env in valid:
+        name = env["metric"]
+        if not reproduce_cmd:
+            metric_verdicts[name] = "insufficient"
+        elif name in audited and any(f["metric"] == name for f in findings):
+            metric_verdicts[name] = "mismatch"
+        elif name in audited:
+            metric_verdicts[name] = "match"
+        else:
+            metric_verdicts[name] = "insufficient"
+
+    if prereg:
+        if corpus_sha256 is not None and prereg.get("corpus_sha256") \
+                and prereg["corpus_sha256"] != corpus_sha256:
+            findings.append(_finding("P0", "ALL", "corpus hash does not match pre-registration",
+                                     {"prereg": prereg["corpus_sha256"],
+                                      "actual": corpus_sha256},
+                                     "corpus sha256 equals the pre-registered hash",
+                                     repro_command))
+        if prereg.get("commit") and commit and prereg["commit"] != commit:
+            findings.append(_finding("P0", "ALL", "commit does not match pre-registration",
+                                     {"prereg": prereg["commit"], "actual": commit},
+                                     "candidate commit equals the pre-registered commit",
+                                     repro_command))
+    if commit:
+        blob = json.dumps(results, sort_keys=True)
+        if commit not in blob:
+            findings.append(_finding("P0", "ALL", "candidate commit not found in results",
+                                     {"commit": commit},
+                                     "results pin the candidate commit", repro_command))
+
+    if any(f["severity"] == "P0" for f in findings) or baseline_reproduced is False:
+        verdict = "invalid"
+    elif reproduce_cmd and findings:
+        verdict = "not_reproduced"
+    elif reproduce_cmd:
+        verdict = "reproduced"
+    else:
+        verdict = "partially_reproduced"
+
+    system = next((e["versions"].get("system") for e in valid
+                   if isinstance(e.get("versions"), dict)), None)
+    dates = [e["date"] for e in valid if isinstance(e.get("date"), str)]
+    leakage = [{
+        "check": "test-set contamination",
+        "result": "clean" if corpus_sha256 else "suspect",
+        "evidence": (f"corpus sha256 pinned: {corpus_sha256}" if corpus_sha256
+                     else "corpus not pinned (--corpus not given)"),
+    }, {
+        "check": "baseline/candidate same-party",
+        "result": "clean" if baseline is not None else "suspect",
+        "evidence": ("separate baseline results supplied" if baseline is not None
+                     else "no separate baseline supplied"),
+    }]
+    findings.sort(key=lambda f: (f["metric"], f["severity"], f["claim"]))
+    return {
+        "verdict": verdict,
+        "corpus": {"id": Path(corpus).name if corpus else None,
+                   "sha256": corpus_sha256},
+        "candidate": {"commit": commit, "system": system},
+        "metrics": [{"id": e["metric"], "reported": e["value"],
+                     "audited": audited.get(e["metric"]), "ci95": e["ci95"],
+                     "n": e["n"], "verdict": metric_verdicts.get(e["metric"],
+                                                                 "insufficient")}
+                    for e in valid],
+        "baseline_reproduced": baseline_reproduced,
+        "leakage_checks": leakage,
+        "findings": findings,
+        "disputes": disputes,
+        "environment": {"hardware": f"{platform.system()} {platform.machine()}",
+                        "versions": {"python": platform.python_version(),
+                                     "auditor": "audit.py-docs22"},
+                        "date": max(dates) if dates else ""},
+    }
 
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    if len(argv) != 1:
-        print("usage: audit.py <results.json>", file=sys.stderr)
-        return 2
-    results = json.loads(Path(argv[0]).read_text(encoding="utf-8"))
-    report = check_report(results)
+    parser = argparse.ArgumentParser(prog="audit.py")
+    parser.add_argument("results")
+    parser.add_argument("--corpus", default=None)
+    parser.add_argument("--prereg", default=None)
+    parser.add_argument("--commit", default=None)
+    parser.add_argument("--reproduce-cmd", default=None)
+    parser.add_argument("--seeds", type=int, default=3)
+    parser.add_argument("--baseline", default=None)
+    parser.add_argument("--baseline-cmd", default=None)
+    args = parser.parse_args(argv)
+
+    repro_command = "python3 " + shlex.join([str(Path(__file__).resolve()), *argv])
+    results = json.loads(Path(args.results).read_text(encoding="utf-8"))
+    corpus_sha = None
+    if args.corpus:
+        corpus_sha = hashlib.sha256(
+            Path(args.corpus).read_bytes()).hexdigest()
+    prereg = json.loads(Path(args.prereg).read_text(encoding="utf-8")) \
+        if args.prereg else None
+    baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8")) \
+        if args.baseline else None
+    report = check_report(
+        results, repro_command=repro_command, corpus=args.corpus,
+        corpus_sha256=corpus_sha, prereg=prereg, commit=args.commit,
+        reproduce_cmd=args.reproduce_cmd, seeds=args.seeds,
+        baseline=baseline, baseline_cmd=args.baseline_cmd)
     print(json.dumps(report, ensure_ascii=False, sort_keys=True))
-    return 0 if report["verdict"] == "pass" else 1
+    return 0 if report["verdict"] in ("reproduced", "partially_reproduced") else 1
 
 
 if __name__ == "__main__":

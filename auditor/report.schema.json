@@ -1,22 +1,84 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "wisdom-bench audit report",
+  "title": "wisdom-bench audit report (docs/22 shape)",
   "type": "object",
-  "required": ["verdict", "findings"],
+  "required": ["verdict", "corpus", "candidate", "metrics",
+               "baseline_reproduced", "leakage_checks", "findings",
+               "disputes", "environment"],
   "properties": {
-    "verdict": { "type": "string", "enum": ["pass", "fail"] },
+    "verdict": {"type": "string",
+                "enum": ["reproduced", "partially_reproduced",
+                         "not_reproduced", "invalid"]},
+    "corpus": {
+      "type": "object",
+      "required": ["id", "sha256"],
+      "properties": {
+        "id": {"type": ["string", "null"]},
+        "sha256": {"type": ["string", "null"]}
+      }
+    },
+    "candidate": {
+      "type": "object",
+      "required": ["commit", "system"],
+      "properties": {
+        "commit": {"type": ["string", "null"]},
+        "system": {"type": ["string", "null"]}
+      }
+    },
+    "metrics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "reported", "audited", "ci95", "n", "verdict"],
+        "properties": {
+          "id": {"type": "string"},
+          "reported": {"type": "number"},
+          "audited": {"type": ["number", "null"]},
+          "ci95": {"type": "array", "minItems": 2, "maxItems": 2,
+                   "items": {"type": "number"}},
+          "n": {"type": "number"},
+          "verdict": {"type": "string",
+                      "enum": ["match", "mismatch", "insufficient"]}
+        }
+      }
+    },
+    "baseline_reproduced": {"type": ["boolean", "null"]},
+    "leakage_checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["check", "result", "evidence"],
+        "properties": {
+          "check": {"type": "string"},
+          "result": {"type": "string", "enum": ["clean", "suspect"]},
+          "evidence": {"type": "string"}
+        }
+      }
+    },
     "findings": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["severity", "metric", "code", "message", "expected", "actual", "repro"],
+        "required": ["severity", "metric", "claim", "evidence",
+                     "what_would_falsify_it", "repro_command"],
         "properties": {
-          "severity": { "type": "string", "enum": ["P0", "P1", "P2", "P3"] },
-          "metric": { "type": "string" },
-          "code": { "type": "string" },
-          "message": { "type": "string" },
-          "repro": { "type": "string" }
+          "severity": {"type": "string", "enum": ["P0", "P1", "P2", "P3"]},
+          "metric": {"type": "string"},
+          "claim": {"type": "string"},
+          "evidence": {},
+          "what_would_falsify_it": {"type": "string"},
+          "repro_command": {"type": "string"}
         }
+      }
+    },
+    "disputes": {"type": "array"},
+    "environment": {
+      "type": "object",
+      "required": ["hardware", "versions", "date"],
+      "properties": {
+        "hardware": {"type": "string"},
+        "versions": {"type": "object"},
+        "date": {"type": "string"}
       }
     }
   }

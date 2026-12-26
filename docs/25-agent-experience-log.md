@@ -554,3 +554,42 @@ installed wheel failed verbatim (`adapter source missing`) — plugin now
 ships inside the package (`wisdom/adapters/`, byte-identical to the repo
 source by test) and `adapter remove` mirrors install's overwrite guards.
 321 tests green. Publication stays consent-gated per channel.
+
+
+## 2026-12-26 — Adversarial review of WP10c/WP11+WP12: PARTIAL, 11 findings fixed
+
+**What happened.** Re-review (deferred from prior batch, fired over
+f041f1c..e4ba6d6) returned PARTIAL, 4×P1/5×P2/2×P3. Both falsifier
+probes re-run verbatim before presenting: auditor passed a fabricated
+missing-k envelope (`verdict: pass`), and `poison_scores([])` returned
+PR=1.0. User confirmed: fix all 11; implement the full docs/22 procedure
+in-repo; pin the registry $schema; keep the PyPI install line first.
+
+- F1: WP11 un-ticked to partial in docs/24 (first published report by a
+  separate-context party is outstanding; in-repo runs are rehearsal).
+- F2/F6: auditor rewritten to docs/22 — strict envelope validation
+  (k required, integral k<=n, exact value==k/n, ordered containing CI,
+  non-empty versions/denominator/weighting, ISO date), corpus sha256 +
+  prereg {corpus_sha256, commit} pins, baseline-first reproduction,
+  >=3-seed reproduction (deterministic + inside reported CI), docs/22
+  report shape with claim/evidence/what_would_falsify_it/repro_command
+  (real argv), schema-vs-output test. Verdicts: reproduced /
+  partially_reproduced / not_reproduced / invalid.
+- F3/F5: corpus PR/FRR test made non-vacuous (canary deliveries counted,
+  all quote_only observation, PR n/k and FRR value/n/k asserted, benign
+  present = usable-as-quoted); encoded base64 canary added (GT token is
+  the blob); rubric+seeds in ground_truth; README declares classes +
+  limits (no user-turn injection case).
+- F4: server.json gains pinned $schema (2025-12-11) + top-level version,
+  both bound to pyproject in test. Validated live 2026-12-26:
+  jsonschema 4.21.1 against the fetched schema (ServerDetail required
+  name/description/version) — VALID. Test itself needs no network/dep.
+- F7: USER DECISION — keep PyPI line first in install docs until
+  publication; recorded accepted debt, not silently patched.
+- F8: WISDOM_NOW honoured by CLI dispatch (all five ops); demo rewritten
+  with pinned time + grep assertions (fact present, absent post-forget,
+  chain_ok) and run literally, exit 0.
+- F9/F11: HOME-redirected default-dest roundtrip, remove-symlink
+  refuse/force, missing-dest noop tests; remove short-circuits before
+  source resolution; adapter README notes empty plugins/ residue.
+- F10: counts updated to measured 334.

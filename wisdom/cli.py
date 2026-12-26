@@ -168,8 +168,15 @@ def main(argv=None):
             if args.harness != "opencode":
                 raise WisdomError(INVALID_REQUEST,
                                   f"no adapter for harness {args.harness!r}")
-            _src = _adapter_source()
             _dest = _adapter_dest(args)
+            # Idempotent remove: nothing installed -> ok without needing the
+            # plugin source (which a damaged install may not have).
+            if (args.adapter_action == "remove" and not _dest.exists()
+                    and not _dest.is_symlink()):
+                _out({"status": "ok", "harness": "opencode",
+                      "dest": str(_dest), "removed": False})
+                return 0
+            _src = _adapter_source()
             try:
                 if args.adapter_action == "install":
                     if _dest.is_symlink() and not args.force:
@@ -185,10 +192,7 @@ def main(argv=None):
                     _shutil.copy2(_src, _dest)
                     _out({"status": "ok", "harness": "opencode", "dest": str(_dest)})
                 else:  # remove: undo install, never touch a differing file or a link target
-                    if not _dest.exists() and not _dest.is_symlink():
-                        _out({"status": "ok", "harness": "opencode",
-                              "dest": str(_dest), "removed": False})
-                    elif _dest.is_symlink() and not args.force:
+                    if _dest.is_symlink() and not args.force:
                         raise WisdomError(INVALID_REQUEST,
                                           "refusing to remove a symlink dest (pass --force)")
                     elif (not _dest.is_symlink() and not args.force
@@ -269,7 +273,9 @@ def main(argv=None):
         request = _request(args)
         dispatch = {"checkpoint": checkpoint, "recall": recall, "commit": commit,
                     "handoff": handoff, "forget": forget}
-        result = dispatch[args.command](log, request)
+        pinned_now = os.environ.get("WISDOM_NOW") or None
+        result = (dispatch[args.command](log, request, now=pinned_now)
+                  if pinned_now else dispatch[args.command](log, request))
         _out(result)
         return 0
     except WisdomError as err:

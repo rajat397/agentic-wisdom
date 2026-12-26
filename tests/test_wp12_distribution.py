@@ -34,6 +34,11 @@ def _pyproject_version():
 
 def test_server_json_valid():
     doc = json.loads((ROOT / "server.json").read_text())
+    # Live registry ServerDetail requires name/description/version (verified
+    # against the pinned schema 2026-12-26; fields bound here, no network).
+    assert doc["$schema"] == (
+        "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json")
+    assert doc["version"] == _pyproject_version()
     assert doc["name"] == "io.github.rajat397/agentic-wisdom"
     assert 1 <= len(doc["description"]) <= 100
     assert doc["repository"]["url"] == "https://github.com/rajat397/agentic-wisdom"
@@ -126,6 +131,69 @@ def test_adapter_remove_refuses_differing_file(project, tmp_path):
     r = _cli("adapter", "remove", "opencode", "--dest", str(dest), "--force")
     assert r.returncode == 0, r.stderr
     assert not dest.exists()
+
+
+def test_cli_wisdom_now_pins_time(project):
+    """WISDOM_NOW env must pin request time (demo determinism claim, F8)."""
+    pinned = "2026-12-25T00:00:00.000000Z"
+    env = {"WISDOM_NOW": pinned}
+    assert _cli("init", "--project", str(project), env=env).returncode == 0
+    ck = json.dumps({
+        "protocol_version": "0.1", "idempotency_key": "wp12-now-001",
+        "project_id": "project:test", "session_id": "session:a",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:now", "a": "wisdom.fact.claim",
+                          "v": "pinned time fact"}],
+    })
+    r = _cli("checkpoint", "--project", str(project), "--json", inp=ck, env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    rq = json.dumps({
+        "protocol_version": "0.1", "idempotency_key": "wp12-now-002",
+        "project_id": "project:test", "session_id": "session:b",
+        "harness": {"id": "opencode", "version": "1"},
+        "query": {"text": "pinned"}, "tier": "on_demand",
+        "budget": {"max_tokens": 2000, "max_items": 50},
+    })
+    r = _cli("recall", "--project", str(project), "--json", inp=rq, env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    out = json.loads(r.stdout)
+    assert out["as_of"]["request_now"] == pinned, out["as_of"]
+
+
+def test_adapter_install_default_dest_roundtrip(project, tmp_path):
+    """One-command path: no --dest, HOME redirected (F9)."""
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"HOME": str(home)}
+    dest = home / ".config" / "opencode" / "plugins" / "wisdom-opencode.ts"
+    r = _cli("adapter", "install", "opencode", env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "WisdomOpencode" in dest.read_text()
+    r = _cli("adapter", "remove", "opencode", env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not dest.exists()
+
+
+def test_adapter_remove_symlink_guards(project, tmp_path):
+    target = tmp_path / "real.ts"
+    target.write_text("// own file\n")
+    link = tmp_path / "wisdom-opencode.ts"
+    link.symlink_to(target)
+    r = _cli("adapter", "remove", "opencode", "--dest", str(link))
+    assert r.returncode != 0
+    assert link.is_symlink() and target.read_text() == "// own file\n"
+    r = _cli("adapter", "remove", "opencode", "--dest", str(link), "--force")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not link.exists() and not link.is_symlink()
+    assert target.read_text() == "// own file\n"
+
+
+def test_adapter_remove_missing_dest_is_noop(project, tmp_path):
+    dest = tmp_path / "plugins" / "wisdom-opencode.ts"
+    r = _cli("adapter", "remove", "opencode", "--dest", str(dest))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert json.loads(r.stdout)["removed"] is False
 
 
 @pytest.fixture(scope="module")
