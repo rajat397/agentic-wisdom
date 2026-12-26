@@ -2,10 +2,11 @@
 logs must be identical after an export/import exchange (C-803 shape).
 
 Usage: python3 interop/differ.py <project-a> <project-b>
-Prints JSON {equal, only_a, only_b, different, counts[, error]}; exit 0
-iff equal. Fail-closed: missing/corrupt projects yield equal=false with
-an error field and are never created or mutated — projections are
-computed on a throwaway copy of each log (R12 F1).
+Prints JSON {equal, only_a, only_b, different, counts[, error, errors]};
+exit 0 iff equal. Fail-closed: missing/corrupt projects yield
+equal=false with per-side error evidence and are never created or
+mutated — projections are computed on a throwaway copy of each log
+(R12 F1), copying only db+wal+master.key over a quiesced log.
 
 Projection fields are those of wisdom.bench.metrics.canonical_projections
 (e, a, v, valid_from, valid_to, trust, rung, provenance_digest,
@@ -37,9 +38,21 @@ def projections(project_dir):
         raise FileNotFoundError(f"no wisdom log at {project_dir}")
     with tempfile.TemporaryDirectory() as td:
         copy_root = Path(td) / "proj"
-        # Whole .wisdom tree: master key material must travel with the db
-        # or TxLog.open mints a fresh one and wrapped values fail integrity.
-        shutil.copytree(db.parent, copy_root / ".wisdom")
+        # Minimal copy scope (R13 F3): db + wal + master key only. Blobs,
+        # -shm (sqlite rebuilds it), and any other entries are excluded —
+        # projections read datom rows only, and exotic entries (FIFOs,
+        # symlinks) can never block or infect the copy. Requires a
+        # quiesced log: the copy is point-in-time, not a live snapshot.
+        dest_dir = copy_root / ".wisdom"
+        dest_dir.mkdir(parents=True)
+        shutil.copy2(db, dest_dir / "wisdom.db")
+        wal = db.with_name(db.name + "-wal")
+        if wal.is_file():
+            shutil.copy2(wal, dest_dir / (db.name + "-wal"))
+        master = db.parent / "keys" / "master.key"
+        if master.is_file():
+            (dest_dir / "keys").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(master, dest_dir / "keys" / "master.key")
         log = TxLog.open(copy_root)
         try:
             return {row["id"]: row for row in canonical_projections(log)}
@@ -48,18 +61,24 @@ def projections(project_dir):
 
 
 def differ(a_dir, b_dir):
+    # Both sides attempted (R13 F4): per-side errors and counts (null when
+    # a side could not be read) instead of zeroed evidence for the other.
+    errors, pa, pb = {}, None, None
     try:
         pa = projections(a_dir)
     except Exception as err:  # noqa: BLE001 - fail closed with error evidence
-        return {"equal": False, "error": f"{type(err).__name__}: {err}"[:200],
-                "only_a": [], "only_b": [], "different": [],
-                "counts": {"a": 0, "b": 0}}
+        errors["a"] = f"{type(err).__name__}: {err}"[:200]
     try:
         pb = projections(b_dir)
     except Exception as err:  # noqa: BLE001 - fail closed with error evidence
-        return {"equal": False, "error": f"{type(err).__name__}: {err}"[:200],
+        errors["b"] = f"{type(err).__name__}: {err}"[:200]
+    if errors:
+        return {"equal": False,
+                "error": "; ".join(f"{k}: {v}" for k, v in errors.items()),
+                "errors": errors,
                 "only_a": [], "only_b": [], "different": [],
-                "counts": {"a": len(pa), "b": 0}}
+                "counts": {"a": len(pa) if pa is not None else None,
+                           "b": len(pb) if pb is not None else None}}
     only_a = sorted(set(pa) - set(pb))
     only_b = sorted(set(pb) - set(pa))
     different = sorted(i for i in set(pa) & set(pb) if pa[i] != pb[i])

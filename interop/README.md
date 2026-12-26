@@ -21,7 +21,10 @@ python3 -m wisdom bench --project <A> --scenario interop/fixtures/exchange.jsonl
 python3 -m wisdom export --project <A> --out /tmp/wisdom-exp
 python3 -m wisdom import --project <B> --from /tmp/wisdom-exp --role owner
 python3 interop/differ.py <A> <B>   # exit 0 iff equal
-# reverse leg: export B, import into C, differ B C — also exit 0 iff equal
+# reverse leg (C-803 both ways): export B, import into C, differ again
+python3 -m wisdom export --project <B> --out /tmp/wisdom-exp-b
+python3 -m wisdom import --project <C> --from /tmp/wisdom-exp-b --role owner
+python3 interop/differ.py <B> <C>   # exit 0 iff equal
 ```
 
 The differ is read-only and fail-closed: it copies each log to a

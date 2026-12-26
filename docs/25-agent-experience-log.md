@@ -962,3 +962,28 @@ equal — vacuous pass on typo paths. Dispositioned under R-2, fixed:
   item; interop README documents projection fields/exclusions,
   executable exchange commands, and the reverse leg (tested B->C).
 407 tests green.
+
+
+## 2026-12-26 — Round-13 re-review: 0 P1 fourth time; WP13 prep verified
+
+**What happened.** Thirteenth review of 403c658: PARTIAL, 0 P1 (fourth
+consecutive), 2 P2 / 5 P3. Parent probes re-run verbatim first: bench
+CLI crashed on the .jsonl fixture (whole-file json.loads) and the
+differ created missing projects with vacuous equal (both fixed in the
+round-12 batch but the corrupt-side test was vacuous and the README
+replay command was broken). Dispositioned under R-2, class fixes:
+
+- Corrupt-side test rewritten to actually open the corrupt copy
+  (valid A side, error asserted, corrupt bytes unchanged, CLI rc1).
+- CLI bench now accepts .jsonl scenarios via load_scenario_jsonl
+  (README replay command runs verbatim, CLI-level test); reverse-leg
+  commands spelled out in interop README and exercised B->C.
+- Differ copy scope minimized: db + wal + keys/master.key only
+  (blobs/FIFO/symlink entries never copied; quiesced-log requirement
+  documented); both sides always attempted with per-side errors and
+  null counts for unreadable sides.
+- Helper single-source completed: meta-tests import spec_ids/
+  test_names from wisdom.conformance; identity test covers helpers.
+- Verify diagnostics: unreadable test files report once (no per-C-ID
+  missing spam); foreign-cwd default-root verify tested fail-closed.
+412 tests green.

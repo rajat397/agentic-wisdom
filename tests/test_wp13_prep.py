@@ -157,12 +157,93 @@ def test_differ_does_not_mutate_existing(project):
 
 
 def test_differ_corrupt_db_fails_closed(project, tmp_path):
+    """Corrupt B side is actually opened (copy) and fails closed (R13 F1)."""
+    import hashlib
+
+    from wisdom.bench import run_scenario
+    from wisdom.bench.metrics import load_scenario_jsonl
+
     differ = _load_differ()
+    a_dir = project / "a"
+    run_scenario(load_scenario_jsonl(
+        ROOT / "interop" / "fixtures" / "exchange.jsonl"), a_dir, now=NOW)
     bad = tmp_path / "bad"
     (bad / ".wisdom").mkdir(parents=True)
     (bad / ".wisdom" / "wisdom.db").write_bytes(b"not sqlite at all")
-    result = differ.differ(project, bad)
+    before = hashlib.sha256((bad / ".wisdom" / "wisdom.db").read_bytes()).hexdigest()
+    result = differ.differ(a_dir, bad)
     assert result["equal"] is False
+    assert result.get("error"), result
+    assert result["counts"]["a"] > 0 and result["counts"]["b"] is None
+    after = hashlib.sha256((bad / ".wisdom" / "wisdom.db").read_bytes()).hexdigest()
+    assert before == after
+    r = subprocess.run([sys.executable, str(ROOT / "interop" / "differ.py"),
+                        str(a_dir), str(bad)],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 1
+    assert "Traceback" not in r.stderr
+
+
+def test_bench_cli_replays_jsonl_fixture(tmp_path):
+    """CLI bench accepts .jsonl scenarios (README command must run, R13 F2)."""
+    r = _cli("bench", "--project", str(tmp_path / "a"),
+             "--scenario", str(ROOT / "interop" / "fixtures" / "exchange.jsonl"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert json.loads(r.stdout)["status"] == "ok"
+
+
+def test_differ_ignores_blobs_and_fifo(project, tmp_path):
+    """Copy scope is db+wal+master.key only: blobs/FIFO never block (R13 F3)."""
+    import os
+
+    from wisdom.bench import run_scenario
+    from wisdom.bench.metrics import load_scenario_jsonl
+
+    differ = _load_differ()
+    a_dir = project / "a"
+    run_scenario(load_scenario_jsonl(
+        ROOT / "interop" / "fixtures" / "exchange.jsonl"), a_dir, now=NOW)
+    blob_dir = a_dir / ".wisdom" / "blobs" / "sha256"
+    blob_dir.mkdir(parents=True)
+    (blob_dir / "deadbeef").write_bytes(b"blob bytes not needed by projections")
+    os.mkfifo(blob_dir / "a-fifo")
+    result = differ.differ(a_dir, a_dir)
+    assert result["equal"] is True, result
+
+
+def test_single_source_helper_identity():
+    from wisdom import conformance as pkg
+    spec = importlib.util.spec_from_file_location(
+        "conf_test_mod2", ROOT / "tests" / "test_conformance.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod._spec_ids_fn is pkg.spec_ids
+    assert mod._test_names_fn is pkg.test_names
+
+
+def test_verify_unreadable_suppresses_missing_spam(tmp_path):
+    """Unreadable test files report once, not per-C-ID missing spam (R13 F6)."""
+    badroot = tmp_path / "badroot"
+    (badroot / "docs").mkdir(parents=True)
+    (badroot / "tests").mkdir()
+    (badroot / "docs" / "09-protocol-spec.md").write_text(
+        (ROOT / "docs" / "09-protocol-spec.md").read_text())
+    (badroot / "tests" / "test_bad.py").write_bytes(b"\xff\xfe invalid")
+    r = _cli("conformance", "verify", "--root", str(badroot))
+    assert r.returncode == 1
+    problems = json.loads(r.stdout)["problems"]
+    assert any("unreadable" in p for p in problems)
+    assert not any("missing" in p for p in problems), problems
+
+
+def test_verify_foreign_cwd_default_root(tmp_path):
+    """Default root '.' from a foreign cwd fails closed with problems JSON."""
+    r = subprocess.run([sys.executable, "-m", "wisdom", "conformance", "verify"],
+                       capture_output=True, text=True, check=False,
+                       cwd=str(tmp_path))
+    assert r.returncode == 1
+    assert "Traceback" not in r.stderr
+    assert json.loads(r.stdout)["problems"]
 
 
 def test_verify_missing_docs_and_bad_utf8(tmp_path):

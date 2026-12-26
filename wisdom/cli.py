@@ -163,7 +163,12 @@ def main(argv=None):
         if args.command == "bench":
             from .bench import run_scenario
 
-            scenario = json.loads(open(args.scenario, encoding="utf-8").read())
+            if str(args.scenario).endswith(".jsonl"):
+                from .bench.metrics import load_scenario_jsonl
+
+                scenario = load_scenario_jsonl(args.scenario)
+            else:
+                scenario = json.loads(open(args.scenario, encoding="utf-8").read())
             _out({"status": "ok", **run_scenario(scenario, args.project,
                                                   now=pinned_now)})
             return 0
