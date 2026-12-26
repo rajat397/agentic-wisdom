@@ -1402,7 +1402,10 @@ def test_mcp_surrogate_echo_parseable(project):
         proc.stdin.write(bad)
         proc.stdin.flush()
         resp = json.loads(proc.stdout.readline())  # strict-parseable line
-        assert "result" in resp or "error" in resp, resp
+        # Fixed path returns the denied[] receipt (result), not a generic
+        # internal-error fallback — pins the ensure_ascii fix (R26 F3).
+        assert "result" in resp, resp
+        assert "\\ud800bad" in json.dumps(resp["result"]), resp
         assert proc.poll() is None
         proc.stdin.write('{"jsonrpc":"2.0","id":2,"method":"ping"}\n')
         proc.stdin.flush()
@@ -1424,9 +1427,71 @@ def test_portability_provenance_surrogate_rejected():
                            "source_ref": None},
             "valid_from": None, "valid_to": None}
     assert _validate_datom(base) is None
-    bad = {**base, "provenance": {**base["provenance"], "actor": "\ud800a"}}
-    problem = _validate_datom(bad)
-    assert problem is not None and "provenance" in problem
+    for field in ("channel", "harness_id", "session_id", "actor",
+                  "source_ref"):
+        bad = {**base,
+               "provenance": {**base["provenance"], field: "\ud800x"}}
+        problem = _validate_datom(bad)
+        assert problem is not None and "provenance" in problem, field
+
+
+def test_channel_actor_container_types_rejected(project):
+    """Non-string channel/actor containers are INVALID_REQUEST (R26 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit, forget
+    from wisdom.txlog import TxLog
+
+    def base(key, **kw):
+        d = {"protocol_version": "0.1", "idempotency_key": key,
+             "project_id": "project:test", "session_id": "session:t",
+             "harness": {"id": "opencode", "version": "1"}}
+        d.update(kw)
+        return d
+
+    log = TxLog.open(project)
+    tid = checkpoint(log, base("r26-seed-001", boundary="stop",
+                               channel="user_message",
+                               observations=[{"e": "fact:x",
+                                              "a": "wisdom.fact.claim",
+                                              "v": "orig"}]),
+                     now=NOW)["accepted"][0]
+    obs = [{"e": "fact:y", "a": "wisdom.fact.claim", "v": "z"}]
+    probes = [
+        lambda: checkpoint(log, base("r26-chan-list", boundary="stop",
+                                     channel=["user_message"],
+                                     observations=obs), now=NOW),
+        lambda: checkpoint(log, base("r26-actor-lst", boundary="stop",
+                                     channel="user_message", actor=["a"],
+                                     observations=obs), now=NOW),
+        lambda: forget(log, base("r26-forget-lst", mode="expire",
+                                 channel=["x"], reason_code="user_request",
+                                 dry_run=False,
+                                 authorization={"principal": "user:demo",
+                                                "role": "owner"},
+                                 selectors={"datom_ids": [tid]}), now=NOW),
+        lambda: forget(log, base("r26-forget-act", mode="expire",
+                                 actor=["y"], reason_code="user_request",
+                                 dry_run=False,
+                                 authorization={"principal": "user:demo",
+                                                "role": "owner"},
+                                 selectors={"datom_ids": [tid]}), now=NOW),
+        lambda: commit(log, base("r26-commit-act", action="promote",
+                                 targets=[tid], target_rung="belief",
+                                 actor=["a"], rationale="t"), now=NOW),
+        lambda: forget(log, base("r26-forget-dry", mode="expire",
+                                 channel="\ud800x",
+                                 reason_code="user_request", dry_run=True,
+                                 authorization={"principal": "user:demo",
+                                                "role": "owner"},
+                                 selectors={"datom_ids": [tid]}), now=NOW),
+    ]
+    for fn in probes:
+        with pytest.raises(WisdomError) as ei:
+            fn()
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    log.close()
 
 
 def test_verify_missing_docs_and_bad_utf8(tmp_path):

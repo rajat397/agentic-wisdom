@@ -217,6 +217,13 @@ def _build_datoms(req):
     channel = req.get("channel")
     if not channel:
         raise WisdomError(INVALID_REQUEST, "missing channel: provenance cannot be built")
+    if not isinstance(channel, str):
+        raise WisdomError(INVALID_REQUEST, "channel must be a string")
+    if req.get("actor") is not None and not isinstance(req.get("actor"), str):
+        raise WisdomError(INVALID_REQUEST, "actor must be a string")
+    if req.get("source_ref") is not None \
+            and not isinstance(req.get("source_ref"), str):
+        raise WisdomError(INVALID_REQUEST, "source_ref must be a string or null")
     derived = trust_for_channel(channel)
     # Provenance string encodability (R24 F1): channel/actor/source_ref
     # reach canonical bytes at append; surrogates fail here as typed errors.
@@ -952,10 +959,14 @@ def _load_one(log, tid):
 
 def _promoter(req):
     channel = req.get("channel", "assistant_output")
+    if not isinstance(channel, str):
+        raise WisdomError(INVALID_REQUEST, "channel must be a string")
     return channel, trust_for_channel(channel)
 
 
 def _provenance(req, channel, source_ref):
+    if not isinstance(req.get("actor", "agent:unknown"), str):
+        raise WisdomError(INVALID_REQUEST, "actor must be a string")
     prov = {
         "channel": channel,
         "harness_id": req["harness"]["id"],
@@ -1505,7 +1516,11 @@ def forget(log, req, now=None):
     # (inline dicts, not _provenance): probe before any canonical call (R25 F1).
     if isinstance(channel, str):
         _require_encodable(channel, "channel")
-    if isinstance(req.get("actor"), str):
+    else:
+        raise WisdomError(INVALID_REQUEST, "channel must be a string")
+    if req.get("actor") is not None:
+        if not isinstance(req.get("actor"), str):
+            raise WisdomError(INVALID_REQUEST, "actor must be a string")
         _require_encodable(req["actor"], "actor")
     if now is None:
         from .txlog import utc_now
