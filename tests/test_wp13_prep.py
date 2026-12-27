@@ -5120,6 +5120,220 @@ def test_recall_nonobject_provenance_storage(project):
     log.close()
 
 
+def test_plain_content_type_guard(project):
+    """Wrong-typed e/a in content is STORAGE at plain_content (R54 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import recall
+
+    log, tid, rung = _promote_setup(project)
+    _corrupt_vjson(log, "a='wisdom.rung'",
+                   '{"e":["fact:port"],"a":"wisdom.rung","v":"belief"}',
+                   col="content")
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r1"),
+                     "query": {"entities": ["fact:port"]},
+                     "tier": "on_demand", "budget": {"max_tokens": 2000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_effective_trusts_content_prov_guard(project, tmp_path):
+    """Non-dict content provenance is STORAGE in effective_trusts (R54 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, endorse, recall
+    from wisdom.portability import export_log, import_export
+    from wisdom.txlog import TxLog
+
+    src = TxLog.open(project)
+    checkpoint(src, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "y"}]}, now=NOW)
+    out = tmp_path / "exp"
+    export_log(src, str(out))
+    src.close()
+    dst = TxLog.open(tmp_path / "dst")
+    import_export(dst, str(out), role="owner", principal="user:a",
+                  session="session:i")
+    row = dst.conn.execute(
+        "SELECT id FROM datom WHERE a='wisdom.fact.claim'").fetchone()[0]
+    endorse(dst, {**_valid_env("e1"), "role": "owner",
+                  "principal": "user:a", "targets": [row]}, now=NOW)
+    _corrupt_vjson(
+        dst, "a='wisdom.trust.endorse'",
+        '{"e":"x","a":"wisdom.trust.endorse","v":true,"provenance":["x"]}',
+        col="content")
+    with pytest.raises(WisdomError) as ei:
+        recall(dst, {**_valid_env("r2"),
+                     "query": {"entities": ["fact:x"]},
+                     "tier": "on_demand", "budget": {"max_tokens": 2000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    dst.close()
+
+
+def test_baseline_wrong_type_queries(project):
+    """baseline_deliveries validates query types → ValueError (R54 F3)."""
+    import pytest
+
+    from wisdom.bench.metrics import baseline_deliveries
+
+    log, tid, rung = _promote_setup(project)
+    for bad in ([123], [{"text": "8080"}], "8080"):
+        with pytest.raises(ValueError):
+            baseline_deliveries(log, bad)
+    log.close()
+
+
+def test_source_ref_nonstring_storage(project):
+    """Unhashable provenance source_ref is STORAGE at recall (R54 F4)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import recall
+
+    log, tid, rung = _promote_setup(project)
+    _corrupt_vjson(
+        log, "e='fact:port'",
+        '{"channel":"user_message","harness_id":"h","session_id":"s",'
+        '"actor":"a","source_ref":["x"]}', col="provenance")
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r4"),
+                     "query": {"entities": ["fact:port"]},
+                     "tier": "on_demand", "budget": {"max_tokens": 2000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_bench_canonical_nonobject_prov(project):
+    """Non-object provenance is ValueError in bench projections (R54 F5)."""
+    import pytest
+
+    from wisdom.bench.metrics import canonical_projections
+
+    log, tid, rung = _promote_setup(project)
+    _corrupt_vjson(log, "e='fact:port'", "[]", col="provenance")
+    with pytest.raises(ValueError):
+        canonical_projections(log)
+    log.close()
+
+
+def test_mcp_datom_prov_storage(project):
+    """Garbage provenance in MCP datom read is typed STORAGE (R54 F6)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.mcp_server import _read_resource
+
+    log, tid, rung = _promote_setup(project)
+    _corrupt_vjson(log, "e='fact:port'", "garbage", col="provenance")
+    pid = log.get_meta("project_id")
+    with pytest.raises(WisdomError) as ei:
+        _read_resource(log, f"wisdom://{pid}/datom/{tid}")
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_export_envelope_garbage_storage(project, tmp_path):
+    """Corrupt tx envelope blocks export typed STORAGE (R54 F7a)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.portability import export_log
+
+    log, tid, rung = _promote_setup(project)
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='tx'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute("UPDATE tx SET envelope='garbage' WHERE tx_seq=1")
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        export_log(log, str(tmp_path / "exp"))
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_measure_prov_garbage_storage(project):
+    """Corrupt provenance JSON is STORAGE in measure (R54 F7c)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.measure import measure
+
+    log, tid, rung = _promote_setup(project)
+    _corrupt_vjson(log, "e='fact:port'", "garbage", col="provenance")
+    with pytest.raises(WisdomError) as ei:
+        measure(log)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_cross_instance_dek_cache(project):
+    """Second instance sees key destruction immediately (R54 F8)."""
+    from wisdom.ops import forget
+    from wisdom.txlog import TxLog
+
+    la, tid, rung = _promote_setup(project)
+    lb = TxLog.open(project)
+    _row = lb.conn.execute(
+        "SELECT content FROM datom WHERE id = ?", (rung,)).fetchone()
+    assert lb.plain_content(_row[0], rung).get("v") == "belief"
+    forget(la, {**_valid_env("fg"), "mode": "redact",
+                "reason_code": "user_request",
+                "authorization": {"principal": "user:o", "role": "owner"},
+                "selectors": {"datom_ids": [rung]}}, now=NOW)
+    _row2 = lb.conn.execute(
+        "SELECT content FROM datom WHERE id = ?", (rung,)).fetchone()
+    _v = lb.plain_content(_row2[0], rung).get("v")
+    assert isinstance(_v, dict) and _v.get("shredded") is True
+    la.close()
+    lb.close()
+
+
+def test_promote_superseded_denied(project):
+    """Superseded targets cannot be promoted (R54 F10)."""
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s1 = checkpoint(log, {**_valid_env("s1"), "boundary": "stop",
+                          "channel": "user_message",
+                          "observations": [{"e": "fact:port",
+                                            "a": "wisdom.fact.claim",
+                                            "v": "8080"}]}, now=NOW)
+    s2 = checkpoint(log, {**_valid_env("s2"), "boundary": "stop",
+                          "channel": "user_message",
+                          "observations": [{"e": "fact:port",
+                                            "a": "wisdom.fact.claim",
+                                            "v": "9090"}]}, now=NOW)
+    t1, t2 = s1["accepted"][0], s2["accepted"][0]
+    commit(log, {**_valid_env("c1"), "action": "resolve_conflict",
+                 "targets": [t1, t2], "owner": "user:o",
+                 "supersedes": [t2], "rationale": "pick"}, now=NOW)
+    out = commit(log, {**_valid_env("c2"), "action": "promote",
+                       "targets": [t2], "target_rung": "belief",
+                       "rationale": "r"}, now=NOW)
+    assert out["status"] == "denied"
+    log.close()
+
+
+def test_trust_for_channel_nonstr():
+    """Non-string channels are untrusted, never TypeError (R54 F10)."""
+    from wisdom.channel import trust_for_channel
+
+    assert trust_for_channel(None) == "untrusted"
+    assert trust_for_channel(["x"]) == "untrusted"
+    assert trust_for_channel("user_message") == "user"
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

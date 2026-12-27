@@ -322,7 +322,15 @@ class TxLog:
         if _cache is None:
             _cache = self._key_cache = {}
         if did in _cache:
-            row = (_cache[did],)
+            # Cross-instance revalidation (R54 F8): a key destroyed by
+            # another instance must not decrypt from this cache.
+            _live = self.conn.execute(
+                "SELECT wrapped FROM datom_keys WHERE datom_id = ?",
+                (did,)).fetchone()
+            if _live is None:
+                _cache.pop(did, None)
+                return {"shredded": True, "original_id": did}
+            row = (_live[0],)
         else:
             row = self.conn.execute(
                 "SELECT wrapped FROM datom_keys WHERE datom_id = ?", (did,)
@@ -347,9 +355,11 @@ class TxLog:
             raise WisdomError(
                 STORAGE, f"corrupt datom content: {err}") from err
         if not isinstance(content, dict) \
-                or not {"e", "a", "v"} <= set(content):
+                or not {"e", "a", "v"} <= set(content) \
+                or not isinstance(content.get("e"), str) \
+                or not isinstance(content.get("a"), str):
             raise WisdomError(STORAGE,
-                              "corrupt datom content: missing fields")
+                              "corrupt datom content: invalid shape")
         content["v"] = self.plain_v(content.get("v"), did)
         return content
 
@@ -420,7 +430,16 @@ class TxLog:
             self.conn.execute("DROP TRIGGER IF EXISTS datom_no_update")
             for did, ctext in self.conn.execute(
                     "SELECT id, content FROM datom ORDER BY tx_seq").fetchall():
-                content = json.loads(ctext)
+                try:
+                    content = json.loads(ctext)
+                except Exception as err:
+                    raise WisdomError(
+                        STORAGE,
+                        f"corrupt legacy content: {err}") from err
+                if not isinstance(content, dict):
+                    raise WisdomError(
+                        STORAGE,
+                        "corrupt legacy content: not an object")
                 v = content.get("v")
                 if isinstance(v, dict) and set(v) == {"enc"}:
                     _pv = self.plain_v(v, did)

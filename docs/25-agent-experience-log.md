@@ -2032,9 +2032,9 @@ all TDD-first:
   cannot mask belief.
 - _dead_and_superseded shared by _live_conflict (superseded
   excluded) and _corroborated (dead+superseded excluded);
-  promotion_rates stays historical (redact preserves in-log
-  readability — only shred destroys keys — so expire/redact
-  parity holds at 1, pinned).
+  promotion_rates stays historical (redact destroys keys like
+  shred with cache invalidation R54 — expire counts 1, redact
+  uncountable 0, pinned).
 - Correct assertions rung-enum-gated; bench supersedes reads
   dead-skipped in projections + promotion_rates.
 - plain_content requires e/a/v keys (STORAGE); remaining stored
@@ -2076,3 +2076,33 @@ TDD-first:
 - Docs corrections: R52 promotion_rates line (historical, no
   dead-skip); R53 redact-parity sentence (cache bug, now fixed).
 588 tests green.
+
+
+## 2026-12-26 — Round-55 re-review: PARTIAL 0 P1; storage-shape guards completed
+
+**What happened.** Fifty-fifth review of c6c16c6: PARTIAL, 0 P0 /
+0 P1 / 3 P2 / 7 P3 — first P1-free round. Parent re-ran all probes
+verbatim first: wrong-typed content e/a crashed recall/bench raw;
+content provenance list crashed effective_trusts; healthy-log
+baseline queries crashed TypeError; unhashable provenance
+source_ref crashed recall; bench canonical digested non-object
+provenance silently; MCP datom read leaked JSONDecodeError;
+export tx-envelope garbage crashed raw; measure provenance
+garbage crashed sqlite; second TxLog instance kept destroyed DEKs
+(decrypting after redact via another instance). Class fixes, all
+TDD-first:
+
+- plain_content requires string e/a (STORAGE on wrong types).
+- DEK cache revalidates against datom_keys row presence per read
+  (cross-instance destruction visible immediately).
+- Content-provenance + stored-object guards at effective_trusts,
+  corroboration source_ref, bench canonical provenance, MCP
+  datom reads; export tx-envelope parse wrapped STORAGE;
+  legacy migration content parse wrapped STORAGE.
+- baseline_deliveries validates query types (ValueError family).
+- measure provenance extraction wrapped STORAGE.
+- Falsifiers added: superseded-target promote denial pinned,
+  trust_for_channel non-string tolerated.
+- Docs: R53 redact-parity sentence corrected in place (redact
+  destroys keys with cache invalidation; expire=1/redact=0).
+599 tests green.

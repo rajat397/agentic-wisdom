@@ -1,6 +1,7 @@
 """Aggregate the evidence the R0 gate reads, straight from the log."""
 
 import json
+import sqlite3
 from collections import Counter
 
 from .errors import INVALID_REQUEST, STORAGE, WisdomError
@@ -26,9 +27,13 @@ def measure(log, since=None):
                   if (_dt := _parse_ts(tt)) is not None and _dt >= _since_dt)
     else:
         txs = conn.execute("SELECT count(*) FROM tx").fetchone()[0]
-    datoms = conn.execute(
-        "SELECT d.trust, json_extract(d.provenance, '$.channel') FROM datom d"
-    ).fetchall()
+    try:
+        datoms = conn.execute(
+            "SELECT d.trust, json_extract(d.provenance, '$.channel') FROM datom d"
+        ).fetchall()
+    except sqlite3.Error as err:
+        raise WisdomError(
+            STORAGE, f"corrupt provenance: {err}") from err
     by_trust = Counter(t for t, _ in datoms)
     by_channel = Counter(c or "unknown" for _, c in datoms)
     def _rung_key(v):

@@ -251,7 +251,16 @@ def export_log(log, out_dir):
             (_snap_seq,)
         ):
             _last_digest = digest
-            envelope = json.loads(envelope_text)
+            try:
+                envelope = json.loads(envelope_text)
+            except Exception as err:
+                raise WisdomError(
+                    STORAGE,
+                    f"corrupt tx envelope in export: {err}") from err
+            if not isinstance(envelope, dict):
+                raise WisdomError(
+                    STORAGE,
+                    "corrupt tx envelope in export: not an object")
             full = []
             for did in envelope["datoms"]:
                 (ctext,) = log.conn.execute(

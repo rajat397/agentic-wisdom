@@ -17,7 +17,7 @@ from pathlib import Path
 
 from . import ops as _ops
 from .canonical import reject_nonfinite_constant, strict_float
-from .errors import PROJECT_NOT_FOUND, TARGET_NOT_FOUND, WisdomError
+from .errors import PROJECT_NOT_FOUND, STORAGE, TARGET_NOT_FOUND, WisdomError
 from .txlog import TxLog
 
 _SCHEMAS = Path(__file__).parent / "schemas"
@@ -256,9 +256,17 @@ def _read_resource(log, uri):
         if row is None:
             raise WisdomError(TARGET_NOT_FOUND, did)
         content = log.plain_content(row[0], did)
+        try:
+            _prov = json.loads(row[2])
+        except Exception as err:
+            raise WisdomError(
+                STORAGE, f"corrupt provenance: {err}") from err
+        if not isinstance(_prov, dict):
+            raise WisdomError(STORAGE,
+                              "corrupt provenance: not an object")
         doc = {"id": did, "e": content.get("e"), "a": content.get("a"),
                "v": content.get("v"), "trust": row[1],
-               "provenance": json.loads(row[2]), "tx_seq": row[3],
+               "provenance": _prov, "tx_seq": row[3],
                "valid_from": content.get("valid_from"),
                "valid_to": content.get("valid_to"), "op": content.get("op")}
         return {"uri": uri, "mimeType": "application/json",

@@ -529,6 +529,15 @@ def _loads_stored(text, label="stored value"):
         raise WisdomError(STORAGE, f"corrupt {label}: {err}") from err
 
 
+def _prov_source_ref(prov):
+    """Provenance source_ref as a hashable string or None (R54 F4):
+    non-string stored values are STORAGE, never raw unhashable crashes."""
+    _sr = prov.get("source_ref") if isinstance(prov, dict) else None
+    if _sr is not None and not isinstance(_sr, str):
+        raise WisdomError(STORAGE, "corrupt provenance source_ref")
+    return _sr
+
+
 def _loads_obj(text, label="stored value"):
     """_loads_stored + object shape (R53 F6): non-object stored JSON is
     STORAGE, never an AttributeError at dict-assuming consumers."""
@@ -656,6 +665,9 @@ def effective_trusts(log, as_of_seq=None):
             continue
         c = log.plain_content(ctext, did_)
         prov = c.get("provenance") or {}
+        if not isinstance(prov, dict):
+            raise WisdomError(STORAGE,
+                              "corrupt provenance in endorse content")
         if prov.get("channel") != "user_message":
             continue
         value = c.get("v")
@@ -738,7 +750,7 @@ def _corroboration_map(log, candidates, eff, retracted, superseded,
             _best_dt = _parse_ts(_best)
             _ce, _ca = _c["content"]["e"], _c["content"]["a"]
             _cvtext = canonical_bytes(_c["content"].get("v")).decode("utf-8")
-            _csr = _c["provenance"].get("source_ref")
+            _csr = _prov_source_ref(_c["provenance"])
             _groups = [(_ca, _g) for _g in _by_ea.get((_ce, _ca), [])]
             for _ga in ("wisdom.rung", "wisdom.owner"):
                 _groups += [(_ga, _g) for _g in _by_ea.get((_ce, _ga), [])]
@@ -1082,7 +1094,7 @@ def recall(log, req, now=None, record_delivery=True):
         _checks_s = _source_checks(log, eff, retracted, superseded,
                                    as_of_seq, watermark) if candidates else {}
         _src_verified = {c["did"]: True for c in candidates
-                         if c["provenance"].get("source_ref") in _checks_s}
+                         if _prov_source_ref(c["provenance"]) in _checks_s}
     _valid_time = (as_of or {}).get("valid_time")
     _trust_min_rank = trust_rank(_trust_min) if _trust_min else None
     deliverable = []

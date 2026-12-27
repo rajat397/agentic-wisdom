@@ -156,7 +156,12 @@ def _canonical_projections_impl(log):
         if did in dead or did in superseded:
             continue
         c = log.plain_content(ctext, did)
-        prov = json.loads(ptext)
+        try:
+            prov = json.loads(ptext)
+        except Exception as err:
+            raise ValueError(f"corrupt provenance: {err}") from err
+        if not isinstance(prov, dict):
+            raise ValueError("corrupt provenance: not an object")
         rows.append({
             "id": did, "e": c.get("e"), "a": c.get("a"), "v": c.get("v"),
             "valid_from": vf, "valid_to": vt, "trust": trust,
@@ -233,6 +238,9 @@ def portability_fidelity(dir_a, dir_b):
 
 def _baseline_deliveries_impl(log, queries):
     """Plain-FTS dump baseline (16.1): every assert text, no authority."""
+    if not isinstance(queries, list) \
+            or not all(isinstance(q, str) for q in queries):
+        raise ValueError("queries must be a list of strings")
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE VIRTUAL TABLE dump USING fts5(text, datom_id UNINDEXED)")
     for did, ctext in log.conn.execute(
