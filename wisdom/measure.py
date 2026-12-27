@@ -25,9 +25,8 @@ def measure(log, since=None):
         # equal at boundaries (R32 F4).
         _since_dt = _parse_ts(since)
         txs = 0
-        for (tt,) in conn.execute("SELECT CAST(tx_time AS BLOB) FROM tx"):
-            _tt = _decode_text(tt, "tx_time")
-            _dt = _parse_ts(_tt)
+        for (_tseq,) in conn.execute("SELECT tx_seq FROM tx"):
+            _dt = _parse_ts(log._envelope_tx_time(_tseq))
             if _dt is not None and _dt >= _since_dt:
                 txs += 1
     else:

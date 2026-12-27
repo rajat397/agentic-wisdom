@@ -2492,3 +2492,9 @@ crashed raw. Class fixes, all TDD-first:
   aggregations, bench baseline, export tombstone scans,
   migration): surrogate bytes reach guarded parsers.
 671 tests green.
+
+## Round 69 (PARTIAL, 0 P1 — 25th consecutive P1-free)
+
+Re-review of `c5d6761` (671 tests) via static trace + probes; parent reran probes verbatim. Findings: forged retract `v_json` vs content divergence hid the victim at recall (unverified tombstone readers); rung/conflict-rule content `a`/`op` divergence minted on forged rows; corroborator content-`v` divergence advanced promote; forget entity-column tamper silently missed preflight; consistent content+`v_json` forgery passed MCP reads (no `datom_id` check); deep/huge stored values surfaced raw canonical errors instead of `WISDOM_E_STORAGE`; `tx_time` column/envelope divergence unchecked at envelope-reading sites.
+
+Fix: `_verified_tombstone` (wrapper-parity `plain_content` + column/content parity) replaces bare tombstone reads in `_dead_and_superseded`, effective_trusts, recall retract/redact loops, ttl_sweep, forget maps; rung/rule column-vs-content parity (a/op + e) at recall, `_latest_rung`, ttl, bench; secondary `plain_content(..., v_json_text)` parity passes across corroboration/conflict/gates loops; `datom_id` recomputation at recall/`_load_datoms`/MCP/tombstones scoped to plaintext assert rows (redact-shredded divergences exempt via `_id_checkable`); `_canon_bytes` STORAGE wraps at every canonical site over stored values + paging/bench/txlog variants; `_envelope_tx_time` instant-parity helper (legacy garbage tolerated) wired into ops/measure; forget preflight full-parity SELECT. Tests: +5 (`test_forged_retract_vjson_storage`, `test_rung_content_tamper_storage`, `test_corroborator_content_v_tamper_storage`, `test_forget_entity_tamper_storage`, `test_content_v_both_tamper_storage`). Full suite: 676 passed.

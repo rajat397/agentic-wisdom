@@ -523,6 +523,24 @@ def imported_ids(log):
     }
 
 
+def _id_checkable(content):
+    """datom_id recomputation applies only to plaintext values: encrypted
+    wrappers and shred markers legitimately diverge from the id preimage."""
+    v = content.get("v") if isinstance(content, dict) else None
+    if isinstance(v, dict) and set(v) in ({"enc"}, {"shredded", "original_id"}):
+        return False
+    return True
+
+
+def _canon_bytes(v):
+    try:
+        return canonical_bytes(v)
+    except (ValueError, TypeError, OverflowError,
+            RecursionError) as err:
+        raise WisdomError(
+            STORAGE, f"corrupt datom value: {err}") from err
+
+
 def _loads_stored(text, label="stored value"):
     """json.loads for stored rows (R52 F7): corrupt storage is STORAGE,
     never a raw JSONDecodeError at ops boundaries."""
@@ -623,9 +641,9 @@ def _dead_and_superseded(log):
     """(dead, superseded) datom-id sets from live tombstones (R52 F2/F3)."""
     dead = set()
     for _op in ("retract", "redact"):
-        for _did, _vtext in log.conn.execute(
-                "SELECT id, CAST(v_json AS BLOB) FROM datom WHERE op = ?", (_op,)):
-            _t = _read_tombstone(log, _did, _vtext, op=_op)
+        for _did, _vtext, _cbody in log.conn.execute(
+                "SELECT id, CAST(v_json AS BLOB), CAST(content AS BLOB) FROM datom WHERE op = ?", (_op,)):
+            _t = _verified_tombstone(log, _did, _cbody, _vtext, op=_op)
             if _t:
                 dead.add(_t)
     superseded = set()
@@ -649,13 +667,20 @@ def _latest_rung(log, entity):
     Single source via plain_content (R53 F3): non-enum latest rows are
     skipped (mirroring recall), corrupt content is STORAGE."""
     dead, _superseded = _dead_and_superseded(log)
-    for _rid, _ctext in log.conn.execute(
-            "SELECT id, CAST(content AS BLOB) FROM datom WHERE e = ?"
+    for _rid, _ctext, _ca2, _cop2, _vj2 in log.conn.execute(
+            "SELECT id, CAST(content AS BLOB), CAST(a AS BLOB),"
+            " CAST(op AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE e = ?"
             " AND a = 'wisdom.rung' AND op='assert'"
             " ORDER BY tx_seq DESC", (entity,)):
         if _rid in dead:
             continue
-        _rv = log.plain_content(_ctext, _rid).get("v")
+        _ccont = log.plain_content(_ctext, _rid, _vj2)
+        if _ccont.get("a") != _decode_text(_ca2, "attribute") \
+                or _ccont.get("op") != "assert" \
+                or _decode_text(_cop2, "op") != "assert":
+            raise WisdomError(
+                STORAGE, "rung column/content mismatch")
+        _rv = _ccont.get("v")
         if _rv in ("observation", "belief", "wisdom"):
             return _rv
     return None
@@ -699,6 +724,16 @@ def _read_tombstone(log, did, vtext, op=None):
     return _tombstone_target(v, op)
 
 
+def _verified_tombstone(log, did, ctext_b, vtext_b, op):
+    """Content-verified tombstone target (R68 F1): plain_content with
+    v_json wrapper parity; target resolved from CONTENT v."""
+    content = log.plain_content(ctext_b, did, vtext_b)
+    if content.get("op") in ("assert", "retract") and _id_checkable(content) and datom_id(content) != did:
+        raise WisdomError(
+            STORAGE, "datom id/content mismatch")
+    return _tombstone_target(content.get("v"), op)
+
+
 def effective_trusts(log, as_of_seq=None):
     """Map datom id -> effective class, for datoms whose recorded class is capped.
 
@@ -711,20 +746,20 @@ def effective_trusts(log, as_of_seq=None):
 
     imported = imported_ids(log)
     retracted = set()
-    for _did, vtext, tseq in log.conn.execute("SELECT id, CAST(v_json AS BLOB), tx_seq FROM datom WHERE op='retract'"):
+    for _did, vtext, tseq, _cbody in log.conn.execute("SELECT id, CAST(v_json AS BLOB), tx_seq, CAST(content AS BLOB) FROM datom WHERE op='retract'"):
         if as_of_seq is None or tseq <= as_of_seq:
-            _tt = _read_tombstone(log, _did, vtext, op="retract")
+            _tt = _verified_tombstone(log, _did, _cbody, vtext, op="retract")
             if _tt:
                 retracted.add(_tt)
-    for _did, vtext, tseq in log.conn.execute("SELECT id, CAST(v_json AS BLOB), tx_seq FROM datom WHERE op='redact'"):
+    for _did, vtext, tseq, _cbody in log.conn.execute("SELECT id, CAST(v_json AS BLOB), tx_seq, CAST(content AS BLOB) FROM datom WHERE op='redact'"):
         if as_of_seq is not None and tseq > as_of_seq:
             continue
-        _t = _read_tombstone(log, _did, vtext, op="redact")
+        _t = _verified_tombstone(log, _did, _cbody, vtext, op="redact")
         if _t:
             retracted.add(_t)
     endorsements = {}
-    for ctext, dtrust, dop, did_, envelope_text, tseq, _ce2, _ca2, _cprov2 in log.conn.execute(
-        "SELECT CAST(d.content AS BLOB), CAST(d.trust AS BLOB), CAST(d.op AS BLOB), d.id, CAST(t.envelope AS BLOB), d.tx_seq, CAST(d.e AS BLOB), CAST(d.a AS BLOB), CAST(d.provenance AS BLOB)"
+    for ctext, dtrust, dop, did_, envelope_text, tseq, _ce2, _ca2, _cprov2, _vj2 in log.conn.execute(
+        "SELECT CAST(d.content AS BLOB), CAST(d.trust AS BLOB), CAST(d.op AS BLOB), d.id, CAST(t.envelope AS BLOB), d.tx_seq, CAST(d.e AS BLOB), CAST(d.a AS BLOB), CAST(d.provenance AS BLOB), CAST(d.v_json AS BLOB)"
         " FROM datom d JOIN tx t ON t.tx_seq = d.tx_seq"
         " WHERE d.a = 'wisdom.trust.endorse'"
     ):
@@ -743,7 +778,7 @@ def effective_trusts(log, as_of_seq=None):
         envelope = _loads_obj(envelope_text, "tx envelope")
         if envelope.get("op") != "endorse" or "parent_tx" in envelope:
             continue
-        c = log.plain_content(ctext, did_)
+        c = log.plain_content(ctext, did_, _vj2)
         prov = c.get("provenance")
         if prov is None:
             prov = {}
@@ -794,6 +829,7 @@ def _source_checks(log, eff, retracted, superseded, as_of_seq, watermark):
             continue
         _ctrust = _decode_text(_ctrust, "trust")
         _tt3 = _decode_text(_tt3, "tx_time")
+        log._envelope_tx_time(_cseq)
         if trust_rank(eff.get(_cid, _ctrust)) < _sys_rank:
             continue  # below-system check datoms mint nothing (8.10 exclusions)
         _ccont = log.plain_content(_ccont_b, _cid)
@@ -810,8 +846,8 @@ def _source_checks(log, eff, retracted, superseded, as_of_seq, watermark):
         _prov_complete(_cprov)
         _cv = log.plain_v(_loads_stored(_vtext3), _cid)
         try:
-            _same_cv = canonical_bytes(_ccont.get("v")) \
-                == canonical_bytes(_cv)
+            _same_cv = _canon_bytes(_ccont.get("v")) \
+                == _canon_bytes(_cv)
         except (ValueError, TypeError, OverflowError,
                 RecursionError) as err:
             raise WisdomError(
@@ -838,7 +874,7 @@ def _corroboration_map(log, candidates, eff, retracted, superseded,
         _sys_rank = trust_rank("system")
         _ents = sorted({c["content"]["e"] for c in candidates})
         _ph_e = ",".join("?" * len(_ents))
-        _vhashes = sorted({hashlib.sha256(canonical_bytes(
+        _vhashes = sorted({hashlib.sha256(_canon_bytes(
             _c["content"].get("v"))).hexdigest() for _c in candidates})
         _ph_v = ",".join("?" * len(_vhashes))
         _by_ea = {}
@@ -853,8 +889,9 @@ def _corroboration_map(log, candidates, eff, retracted, superseded,
             _a2 = _decode_text(_a2, "attribute")
             _trust2 = _decode_text(_trust2, "trust")
             _tt2 = _decode_text(_tt2, "tx_time")
+            log._envelope_tx_time(_seq2)
             _by_ea.setdefault((_e2, _a2), []).append(
-                (_did2, canonical_bytes(log.plain_v(_loads_stored(_vtext2), _did2)).decode("utf-8"),
+                (_did2, _canon_bytes(log.plain_v(_loads_stored(_vtext2), _did2)).decode("utf-8"),
                  _trust2, _loads_obj(_prov2, "provenance"), _tt2, _seq2))
         for _did2, _e2, _a2, _vtext2, _trust2, _prov2, _tt2, _seq2 in log.conn.execute(
                 "SELECT d.id, CAST(d.e AS BLOB), CAST(d.a AS BLOB), CAST(d.v_json AS BLOB), CAST(d.trust AS BLOB), CAST(d.provenance AS BLOB), CAST(t.tx_time AS BLOB), d.tx_seq"
@@ -866,15 +903,16 @@ def _corroboration_map(log, candidates, eff, retracted, superseded,
             _a2 = _decode_text(_a2, "attribute")
             _trust2 = _decode_text(_trust2, "trust")
             _tt2 = _decode_text(_tt2, "tx_time")
+            log._envelope_tx_time(_seq2)
             _by_ea.setdefault((_e2, _a2), []).append(
-                (_did2, canonical_bytes(log.plain_v(_loads_stored(_vtext2), _did2)).decode("utf-8"),
+                (_did2, _canon_bytes(log.plain_v(_loads_stored(_vtext2), _did2)).decode("utf-8"),
                  _trust2, _loads_obj(_prov2, "provenance"), _tt2, _seq2))
         _checks = _source_checks(log, eff, retracted, superseded, as_of_seq, watermark)
         for _c in candidates:
             _best = tx_times.get(_c["tx_seq"])
             _best_dt = _parse_ts(_best)
             _ce, _ca = _c["content"]["e"], _c["content"]["a"]
-            _cvtext = canonical_bytes(_c["content"].get("v")).decode("utf-8")
+            _cvtext = _canon_bytes(_c["content"].get("v")).decode("utf-8")
             _prov_complete(_c["provenance"])
             _csr = _prov_source_ref(_c["provenance"])
             _groups = [(_ca, _g) for _g in _by_ea.get((_ce, _ca), [])]
@@ -904,7 +942,7 @@ def _corroboration_map(log, candidates, eff, retracted, superseded,
                     raise WisdomError(
                         STORAGE, "corroborator column/content mismatch")
                 try:
-                    _same_v2 = canonical_bytes(_ccont.get("v")) \
+                    _same_v2 = _canon_bytes(_ccont.get("v")) \
                         == _vtext2.encode("utf-8")
                 except (ValueError, TypeError, OverflowError,
                         RecursionError) as err:
@@ -1086,27 +1124,30 @@ def recall(log, req, now=None, record_delivery=True):
     # The projection is a pure function of the log prefix [1..s]: retracts and
     # redactions appended after s must not leak into an as-of answer.
     retracted = set()
-    for _did, vtext, tseq in log.conn.execute("SELECT id, CAST(v_json AS BLOB), tx_seq FROM datom WHERE op='retract'"):
+    for _did, vtext, tseq, _cbody in log.conn.execute("SELECT id, CAST(v_json AS BLOB), tx_seq, CAST(content AS BLOB) FROM datom WHERE op='retract'"):
         if as_of_seq is None or tseq <= as_of_seq:
-            _tt = _read_tombstone(log, _did, vtext, op="retract")
+            _tt = _verified_tombstone(log, _did, _cbody, vtext, op="retract")
             if _tt:
                 retracted.add(_tt)
-    for _did, vtext, tseq in log.conn.execute("SELECT id, CAST(v_json AS BLOB), tx_seq FROM datom WHERE op='redact'"):
+    for _did, vtext, tseq, _cbody in log.conn.execute("SELECT id, CAST(v_json AS BLOB), tx_seq, CAST(content AS BLOB) FROM datom WHERE op='redact'"):
         if as_of_seq is not None and tseq > as_of_seq:
             continue
-        _t = _read_tombstone(log, _did, vtext, op="redact")
+        _t = _verified_tombstone(log, _did, _cbody, vtext, op="redact")
         if _t:
             retracted.add(_t)
     rungs = {}
-    for _rid, ctext, rung_seq, _rce in log.conn.execute(
-        "SELECT id, CAST(content AS BLOB), tx_seq, CAST(e AS BLOB) FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"
+    for _rid, ctext, rung_seq, _rce, _rca, _rcop, _vj2 in log.conn.execute(
+        "SELECT id, CAST(content AS BLOB), tx_seq, CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"
     ):
         if as_of_seq is not None and rung_seq > as_of_seq:
             continue
         if _rid in retracted:
             continue
-        c = log.plain_content(ctext, _rid)
-        if _decode_text(_rce, "entity") != c.get("e"):
+        c = log.plain_content(ctext, _rid, _vj2)
+        if _decode_text(_rce, "entity") != c.get("e") \
+                or _decode_text(_rca, "attribute") != c.get("a") \
+                or _decode_text(_rcop, "op") != "assert" \
+                or c.get("op") != "assert":
             raise WisdomError(
                 STORAGE, "rung column/content mismatch")
         if c["v"] in ("observation", "belief", "wisdom"):
@@ -1143,7 +1184,7 @@ def recall(log, req, now=None, record_delivery=True):
             for _did, _ctext, _trust, _prov, _tseq, _ce2, _ca2, _cop2, _cvf2, _cvt2, _vj2 in log.conn.execute(
                     "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB), CAST(provenance AS BLOB), tx_seq, CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(valid_from AS BLOB), CAST(valid_to AS BLOB), CAST(v_json AS BLOB) FROM datom"
                     " WHERE op='assert' AND tx_seq <= ?", (as_of_seq,)):
-                _plain = canonical_bytes(
+                _plain = _canon_bytes(
                     log.plain_content(_ctext, _did)).decode("utf-8").lower()
                 if any(t in _plain for t in _toks):
                     rows.append((_did, _ctext, _trust, _prov, _tseq, 0,
@@ -1191,6 +1232,9 @@ def recall(log, req, now=None, record_delivery=True):
         if watermark is not None and tx_seq > watermark:
             continue  # cursor snapshot: newer writes wait for a fresh query
         content = log.plain_content(content_text, did, _vj2)
+        if content.get("op") == "assert" and _id_checkable(content) and datom_id(content) != did:
+            raise WisdomError(
+                STORAGE, "datom id/content mismatch")
         _cprov = _loads_obj(prov_text, "provenance")
         if not _prov_equal(content.get("provenance"), _cprov):
             raise WisdomError(
@@ -1246,16 +1290,22 @@ def recall(log, req, now=None, record_delivery=True):
         _ph = ",".join("?" * len(_seqs))
         for _seq, _tt in log.conn.execute(
                 f"SELECT tx_seq, CAST(tx_time AS BLOB) FROM tx WHERE tx_seq IN ({_ph})", _seqs):
-            tx_times[_seq] = _decode_text(_tt, "tx_time")
+            tx_times[_seq] = log._envelope_tx_time(_seq)
     rules = {}
-    for _rid, ctext, rule_seq in log.conn.execute(
-        "SELECT id, CAST(content AS BLOB), tx_seq FROM datom WHERE a='wisdom.conflict.rule' AND op='assert' ORDER BY tx_seq"
+    for _rid, ctext, rule_seq, _rce, _rca, _rcop, _vj2 in log.conn.execute(
+        "SELECT id, CAST(content AS BLOB), tx_seq, CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE a='wisdom.conflict.rule' AND op='assert' ORDER BY tx_seq"
     ):
         if as_of_seq is not None and rule_seq > as_of_seq:
             continue
         if _rid in retracted:
             continue
-        rc = log.plain_content(ctext, _rid)
+        rc = log.plain_content(ctext, _rid, _vj2)
+        if _decode_text(_rce, "entity") != rc.get("e") \
+                or _decode_text(_rca, "attribute") != rc.get("a") \
+                or _decode_text(_rcop, "op") != "assert" \
+                or rc.get("op") != "assert":
+            raise WisdomError(
+                STORAGE, "conflict-rule column/content mismatch")
         if rc["v"] in ("owner-wins", "manual", "merge-additive"):
             rules[rc["e"]] = rc["v"]  # latest live rule wins
     groups = {}
@@ -1266,7 +1316,10 @@ def recall(log, req, now=None, record_delivery=True):
         values = [c["content"].get("v") for c in group]
         if rules.get(entity) == "merge-additive" and all(isinstance(v, list) for v in values):
             continue  # additive set union: never a conflict (C-207); scalars stay conflicted (C-207b)
-        if len({canonical_bytes(v) for v in values}) > 1:
+        _canon_vals = set()
+        for _v in values:
+            _canon_vals.add(_canon_bytes(_v))
+        if len(_canon_vals) > 1:
             ids = sorted(c["did"] for c in group)
             cid = "conflict:" + hashlib.sha256("".join(ids).encode()).hexdigest()[:16]
             for c in group:
@@ -1387,7 +1440,7 @@ def recall(log, req, now=None, record_delivery=True):
                   if index_head else "GENESIS")
     log_head = log.head()
     page_id = "page:" + hashlib.sha256(
-        canonical_bytes({"query": text, "tier": tier,
+        _canon_bytes({"query": text, "tier": tier,
                          "ids": [i["datom_ids"] for i in items]})
     ).hexdigest()[:16]
     if _audit_ids:
@@ -1513,6 +1566,9 @@ def _load_datoms(log, target_ids):
         if row is None:
             raise WisdomError(TARGET_NOT_FOUND, tid)
         _content = log.plain_content(row[0], tid, row[8])
+        if _content.get("op") == "assert" and _id_checkable(_content) and datom_id(_content) != tid:
+            raise WisdomError(
+                STORAGE, "datom id/content mismatch")
         _prov = _loads_obj(row[2], "provenance")
         if not _prov_equal(_content.get("provenance"), _prov):
             raise WisdomError(
@@ -1545,15 +1601,15 @@ def _corroborated(log, target_id, content, provenance, eff=None):
     if eff is None:
         eff = effective_trusts(log)
     _dead_c, _superseded_c = _dead_and_superseded(log)
-    for did, ctext, trust, ptext, _ce2, _ca2, _cop2 in log.conn.execute(
-        "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB), CAST(provenance AS BLOB), CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB) FROM datom WHERE e = ? AND a = ? AND op='assert'",
+    for did, ctext, trust, ptext, _ce2, _ca2, _cop2, _vj2 in log.conn.execute(
+        "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB), CAST(provenance AS BLOB), CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE e = ? AND a = ? AND op='assert'",
         (content["e"], content["a"]),
     ):
         trust = _decode_text(trust, "trust")
         if did == target_id or did in _dead_c or did in _superseded_c \
                 or trust_rank(eff.get(did, trust)) < trust_rank("system"):
             continue
-        other = log.plain_content(ctext, did)
+        other = log.plain_content(ctext, did, _vj2)
         if other.get("e") != content["e"] \
                 or other.get("a") != content["a"] \
                 or other.get("op") != "assert":
@@ -1618,13 +1674,13 @@ def _provenance(req, channel, source_ref):
 def _live_conflict(log, content, exclude_id=None):
     """True when another live datom asserts a different value for (e, a)."""
     dead, superseded = _dead_and_superseded(log)
-    for did, ctext, _trust_b, _ce2, _ca2, _cop2 in log.conn.execute(
-        "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB), CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB) FROM datom WHERE e = ? AND a = ? AND op = 'assert'",
+    for did, ctext, _trust_b, _ce2, _ca2, _cop2, _vj2 in log.conn.execute(
+        "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB), CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE e = ? AND a = ? AND op = 'assert'",
         (content["e"], content["a"]),
     ):
         if did == exclude_id or did in dead or did in superseded:
             continue
-        other = log.plain_content(ctext, did)
+        other = log.plain_content(ctext, did, _vj2)
         if other.get("e") != content["e"] \
                 or other.get("a") != content["a"] \
                 or other.get("op") != "assert":
@@ -1639,7 +1695,7 @@ def _live_conflict(log, content, exclude_id=None):
         if other.get("trust") != _decode_text(_trust_b, "trust"):
             raise WisdomError(
                 STORAGE, "trust column/content mismatch")
-        if canonical_bytes(other.get("v")) != canonical_bytes(content.get("v")):
+        if _canon_bytes(other.get("v")) != _canon_bytes(content.get("v")):
             return True
     return False
 
@@ -1664,12 +1720,12 @@ def _wisdom_gates(log, tid, content, trust, eff):
         "SELECT tx_seq FROM datom WHERE id = ?", (tid,)
     ).fetchone()
     correction_tx = reasserted = None
-    for _cid, ctext, ctrust, tseq, _ce2, _ca2, _cop2 in log.conn.execute(
-        "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB), tx_seq, CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB) FROM datom WHERE e = ? AND a = ? AND op='assert' AND tx_seq > ?"
+    for _cid, ctext, ctrust, tseq, _ce2, _ca2, _cop2, _vj2 in log.conn.execute(
+        "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB), tx_seq, CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE e = ? AND a = ? AND op='assert' AND tx_seq > ?"
         " ORDER BY tx_seq",
         (content["e"], content["a"], target_tx),
     ):
-        c = log.plain_content(ctext, _cid)
+        c = log.plain_content(ctext, _cid, _vj2)
         ctrust = _decode_text(ctrust, "trust")
         if c.get("e") != content["e"] or c.get("a") != content["a"] \
                 or c.get("op") != "assert" \
@@ -1679,7 +1735,7 @@ def _wisdom_gates(log, tid, content, trust, eff):
                 or _decode_text(_cop2, "op") != content.get("op"):
             raise WisdomError(
                 STORAGE, "correction row identity mismatch")
-        same = canonical_bytes(c.get("v")) == canonical_bytes(content.get("v"))
+        same = _canon_bytes(c.get("v")) == _canon_bytes(content.get("v"))
         if ctrust == "user" and not same and correction_tx is None:
             correction_tx = tseq
         elif ctrust == "user" and same and correction_tx is not None and tseq > correction_tx:
@@ -2173,30 +2229,33 @@ def ttl_sweep(log, now=None):
     now = now or utc_now()
     now_dt = _parse_ts(now)
     dead = set()
-    for _did3, vtext, _op3 in log.conn.execute(
-            "SELECT id, CAST(v_json AS BLOB), op FROM datom WHERE op IN ('retract','redact')"):
-        _t = _read_tombstone(log, _did3, vtext, op=_op3)
+    for _did3, vtext, _op3, _cbody in log.conn.execute(
+            "SELECT id, CAST(v_json AS BLOB), op, CAST(content AS BLOB) FROM datom WHERE op IN ('retract','redact')"):
+        _t = _verified_tombstone(log, _did3, _cbody, vtext, op=_op3)
         if _t:
             dead.add(_t)
     rungs = {}
-    for rid, ctext, rseq, _ce2 in log.conn.execute(
-            "SELECT id, CAST(content AS BLOB), tx_seq, CAST(e AS BLOB) FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"):
+    for rid, ctext, rseq, _ce2, _ca2, _cop2, _vj2 in log.conn.execute(
+            "SELECT id, CAST(content AS BLOB), tx_seq, CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"):
         if rid in dead:
             continue
-        c = log.plain_content(ctext, rid)
-        if _decode_text(_ce2, "entity") != c.get("e"):
+        c = log.plain_content(ctext, rid, _vj2)
+        if _decode_text(_ce2, "entity") != c.get("e") \
+                or _decode_text(_ca2, "attribute") != c.get("a") \
+                or _decode_text(_cop2, "op") != "assert" \
+                or c.get("op") != "assert":
             raise WisdomError(
                 STORAGE, "rung column/content mismatch")
         if c["v"] in ("observation", "belief", "wisdom"):
             rungs[c["e"]] = c["v"]
     datoms, swept = [], []
-    for did, e, a, vt, ttime, _tcont_b in log.conn.execute(
-            "SELECT d.id, CAST(d.e AS BLOB), CAST(d.a AS BLOB), CAST(d.valid_to AS BLOB), CAST(t.tx_time AS BLOB), CAST(d.content AS BLOB) FROM datom d"
+    for did, e, a, vt, ttime, _tcont_b, _tseq in log.conn.execute(
+            "SELECT d.id, CAST(d.e AS BLOB), CAST(d.a AS BLOB), CAST(d.valid_to AS BLOB), CAST(t.tx_time AS BLOB), CAST(d.content AS BLOB), d.tx_seq FROM datom d"
             " JOIN tx t ON t.tx_seq = d.tx_seq WHERE d.op='assert' ORDER BY d.tx_seq"):
         e = _decode_text(e, "entity")
         a = _decode_text(a, "attribute")
         vt = _decode_text(vt, "valid_to")
-        ttime = _decode_text(ttime, "tx_time")
+        ttime = log._envelope_tx_time(_tseq)
         _tcont = log.plain_content(_tcont_b, did)
         if _tcont.get("e") != e or _tcont.get("a") != a \
                 or _tcont.get("valid_to") != vt:
@@ -2315,10 +2374,10 @@ def forget(log, req, now=None):
         if not isinstance(sel["older_than"], str) or _parse_ts(sel["older_than"]) is None:
             raise WisdomError(INVALID_REQUEST, "selectors.older_than must be an ISO timestamp")
         _cut = _parse_ts(sel["older_than"])
-        for _did, _tt in log.conn.execute(
-                "SELECT d.id, CAST(t.tx_time AS BLOB) FROM datom d JOIN tx t"
+        for _did, _tt, _tseq in log.conn.execute(
+                "SELECT d.id, CAST(t.tx_time AS BLOB), d.tx_seq FROM datom d JOIN tx t"
                 " ON t.tx_seq = d.tx_seq WHERE d.op='assert'"):
-            _td = _parse_ts(_decode_text(_tt, "tx_time"))
+            _td = _parse_ts(log._envelope_tx_time(_tseq))
             if _td is not None and _cut is not None and _td < _cut:
                 _add([_did])
     _vr = sel.get("valid_time_range")
@@ -2382,24 +2441,35 @@ def forget(log, req, now=None):
 
     # Preflight assert-value scan (R50 F5): corrupt rows fail STORAGE
     # before any erasure commits, never mid-receipt after the tx lands.
-    for _did, _vtext in log.conn.execute(
-            "SELECT id, CAST(v_json AS BLOB) FROM datom WHERE op='assert'"):
-        try:
-            log.plain_v(_loads_stored(_vtext), _did)
-        except WisdomError:
-            raise
-        except Exception as err:
+    for _did, _vtext, _cbody, _ce2, _ca2, _cop2, _ctr2, _cvf2, _cvt2, _cprov2 in log.conn.execute(
+            "SELECT id, CAST(v_json AS BLOB), CAST(content AS BLOB),"
+            " CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB),"
+            " CAST(trust AS BLOB), CAST(valid_from AS BLOB),"
+            " CAST(valid_to AS BLOB), CAST(provenance AS BLOB)"
+            " FROM datom WHERE op='assert'"):
+        _pcont = log.plain_content(_cbody, _did, _vtext)
+        _pprov = _loads_obj(_cprov2, "provenance")
+        if _decode_text(_ce2, "entity") != _pcont.get("e") \
+                or _decode_text(_ca2, "attribute") != _pcont.get("a") \
+                or _decode_text(_cop2, "op") != "assert" \
+                or _pcont.get("op") != "assert" \
+                or _decode_text(_ctr2, "trust") != _pcont.get("trust") \
+                or _decode_text(_cvf2, "valid_from") \
+                != _pcont.get("valid_from") \
+                or _decode_text(_cvt2, "valid_to") \
+                != _pcont.get("valid_to") \
+                or not _prov_equal(_pcont.get("provenance"), _pprov):
             raise WisdomError(
-                STORAGE, f"corrupt datom value: {err}") from err
+                STORAGE, "column/content mismatch in forget preflight")
     _redact_by, _retract_by = {}, {}
-    for _did, _vtext in log.conn.execute(
-            "SELECT id, CAST(v_json AS BLOB) FROM datom WHERE op='redact'"):
-        _t = _read_tombstone(log, _did, _vtext, op="redact")
+    for _did, _vtext, _cbody in log.conn.execute(
+            "SELECT id, CAST(v_json AS BLOB), CAST(content AS BLOB) FROM datom WHERE op='redact'"):
+        _t = _verified_tombstone(log, _did, _cbody, _vtext, op="redact")
         if _t:
             _redact_by[_t] = _did
-    for _did, _vtext in log.conn.execute(
-            "SELECT id, CAST(v_json AS BLOB) FROM datom WHERE op='retract'"):
-        _t = _read_tombstone(log, _did, _vtext, op="retract")
+    for _did, _vtext, _cbody in log.conn.execute(
+            "SELECT id, CAST(v_json AS BLOB), CAST(content AS BLOB) FROM datom WHERE op='retract'"):
+        _t = _verified_tombstone(log, _did, _cbody, _vtext, op="retract")
         if _t:
             _retract_by[_t] = _did
     existing = {}

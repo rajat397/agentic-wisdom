@@ -18,6 +18,7 @@ from pathlib import Path
 from . import ops as _ops
 from .canonical import reject_nonfinite_constant, strict_float
 from .errors import PROJECT_NOT_FOUND, STORAGE, TARGET_NOT_FOUND, WisdomError
+from .datom import datom_id as _compute_datom_id
 from .txlog import TxLog
 
 _SCHEMAS = Path(__file__).parent / "schemas"
@@ -256,6 +257,11 @@ def _read_resource(log, uri):
         if row is None:
             raise WisdomError(TARGET_NOT_FOUND, did)
         content = log.plain_content(row[0], did, row[9])
+        _v_id = content.get("v") if isinstance(content, dict) else None
+        _id_ok = not (isinstance(_v_id, dict) and set(_v_id) in ({"enc"}, {"shredded", "original_id"}))
+        if content.get("op") == "assert" and _id_ok and _compute_datom_id(content) != did:
+            raise WisdomError(
+                STORAGE, "datom id/content mismatch")
         try:
             _prov = json.loads(row[2],
                                  parse_constant=reject_nonfinite_constant,

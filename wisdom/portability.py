@@ -217,11 +217,11 @@ def export_log(log, out_dir):
         _holds.sort()
         _redacted_ids = set()
         _ref_all = set()
-        for _did2, _vtext in log.conn.execute(
-                "SELECT id, CAST(v_json AS BLOB) FROM datom WHERE op='retract'"
+        for _did2, _vtext, _cbody in log.conn.execute(
+                "SELECT id, CAST(v_json AS BLOB), CAST(content AS BLOB) FROM datom WHERE op='retract'"
                 " AND tx_seq <= ?", (_snap_seq,)):
             try:
-                _rv = log.plain_v(json.loads(_vtext), _did2)
+                _rv = log.plain_content(_cbody, _did2, _vtext).get("v")
             except WisdomError:
                 raise
             except Exception as err:
@@ -233,11 +233,11 @@ def export_log(log, out_dir):
                     STORAGE,
                     "corrupt tombstone in export scan: "
                     "retract target malformed")
-        for _did9, _vtext in log.conn.execute(
-                "SELECT id, CAST(v_json AS BLOB) FROM datom WHERE op='redact' AND tx_seq <= ?",
+        for _did9, _vtext, _cbody in log.conn.execute(
+                "SELECT id, CAST(v_json AS BLOB), CAST(content AS BLOB) FROM datom WHERE op='redact' AND tx_seq <= ?",
                 (_snap_seq,)):
             try:
-                _pv9 = log.plain_v(json.loads(_vtext), _did9)
+                _pv9 = log.plain_content(_cbody, _did9, _vtext).get("v")
             except WisdomError:
                 raise
             except Exception as _err:

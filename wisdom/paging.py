@@ -13,7 +13,7 @@ import re
 from datetime import datetime, timezone
 
 from .canonical import canonical_bytes, reject_nonfinite_constant, strict_float
-from .errors import CURSOR, WisdomError
+from .errors import CURSOR, STORAGE, WisdomError
 from .txlog import _parse_ts  # noqa: F401 - single shared ts parser (R34 F4)
 
 # Delivered text for an untrusted item is always demarcated as data.
@@ -54,7 +54,13 @@ def item_tokens(text):
 
 def value_text(content):
     v = content.get("v")
-    return v if isinstance(v, str) else canonical_bytes(v).decode("utf-8")
+    if isinstance(v, str):
+        return v
+    try:
+        return canonical_bytes(v).decode("utf-8")
+    except (ValueError, TypeError, OverflowError, RecursionError) as err:
+        raise WisdomError(
+            STORAGE, f"corrupt datom value: {err}") from err
 
 
 _W_RUNG = {"observation": 0.4, "belief": 0.8, "wisdom": 1.0}

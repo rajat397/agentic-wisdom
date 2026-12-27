@@ -7498,6 +7498,176 @@ def test_cursor_null_fields_cursor_error(project):
     log.close()
 
 
+def test_forged_retract_vjson_storage(project):
+    """Forged retract v_json vs content is STORAGE at recall (R68 F1)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080"},
+                                          {"e": "fact:other",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "9999"}]}, now=NOW)
+    victim, other = s["accepted"]
+    log.append(op="forget", writer_session_id="s",
+               datoms=[{"e": "fact:port", "a": "wisdom.fact.claim",
+                        "v": other, "valid_from": None, "valid_to": None,
+                        "op": "retract", "trust": "user",
+                    "provenance": {"channel": "user_message",
+                                   "harness_id": "h",
+                                   "session_id": "s", "actor": "a",
+                                   "source_ref": None}}], now=NOW)
+    _rid = log.conn.execute(
+        "SELECT id FROM datom WHERE op='retract'").fetchone()[0]
+    _corrupt_vjson(log, "id=?", _json.dumps(victim), params=(_rid,))
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r1"),
+                     "query": {"entities": ["fact:port", "fact:other"]},
+                     "tier": "on_demand", "budget": {"max_tokens": 4000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_rung_content_tamper_storage(project):
+    """Rung content a/op divergence is STORAGE at recall (R68 F2)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080"}]}, now=NOW)
+    commit(log, {**_valid_env("c1"), "action": "promote",
+                 "targets": s["accepted"], "target_rung": "belief",
+                 "rationale": "r"}, now=NOW)
+    rid = log.conn.execute(
+        "SELECT id FROM datom WHERE a='wisdom.rung'").fetchone()[0]
+    _ct = log.plain_content(log.conn.execute(
+        "SELECT content FROM datom WHERE id=?", (rid,)).fetchone()[0], rid)
+    _ct["a"] = "wisdom.fact.claim"
+    _ct["v"] = "wisdom"
+    _corrupt_vjson(log, "id=?", _json.dumps(_ct), col="content",
+                   params=(rid,))
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r2"),
+                     "query": {"attributes": ["wisdom.fact.claim"]},
+                     "tier": "always", "budget": {"max_tokens": 4000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_corroborator_content_v_tamper_storage(project):
+    """Corroborator content-v divergence is STORAGE at promote (R68 F3)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    a = checkpoint(log, {**_valid_env("a1"), "boundary": "stop",
+                         "channel": "assistant_output", "source_ref": "s1",
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080"}]}, now=NOW)
+    b = checkpoint(log, {**_valid_env("b1"), "boundary": "stop",
+                         "channel": "system_prompt", "source_ref": "s2",
+                         "harness": {"id": "other-harness",
+                                     "version": "1"},
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "9999"}]}, now=NOW)
+    bid = b["accepted"][0]
+    _ct = log.plain_content(log.conn.execute(
+        "SELECT content FROM datom WHERE id=?", (bid,)).fetchone()[0], bid)
+    _ct["v"] = "8080"
+    _corrupt_vjson(log, "id=?", _json.dumps(_ct), col="content",
+                   params=(bid,))
+    with pytest.raises(WisdomError) as ei:
+        commit(log, {**_valid_env("c3"), "action": "promote",
+                     "targets": a["accepted"], "target_rung": "belief",
+                     "rationale": "r"}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_forget_entity_tamper_storage(project):
+    """Column/content entity divergence fails forget preflight (R68 F4)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, forget
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080"}]}, now=NOW)
+    _corrupt_vjson(log, "id=?", "fact:other", col="e",
+                   params=(s["accepted"][0],))
+    with pytest.raises(WisdomError) as ei:
+        forget(log, {**_valid_env("f4"), "mode": "expire",
+                     "reason_code": "user_request",
+                     "authorization": {"principal": "user:o",
+                                       "role": "owner"},
+                     "selectors": {"entity": "fact:port"}}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_content_v_both_tamper_storage(project):
+    """Consistent content+v_json forgery fails datom_id check (R68 F7)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.mcp_server import _read_resource
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "original"}]}, now=NOW)
+    tid = s["accepted"][0]
+    _ct = log.plain_content(log.conn.execute(
+        "SELECT content FROM datom WHERE id=?", (tid,)).fetchone()[0], tid)
+    _ct["v"] = "forged"
+    _corrupt_vjson(log, "id=?", _json.dumps(_ct), col="content",
+                   params=(tid,))
+    _corrupt_vjson(log, "id=?", _json.dumps("forged"), params=(tid,))
+    pid = log.get_meta("project_id")
+    with pytest.raises(WisdomError) as ei:
+        _read_resource(log, f"wisdom://{pid}/datom/{tid}")
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

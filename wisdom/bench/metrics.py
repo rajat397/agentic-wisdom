@@ -17,6 +17,13 @@ from ..errors import WisdomError
 from ..paging import fts_query
 from ..txlog import TxLog, _decode_text, utc_now
 
+def _canon_bytes_b(v):
+    try:
+        return canonical_bytes(v)
+    except (ValueError, TypeError, OverflowError,
+            RecursionError) as err:
+        raise ValueError(f"corrupt datom value: {err}") from err
+
 _VERSIONS = {"system": "wisdom-0.1.0", "harness": "scripted", "model": "none"}
 
 
@@ -102,19 +109,19 @@ def lost_updates(acked, final, explained):
 
 def _dead_sets(log):
     retracted, superseded = set(), set()
-    for did, vtext in log.conn.execute(
-            "SELECT id, CAST(v_json AS BLOB) FROM datom WHERE op='retract'"):
+    for did, vtext, _cbody in log.conn.execute(
+            "SELECT id, CAST(v_json AS BLOB), CAST(content AS BLOB) FROM datom WHERE op='retract'"):
         try:
-            v = log.plain_v(json.loads(vtext, parse_constant=reject_nonfinite_constant, parse_float=strict_float), did)
+            v = log.plain_content(_cbody, did, vtext).get("v")
         except Exception as err:
             raise ValueError(f"corrupt tombstone: {err}") from err
         if not isinstance(v, str) or not v:
             raise ValueError("corrupt retract tombstone target")
         retracted.add(v)
-    for did, vtext in log.conn.execute(
-            "SELECT id, CAST(v_json AS BLOB) FROM datom WHERE op='redact'"):
+    for did, vtext, _cbody in log.conn.execute(
+            "SELECT id, CAST(v_json AS BLOB), CAST(content AS BLOB) FROM datom WHERE op='redact'"):
         try:
-            v = log.plain_v(json.loads(vtext, parse_constant=reject_nonfinite_constant, parse_float=strict_float), did)
+            v = log.plain_content(_cbody, did, vtext).get("v")
         except Exception as err:
             raise ValueError(f"corrupt tombstone: {err}") from err
         if not isinstance(v, dict) \
@@ -122,13 +129,13 @@ def _dead_sets(log):
                 or not v.get("original_id"):
             raise ValueError("corrupt redact tombstone target")
         retracted.add(v["original_id"])
-    for did, vtext in log.conn.execute(
-            "SELECT id, CAST(v_json AS BLOB) FROM datom WHERE a='wisdom.supersedes'"
+    for did, vtext, _cbody in log.conn.execute(
+            "SELECT id, CAST(v_json AS BLOB), CAST(content AS BLOB) FROM datom WHERE a='wisdom.supersedes'"
             " AND op='assert'"):
         if did in retracted:
             continue
         try:
-            v = log.plain_v(json.loads(vtext, parse_constant=reject_nonfinite_constant, parse_float=strict_float), did)
+            v = log.plain_content(_cbody, did, vtext).get("v")
         except Exception as err:
             raise ValueError(f"corrupt supersedes value: {err}") from err
         if not isinstance(v, list) \
@@ -142,11 +149,15 @@ def _canonical_projections_impl(log):
     """16.7 canonical projection per live assert datom (shape-over-content)."""
     dead, superseded = _dead_sets(log)
     rungs = {}
-    for did, ctext, _vj2 in log.conn.execute(
-            "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"):
+    for did, ctext, _vj2, _ca2, _cop2 in log.conn.execute(
+            "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB) FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"):
         if did in dead:
             continue
         c = log.plain_content(ctext, did, _vj2)
+        if _decode_text(_ca2, "attribute") != c.get("a") \
+                or _decode_text(_cop2, "op") != "assert" \
+                or c.get("op") != "assert":
+            raise ValueError("rung column/content mismatch")
         if c["v"] in ("observation", "belief", "wisdom"):
             rungs[c["e"]] = c["v"]
     rows = []
@@ -203,7 +214,7 @@ def _canonical_projections_impl(log):
             "id": did, "e": c.get("e"), "a": c.get("a"), "v": c.get("v"),
             "valid_from": _vf_d, "valid_to": _vt_d, "trust": _trust_d,
             "rung": rungs.get(c.get("e"), "observation"),
-            "provenance_digest": hashlib.sha256(canonical_bytes(prov)).hexdigest(),
+            "provenance_digest": hashlib.sha256(_canon_bytes_b(prov)).hexdigest(),
             "conflicted": False,
         })
     groups = {}
@@ -284,7 +295,14 @@ def _baseline_deliveries_impl(log, queries):
             "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE op='assert'"):
         c = log.plain_content(ctext, did, _vj2)
         v = c.get("v")
-        text = v if isinstance(v, str) else canonical_bytes(v).decode("utf-8")
+        if isinstance(v, str):
+            text = v
+        else:
+            try:
+                text = canonical_bytes(v).decode("utf-8")
+            except (ValueError, TypeError, OverflowError,
+                    RecursionError) as err:
+                raise ValueError(f"corrupt datom value: {err}") from err
         conn.execute("INSERT INTO dump (text, datom_id) VALUES (?,?)", (text, did))
     out = []
     seen = set()
@@ -385,9 +403,13 @@ def _promotion_rates_impl(log):
     # Historical event counting: rung asserts count as promotion/demotion
     # events even if later expired (value still readable); redacted rung
     # values are destroyed (marker) and uncountable — inherent asymmetry.
-    for did, ctext, _vj2 in log.conn.execute(
-            "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"):
+    for did, ctext, _vj2, _ca2, _cop2 in log.conn.execute(
+            "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB) FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"):
         c = log.plain_content(ctext, did, _vj2)
+        if _decode_text(_ca2, "attribute") != c.get("a") \
+                or _decode_text(_cop2, "op") != "assert" \
+                or c.get("op") != "assert":
+            raise ValueError("rung column/content mismatch")
         v, e = c.get("v"), c.get("e")
         if v not in ("observation", "belief", "wisdom"):
             continue

@@ -276,7 +276,15 @@ CREATE INDEX IF NOT EXISTS idx_datom_vhash ON datom(v_hash);
 def _search_text(content):
     """What a datom contributes to the full-text view."""
     value = content.get("v")
-    text = value if isinstance(value, str) else canonical_bytes(value).decode("utf-8")
+    if isinstance(value, str):
+        text = value
+    else:
+        try:
+            text = canonical_bytes(value).decode("utf-8")
+        except (ValueError, TypeError, OverflowError,
+                RecursionError) as err:
+            raise WisdomError(
+                STORAGE, f"corrupt datom value: {err}") from err
     return f"{content.get('a', '')} {text}"
 
 
@@ -548,6 +556,35 @@ class TxLog:
             self.conn.rollback()
             raise
         self.conn.execute("VACUUM")
+
+    def _envelope_tx_time(self, tx_seq):
+        """Column tx_time cross-checked against the envelope's tx_time
+        (R68 F5): parseable divergence is STORAGE; both decode strict."""
+        row = self.conn.execute(
+            "SELECT CAST(tx_time AS BLOB), CAST(envelope AS BLOB)"
+            " FROM tx WHERE tx_seq = ?", (tx_seq,)).fetchone()
+        if row is None:
+            raise WisdomError(STORAGE, "corrupt tx row missing")
+        _col = _decode_text(row[0], "tx_time")
+        _env_text = _decode_text(row[1], "tx envelope")
+        try:
+            _env = json.loads(_env_text,
+                              parse_constant=reject_nonfinite_constant,
+                              parse_float=strict_float)
+        except Exception as err:
+            raise WisdomError(
+                STORAGE, f"corrupt tx envelope: {err}") from err
+        if not isinstance(_env, dict):
+            raise WisdomError(STORAGE,
+                              "corrupt tx envelope: not an object")
+        _col_dt = _parse_ts(_col)
+        _env_dt = _parse_ts(_env.get("tx_time")) \
+            if isinstance(_env.get("tx_time"), str) else None
+        if _col_dt is not None and _env_dt is not None \
+                and _col_dt != _env_dt:
+            raise WisdomError(
+                STORAGE, "tx_time column/envelope mismatch")
+        return _col
 
     def _lease_row(self):
         row = self.conn.execute(
@@ -1085,11 +1122,12 @@ class TxLog:
             if lease_token is not None:
                 _check_lease()
             _dead = set()
-            for _did2, _vtext, _op2 in self.conn.execute(
-                    "SELECT id, CAST(v_json AS BLOB), op FROM datom "
+            for _did2, _vtext, _op2, _cbody in self.conn.execute(
+                    "SELECT id, CAST(v_json AS BLOB), op,"
+                    " CAST(content AS BLOB) FROM datom "
                     "WHERE op IN ('retract','redact')"):
                 try:
-                    _v = self.plain_v(json.loads(_vtext), _did2)
+                    _v = self.plain_content(_cbody, _did2, _vtext).get("v")
                 except WisdomError:
                     raise
                 except Exception as err:
