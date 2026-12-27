@@ -15,7 +15,7 @@ from pathlib import Path
 from ..canonical import canonical_bytes, reject_nonfinite_constant, strict_float
 from ..errors import WisdomError
 from ..paging import fts_query
-from ..txlog import TxLog, utc_now
+from ..txlog import TxLog, _decode_text, utc_now
 
 _VERSIONS = {"system": "wisdom-0.1.0", "harness": "scripted", "model": "none"}
 
@@ -151,7 +151,7 @@ def _canonical_projections_impl(log):
             rungs[c["e"]] = c["v"]
     rows = []
     for did, ctext, trust, ptext, vf, vt in log.conn.execute(
-            "SELECT id, CAST(content AS BLOB), trust, CAST(provenance AS BLOB), valid_from, valid_to"
+            "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB), CAST(provenance AS BLOB), CAST(valid_from AS BLOB), CAST(valid_to AS BLOB)"
             " FROM datom WHERE op='assert'"):
         if did in dead or did in superseded:
             continue
@@ -169,12 +169,28 @@ def _canonical_projections_impl(log):
             _fv = prov.get(_fld)
             if not isinstance(_fv, str) or not _fv:
                 raise ValueError(f"corrupt provenance field {_fld}")
+            try:
+                _fv.encode("utf-8")
+            except UnicodeEncodeError as err:
+                raise ValueError(f"corrupt provenance field {_fld}") from err
         _sr = prov.get("source_ref")
         if _sr is not None and not isinstance(_sr, str):
             raise ValueError("corrupt provenance field source_ref")
+        if isinstance(_sr, str):
+            try:
+                _sr.encode("utf-8")
+            except UnicodeEncodeError as err:
+                raise ValueError(
+                    "corrupt provenance field source_ref") from err
+        _trust_d = _decode_text(trust, "trust")
+        _vf_d = _decode_text(vf, "valid_from")
+        _vt_d = _decode_text(vt, "valid_to")
+        if _trust_d != c.get("trust") or _vf_d != c.get("valid_from") \
+                or _vt_d != c.get("valid_to"):
+            raise ValueError("column/content mismatch in canonical rows")
         rows.append({
             "id": did, "e": c.get("e"), "a": c.get("a"), "v": c.get("v"),
-            "valid_from": vf, "valid_to": vt, "trust": trust,
+            "valid_from": _vf_d, "valid_to": _vt_d, "trust": _trust_d,
             "rung": rungs.get(c.get("e"), "observation"),
             "provenance_digest": hashlib.sha256(canonical_bytes(prov)).hexdigest(),
             "conflicted": False,
@@ -377,9 +393,10 @@ def _promotion_rates_impl(log):
     corrective_entities = set()
     for did, ctext, ptext, attr in log.conn.execute(
             "SELECT id, CAST(content AS BLOB), CAST(provenance AS BLOB), a FROM datom WHERE op='assert'"):
-        e = log.plain_content(ctext, did).get("e")
+        _pc = log.plain_content(ctext, did)
+        e = _pc.get("e")
         entity_of[did] = e
-        if attr == "wisdom.fact.claim":
+        if _pc.get("a") == "wisdom.fact.claim":
             claim_entities.add(e)
         try:
             _pv = json.loads(ptext, parse_constant=reject_nonfinite_constant, parse_float=strict_float)
@@ -394,9 +411,19 @@ def _promotion_rates_impl(log):
             _fv = _pv.get(_fld)
             if not isinstance(_fv, str) or not _fv:
                 raise ValueError(f"corrupt provenance field {_fld}")
+            try:
+                _fv.encode("utf-8")
+            except UnicodeEncodeError as err:
+                raise ValueError(f"corrupt provenance field {_fld}") from err
         _sr = _pv.get("source_ref")
         if _sr is not None and not isinstance(_sr, str):
             raise ValueError("corrupt provenance field source_ref")
+        if isinstance(_sr, str):
+            try:
+                _sr.encode("utf-8")
+            except UnicodeEncodeError as err:
+                raise ValueError(
+                    "corrupt provenance field source_ref") from err
         ch = _pv.get("channel")
         if ch == "user_correction" and e in promoted_entities:
             corrective_entities.add(e)

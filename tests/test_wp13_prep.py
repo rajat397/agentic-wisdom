@@ -6652,11 +6652,11 @@ def test_promote_incomplete_target_prov_storage(project):
         '{"channel":"system_prompt","harness_id":"opencode",'
         '"session_id":"session:test","origin":"x"}',
         col="provenance", params=(tid,))
-    with pytest.raises(WisdomError) as ei:
-        commit(log, {**_valid_env("c1"), "action": "promote",
-                     "targets": [tid], "target_rung": "belief",
-                     "rationale": "r"}, now=NOW)
-    assert ei.value.code == "WISDOM_E_STORAGE"
+    out = commit(log, {**_valid_env("c1"), "action": "promote",
+                       "targets": [tid], "target_rung": "belief",
+                       "rationale": "r"}, now=NOW)
+    assert out["status"] == "denied"
+    assert out["denied"][0]["code"] == "WISDOM_E_STORAGE"
     log.close()
 
 
@@ -6742,6 +6742,233 @@ def test_measure_tx_time_surrogate_storage(project):
     with pytest.raises(WisdomError) as ei:
         measure(log, since="2026-01-01T00:00:00Z")
     assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_corroboration_tx_time_surrogate_storage(project):
+    """Surrogate corroborator tx_time is STORAGE at recall (R64 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("a1"), "boundary": "stop",
+                     "channel": "assistant_output", "source_ref": "s1",
+                     "observations": [{"e": "fact:port",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "8080"}]}, now=NOW)
+    checkpoint(log, {**_valid_env("b1"), "boundary": "stop",
+                     "channel": "system_prompt", "source_ref": "s2",
+                     "harness": {"id": "other-harness", "version": "1"},
+                     "observations": [{"e": "fact:port",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "8080"}]}, now=NOW)
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='tx'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE tx SET tx_time=tx_time || char(55296) WHERE tx_seq=1")
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r1"),
+                     "query": {"entities": ["fact:port"]},
+                     "tier": "on_demand", "budget": {"max_tokens": 2000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_trust_column_swap_storage(project):
+    """Trust column != content trust is STORAGE at recall (R64 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "tool_output",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "y"}]}, now=NOW)
+    _corrupt_vjson(log, "e='fact:x'", "user", col="trust")
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r2"),
+                     "query": {"entities": ["fact:x"]},
+                     "tier": "on_demand", "budget": {"max_tokens": 2000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_corroborator_entity_mismatch_storage(project):
+    """Corroborator content e/a must match the queried e/a (R64 F3)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    a = checkpoint(log, {**_valid_env("a1"), "boundary": "stop",
+                         "channel": "assistant_output", "source_ref": "s1",
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080"}]}, now=NOW)
+    b = checkpoint(log, {**_valid_env("b1"), "boundary": "stop",
+                         "channel": "system_prompt", "source_ref": "s2",
+                         "harness": {"id": "other-harness",
+                                     "version": "1"},
+                         "observations": [{"e": "fact:other",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080"}]}, now=NOW)
+    _corrupt_vjson(log, "id=?", "fact:port", col="e",
+                   params=(b["accepted"][0],))
+    with pytest.raises(WisdomError) as ei:
+        commit(log, {**_valid_env("c3"), "action": "promote",
+                     "targets": a["accepted"], "target_rung": "belief",
+                     "rationale": "r"}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_bench_measure_surrogate_prov_fields(project):
+    """Surrogate provenance fields typed at measure/bench (R64 F4)."""
+    import pytest
+
+    from wisdom.bench.metrics import canonical_projections, promotion_rates
+    from wisdom.errors import WisdomError
+    from wisdom.measure import measure
+
+    log, tid, rung = _promote_setup(project)
+    _corrupt_vjson(
+        log, "e='fact:port'",
+        '{"channel":"x\\ud800","harness_id":"h","session_id":"s",'
+        '"actor":"a","source_ref":null}', col="provenance")
+    with pytest.raises(WisdomError):
+        measure(log)
+    with pytest.raises(ValueError):
+        promotion_rates(log)
+    with pytest.raises(ValueError):
+        canonical_projections(log)
+    log.close()
+
+
+def test_canonical_column_content_mismatch(project):
+    """Canonical projections cross-check column vs content (R64 F6)."""
+    import pytest
+
+    from wisdom.bench.metrics import canonical_projections
+
+    log, tid, rung = _promote_setup(project)
+    _corrupt_vjson(log, "e='fact:port'", "2099-01-01T00:00:00Z",
+                   col="valid_to")
+    with pytest.raises(ValueError):
+        canonical_projections(log)
+    log.close()
+
+
+def test_measure_surrogate_tier_storage(project):
+    """Surrogate delivery tier is STORAGE at measure (R64 F7)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.measure import measure
+    from wisdom.ops import checkpoint, commit, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "y"}]}, now=NOW)
+    commit(log, {**_valid_env("c1"), "action": "promote",
+                 "targets": s["accepted"], "target_rung": "belief",
+                 "rationale": "r"}, now=NOW)
+    recall(log, {**_valid_env("r7"),
+                 "query": {"entities": ["fact:x"]},
+                 "tier": "on_demand", "budget": {"max_tokens": 2000}},
+           now=NOW)
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+        ).fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE delivery_audit SET tier=tier || char(55296)")
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        measure(log)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_cursor_secret_missing_storage(project):
+    """Deleted cursor secret fails typed at recall (R64 F7)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "y"}]}, now=NOW)
+    log.conn.execute("DELETE FROM meta WHERE key='cursor_secret'")
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r7"),
+                     "query": {"entities": ["fact:x"]},
+                     "tier": "on_demand", "budget": {"max_tokens": 2000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_promote_multi_target_per_target_denial(project):
+    """Incomplete sibling denied per-target, valid sibling commits (R64 F5)."""
+    import json as _json
+
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s1 = checkpoint(log, {**_valid_env("s1"), "boundary": "stop",
+                          "channel": "system_prompt",
+                          "observations": [{"e": "fact:a",
+                                            "a": "wisdom.fact.claim",
+                                            "v": "1"}]}, now=NOW)
+    s2 = checkpoint(log, {**_valid_env("s2"), "boundary": "stop",
+                          "channel": "system_prompt",
+                          "observations": [{"e": "fact:b",
+                                            "a": "wisdom.fact.claim",
+                                            "v": "2"}]}, now=NOW)
+    _ct = log.plain_content(log.conn.execute(
+        "SELECT content FROM datom WHERE id=?",
+        (s2["accepted"][0],)).fetchone()[0], s2["accepted"][0])
+    _ct["provenance"] = {"channel": "system_prompt",
+                         "harness_id": "opencode",
+                         "session_id": "session:test", "origin": "x"}
+    _corrupt_vjson(log, "id=?", _json.dumps(_ct), col="content",
+                   params=(s2["accepted"][0],))
+    _corrupt_vjson(
+        log, "id=?",
+        '{"channel":"system_prompt","harness_id":"opencode",'
+        '"session_id":"session:test","origin":"x"}',
+        col="provenance", params=(s2["accepted"][0],))
+    out = commit(log, {**_valid_env("c5"), "action": "promote",
+                       "targets": [s1["accepted"][0], s2["accepted"][0]],
+                       "target_rung": "belief", "rationale": "r"}, now=NOW)
+    assert len(out["committed"]) == 1
+    assert len(out["denied"]) == 1
+    assert out["denied"][0]["code"] == "WISDOM_E_STORAGE"
     log.close()
 
 

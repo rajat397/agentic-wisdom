@@ -251,7 +251,7 @@ def _read_resource(log, uri):
         except UnicodeEncodeError as err:
             raise WisdomError(TARGET_NOT_FOUND, "bad datom id") from err
         row = log.conn.execute(
-            "SELECT CAST(content AS BLOB), trust, CAST(provenance AS BLOB), tx_seq FROM datom WHERE id = ?",
+            "SELECT CAST(content AS BLOB), CAST(trust AS BLOB), CAST(provenance AS BLOB), tx_seq FROM datom WHERE id = ?",
             (did,)).fetchone()
         if row is None:
             raise WisdomError(TARGET_NOT_FOUND, did)
@@ -270,8 +270,18 @@ def _read_resource(log, uri):
         if not _ops._prov_equal(content.get("provenance"), _prov):
             raise WisdomError(
                 STORAGE, "provenance column/content mismatch")
+        _trust_d = row[1]
+        if isinstance(_trust_d, (bytes, bytearray)):
+            try:
+                _trust_d = bytes(_trust_d).decode("utf-8")
+            except UnicodeDecodeError as err:
+                raise WisdomError(
+                    STORAGE, f"corrupt trust: {err}") from err
+            if content.get("trust") != _trust_d:
+                raise WisdomError(
+                    STORAGE, "trust column/content mismatch")
         doc = {"id": did, "e": content.get("e"), "a": content.get("a"),
-               "v": content.get("v"), "trust": row[1],
+               "v": content.get("v"), "trust": _trust_d,
                "provenance": _prov, "tx_seq": row[3],
                "valid_from": content.get("valid_from"),
                "valid_to": content.get("valid_to"), "op": content.get("op")}

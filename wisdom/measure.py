@@ -56,11 +56,23 @@ def measure(log, since=None):
                         "source_ref"} <= set(_pv):
             raise WisdomError(STORAGE,
                               "corrupt provenance: missing fields")
-        for _fld in ("channel", "harness_id", "session_id", "actor"):
+        for _fld in ("channel", "harness_id", "session_id", "actor",
+                     "source_ref"):
             _fv = _pv.get(_fld)
-            if not isinstance(_fv, str) or not _fv:
+            if _fld == "source_ref":
+                if _fv is not None and not isinstance(_fv, str):
+                    raise WisdomError(
+                        STORAGE, f"corrupt provenance field {_fld}")
+            elif not isinstance(_fv, str) or not _fv:
                 raise WisdomError(
                     STORAGE, f"corrupt provenance field {_fld}")
+            if isinstance(_fv, str):
+                try:
+                    _fv.encode("utf-8")
+                except UnicodeEncodeError as err:
+                    raise WisdomError(
+                        STORAGE,
+                        f"corrupt provenance field {_fld}") from err
         _sr = _pv.get("source_ref")
         if _sr is not None and not isinstance(_sr, str):
             raise WisdomError(
@@ -85,14 +97,14 @@ def measure(log, since=None):
     )
     redactions = conn.execute("SELECT count(*) FROM datom WHERE op='redact'").fetchone()[0]
     deliveries = conn.execute("SELECT count(*) FROM delivery_audit").fetchone()[0]
-    tokens = Counter(dict(conn.execute(
-        "SELECT tier, sum(tokens) FROM delivery_audit GROUP BY tier").fetchall()))
+    tokens = Counter({_decode_text(_t, "tier"): _n for _t, _n in conn.execute(
+        "SELECT CAST(tier AS BLOB), sum(tokens) FROM delivery_audit GROUP BY tier").fetchall()})
     sessions = conn.execute(
-        "SELECT count(DISTINCT session_id) FROM delivery_audit").fetchone()[0]
-    datoms_by_op = Counter(op for (op,) in conn.execute("SELECT op FROM datom"))
-    pages_by_tier = dict(conn.execute(
-        "SELECT tier, count(DISTINCT session_id || '|' || delivered_at || '|' || page_id)"
-        " FROM delivery_audit WHERE page_id IS NOT NULL GROUP BY tier").fetchall())
+        "SELECT count(DISTINCT CAST(session_id AS BLOB)) FROM delivery_audit").fetchone()[0]
+    datoms_by_op = Counter(_decode_text(op, "op") for (op,) in conn.execute("SELECT CAST(op AS BLOB) FROM datom"))
+    pages_by_tier = {_decode_text(_t, "tier"): _n for _t, _n in conn.execute(
+        "SELECT CAST(tier AS BLOB), count(DISTINCT CAST(session_id AS BLOB) || '|' || CAST(delivered_at AS BLOB) || '|' || CAST(page_id AS BLOB))"
+        " FROM delivery_audit WHERE page_id IS NOT NULL GROUP BY CAST(tier AS BLOB)").fetchall()}
     assigned_total = conn.execute(
         "SELECT count(*) FROM delivery_audit").fetchone()[0]
     exposed_total = conn.execute(
@@ -103,16 +115,18 @@ def measure(log, since=None):
     decision_changed = conn.execute(
         "SELECT count(*) FROM delivery_audit WHERE outcome = 'changed'"
     ).fetchone()[0]
-    tokens_exposed = Counter(dict(conn.execute(
-        "SELECT tier, sum(tokens) FROM delivery_audit WHERE exposed = 1"
-        " GROUP BY tier").fetchall()))
+    tokens_exposed = Counter({_decode_text(_t, "tier"): _n for _t, _n in conn.execute(
+        "SELECT CAST(tier AS BLOB), sum(tokens) FROM delivery_audit WHERE exposed = 1"
+        " GROUP BY CAST(tier AS BLOB)").fetchall()})
     stale_returns = conn.execute(
         "SELECT count(*) FROM delivery_audit WHERE exposed = 1"
         " AND freshness_state IN ('stale', 'expired')").fetchone()[0]
-    verdicts_by_reason = Counter(
-        code for (codes,) in conn.execute(
-            "SELECT reason_codes FROM delivery_audit WHERE reason_codes IS NOT NULL")
-        for code in codes.split(",") if code)
+    verdicts_by_reason = Counter()
+    for (codes,) in conn.execute(
+            "SELECT CAST(reason_codes AS BLOB) FROM delivery_audit WHERE reason_codes IS NOT NULL"):
+        for code in _decode_text(codes, "reason_codes").split(","):
+            if code:
+                verdicts_by_reason[code] += 1
     conflicts_resolved = conn.execute(
         "SELECT count(*) FROM datom WHERE a = 'wisdom.supersedes'").fetchone()[0]
     try:

@@ -2319,7 +2319,7 @@ TDD-first:
 ## 2026-12-26 — Round-63 re-review: PARTIAL 0 P1; subset-guard + CAST sweep completed
 
 **What happened.** Sixty-third review of cf269d8: PARTIAL, 0 P0 /
-0 P1 / 3 P2 / 2 P3 — eighth consecutive P1-free round (R55 anchor:
+0 P1 / 3 P2 / 2 P3 — ninth consecutive P1-free round (R55 anchor:
 1st R55, 2nd R56, 3rd R57, 4th R58, 5th R59, 6th R60, 7th R61,
 8th R62; ordinals + reviewed-commit hashes corrected in place).
 Parent re-ran all probes verbatim first: origin-extra provenance
@@ -2343,8 +2343,8 @@ layer). Class fixes, all TDD-first:
 
 ## 2026-12-26 — Round-64 re-review: PARTIAL 0 P1; provenance completeness unified
 
-**What happened.** Sixty-fourth review of 7df69f8: PARTIAL, 0 P0 /
-0 P1 / 3 P2 / 3 P3 — eighth consecutive P1-free round. Parent
+**What happened.** Sixty-fourth review of 966fc53: PARTIAL, 0 P0 /
+0 P1 / 3 P2 / 3 P3 — tenth consecutive P1-free round. Parent
 re-ran all probes verbatim first: incomplete corroborator
 provenance (origin-extra, missing source_ref) minted belief via
 the proper-subset presence bug; dedupe-replay surrogate digest
@@ -2366,4 +2366,4 @@ fields silently. Class fixes, all TDD-first:
   driver decode crashes; dedupe digest fetch guarded likewise.
 - Canonical provenance equality at every compare site
   (column/content cross-checks included).
-646 tests green.
+654 tests green.
