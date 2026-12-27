@@ -256,7 +256,8 @@ def _read_resource(log, uri):
         if row is None:
             raise WisdomError(TARGET_NOT_FOUND, did)
         content = log.plain_content(row[0], did, row[9])
-        log.verify_datom_identity(did, content, row[9])
+        log.verify_datom_identity(
+            did, content, row[9], ops=("assert", "retract", "redact"))
         try:
             _prov = json.loads(row[2],
                                  parse_constant=reject_nonfinite_constant,
@@ -317,7 +318,16 @@ def _read_resource(log, uri):
         # snapshot_id is accepted but reads always export current head in
         # this slice (documented semantics; no snapshot store exists).
         from .portability import export_log
-        _head = log.head()
+        # Cache keyed on envelope bytes, not the digest column: an
+        # envelope-only tamper must not serve a pre-tamper manifest (R72 F10).
+        import hashlib as _hl
+        _sig = _hl.sha256()
+        for (_eb,) in log.conn.execute(
+                "SELECT CAST(envelope AS BLOB) FROM tx ORDER BY tx_seq"):
+            _sig.update(bytes(_eb) if isinstance(
+                _eb, (bytes, bytearray)) else str(_eb).encode("utf-8"))
+            _sig.update(b"\x00")
+        _head = _sig.hexdigest()
         _cached = _EXPORT_CACHE.get(_head)
         if _cached is None:
             with tempfile.TemporaryDirectory() as td:

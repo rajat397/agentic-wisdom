@@ -516,11 +516,22 @@ def _demote_contradicted(log, req, new_datoms, now, lease_token=None):
 
 
 def imported_ids(log):
-    """Datoms introduced by an import into this log (local derivation, never stored in content)."""
-    return {
+    """Datoms introduced by an import into this log.
+
+    Authoritative derivation: datoms of every parent_tx-carrying envelope
+    (digest/link-verified via _envelope_obj, R72 F4) — a side-table DELETE
+    cannot lift the cap. The legacy imported_datoms table is unioned in:
+    table INSERTs only ever ADD caps (fail-safe direction), never remove.
+    """
+    out = set()
+    for (seq,) in log.conn.execute("SELECT tx_seq FROM tx ORDER BY tx_seq"):
+        if "parent_tx" in log._envelope_obj(seq):
+            out.update(log._envelope_datoms(seq))
+    out.update(
         _decode_text(did, "datom id")
-        for (did,) in log.conn.execute("SELECT CAST(datom_id AS BLOB) FROM imported_datoms")
-    }
+        for (did,) in log.conn.execute(
+            "SELECT CAST(datom_id AS BLOB) FROM imported_datoms"))
+    return out
 
 
 def _canon_bytes(v):
@@ -685,7 +696,14 @@ def _dead_and_superseded(log):
         try:
             _cont = log.plain_content(_cbody, _did, _vtext)
         except WisdomError:
-            continue  # corrupt row: per-target loaders deny/STORAGE it
+            try:
+                _raw_cont = log.plain_content(_cbody, _did)
+            except WisdomError:
+                continue  # shape-destroyed: per-target loaders handle it
+            if _raw_cont.get("op") != "assert":
+                raise WisdomError(
+                    STORAGE, "assert column/content op mismatch")
+            continue
         log.verify_datom_identity(
             _did, _cont, _vtext, ops=("assert", "retract", "redact"))
         if _cont.get("op") != "assert":
@@ -706,8 +724,6 @@ def _latest_rung(log, entity):
             " FROM datom WHERE e = ?"
             " AND a = 'wisdom.rung' AND op='assert'"
             " ORDER BY tx_seq DESC", (entity,)):
-        if _rid in dead:
-            continue
         _ccont = log.plain_content(_ctext, _rid, _vj2)
         log.verify_datom_identity(_rid, _ccont, _vj2)
         if _decode_text(_ce2, "entity") != _ccont.get("e") \
@@ -716,6 +732,8 @@ def _latest_rung(log, entity):
                 or _decode_text(_cop2, "op") != "assert":
             raise WisdomError(
                 STORAGE, "rung column/content mismatch")
+        if _rid in dead:
+            continue  # verified above, then excluded (R72 F8)
         _rv = _ccont.get("v")
         if _rv in ("observation", "belief", "wisdom"):
             return _rv
@@ -789,8 +807,8 @@ def effective_trusts(log, as_of_seq=None):
         if _t:
             retracted.add(_t)
     endorsements = {}
-    for ctext, dtrust, dop, did_, envelope_text, tseq, _ce2, _ca2, _cprov2, _vj2 in log.conn.execute(
-        "SELECT CAST(d.content AS BLOB), CAST(d.trust AS BLOB), CAST(d.op AS BLOB), d.id, CAST(t.envelope AS BLOB), d.tx_seq, CAST(d.e AS BLOB), CAST(d.a AS BLOB), CAST(d.provenance AS BLOB), CAST(d.v_json AS BLOB)"
+    for ctext, dtrust, dop, did_, tseq, _ce2, _ca2, _cprov2, _vj2 in log.conn.execute(
+        "SELECT CAST(d.content AS BLOB), CAST(d.trust AS BLOB), CAST(d.op AS BLOB), d.id, d.tx_seq, CAST(d.e AS BLOB), CAST(d.a AS BLOB), CAST(d.provenance AS BLOB), CAST(d.v_json AS BLOB)"
         " FROM datom d JOIN tx t ON t.tx_seq = d.tx_seq"
         " WHERE d.a = 'wisdom.trust.endorse'"
     ):
@@ -800,13 +818,7 @@ def effective_trusts(log, as_of_seq=None):
             continue
         if as_of_seq is not None and tseq > as_of_seq:
             continue
-        if isinstance(envelope_text, (bytes, bytearray)):
-            try:
-                envelope_text = bytes(envelope_text).decode("utf-8")
-            except UnicodeDecodeError as err:
-                raise WisdomError(
-                    STORAGE, "corrupt tx envelope") from err
-        envelope = _loads_obj(envelope_text, "tx envelope")
+        envelope = log._envelope_obj(tseq)
         if envelope.get("op") != "endorse" or "parent_tx" in envelope:
             continue
         c = log.plain_content(ctext, did_, _vj2)
@@ -1176,8 +1188,6 @@ def recall(log, req, now=None, record_delivery=True):
     ):
         if as_of_seq is not None and rung_seq > as_of_seq:
             continue
-        if _rid in retracted:
-            continue
         c = log.plain_content(ctext, _rid, _vj2)
         log.verify_datom_identity(_rid, c, _vj2)
         if _decode_text(_rce, "entity") != c.get("e") \
@@ -1186,6 +1196,8 @@ def recall(log, req, now=None, record_delivery=True):
                 or c.get("op") != "assert":
             raise WisdomError(
                 STORAGE, "rung column/content mismatch")
+        if _rid in retracted:
+            continue  # verified above, then excluded (R72 F8)
         if c["v"] in ("observation", "belief", "wisdom"):
             rungs[c["e"]] = c["v"]  # latest live rung datom wins
     superseded = set()
@@ -1319,8 +1331,6 @@ def recall(log, req, now=None, record_delivery=True):
     ):
         if as_of_seq is not None and rule_seq > as_of_seq:
             continue
-        if _rid in retracted:
-            continue
         rc = log.plain_content(ctext, _rid, _vj2)
         log.verify_datom_identity(_rid, rc, _vj2)
         if _decode_text(_rce, "entity") != rc.get("e") \
@@ -1329,6 +1339,8 @@ def recall(log, req, now=None, record_delivery=True):
                 or rc.get("op") != "assert":
             raise WisdomError(
                 STORAGE, "conflict-rule column/content mismatch")
+        if _rid in retracted:
+            continue  # verified above, then excluded (R72 F8)
         if rc["v"] in ("owner-wins", "manual", "merge-additive"):
             rules[rc["e"]] = rc["v"]  # latest live rule wins
     groups = {}
@@ -1545,13 +1557,14 @@ def record_outcome(log, session_id, datom_ids, decision_id, outcome):
         raise WisdomError(INVALID_REQUEST,
                           "outcome must be changed or unchanged")
     _drow = log.conn.execute(
-        "SELECT CAST(content AS BLOB), CAST(v_json AS BLOB) FROM datom"
-        " WHERE id = ?", (decision_id,)).fetchone()
+        "SELECT CAST(content AS BLOB), CAST(v_json AS BLOB), CAST(op AS BLOB)"
+        " FROM datom WHERE id = ?", (decision_id,)).fetchone()
     if _drow is None:
         raise WisdomError(TARGET_NOT_FOUND, decision_id)
     _dcontent = log.plain_content(_drow[0], decision_id, _drow[1])
     log.verify_datom_identity(decision_id, _dcontent, _drow[1])
-    if _dcontent.get("op") != "assert":
+    if _dcontent.get("op") != "assert" \
+            or _decode_text(_drow[2], "op") != _dcontent.get("op"):
         raise WisdomError(STORAGE,
                           "decision column/content op mismatch")
     if _dcontent.get("a") != "wisdom.decision.text":
@@ -2266,8 +2279,6 @@ def ttl_sweep(log, now=None):
     rungs = {}
     for rid, ctext, rseq, _ce2, _ca2, _cop2, _vj2 in log.conn.execute(
             "SELECT id, CAST(content AS BLOB), tx_seq, CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"):
-        if rid in dead:
-            continue
         c = log.plain_content(ctext, rid, _vj2)
         log.verify_datom_identity(rid, c, _vj2)
         if _decode_text(_ce2, "entity") != c.get("e") \
@@ -2276,6 +2287,8 @@ def ttl_sweep(log, now=None):
                 or c.get("op") != "assert":
             raise WisdomError(
                 STORAGE, "rung column/content mismatch")
+        if rid in dead:
+            continue  # verified above, then excluded (R72 F8)
         if c["v"] in ("observation", "belief", "wisdom"):
             rungs[c["e"]] = c["v"]
     datoms, swept = [], []

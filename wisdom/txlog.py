@@ -574,10 +574,14 @@ class TxLog:
         self.conn.execute("VACUUM")
 
     def _envelope_obj(self, tx_seq):
-        """Parsed tx envelope, digest-verified (R71 F2).
+        """Parsed tx envelope, digest- and link-verified (R71 F2, R72 F2).
 
         Cache keyed by the stored digest: an envelope UPDATE orphaning the
         digest (or a recomputed digest) misses the cache and re-verifies.
+        Local linkage: envelope tx_seq/prev_tx match the chain neighbors
+        and the prev_tx column; the next envelope (if any) must point back.
+        Full-prefix chain verification remains verify_chain/export duty;
+        a suffix-cascade rewrite is undetectable internally (recorded).
         """
         _cache = getattr(self, "_env_cache", None)
         if _cache is None:
@@ -624,6 +628,49 @@ class TxLog:
             raise WisdomError(STORAGE,
                               "corrupt tx envelope: not an object")
         _assert_no_surrogates(_env, "tx envelope")
+        _es = _env.get("tx_seq")
+        if isinstance(_es, bool) or _es != tx_seq:
+            raise WisdomError(
+                STORAGE, "tx envelope tx_seq mismatch")
+        _eprev = _env.get("prev_tx")
+        if not isinstance(_eprev, str) or not _eprev:
+            raise WisdomError(
+                STORAGE, "tx envelope prev_tx malformed")
+        if tx_seq == 1:
+            _expected_prev = GENESIS
+        else:
+            _prow = self.conn.execute(
+                "SELECT CAST(tx_digest AS BLOB) FROM tx WHERE tx_seq = ?",
+                (tx_seq - 1,)).fetchone()
+            if _prow is None:
+                raise WisdomError(STORAGE, "corrupt tx row missing")
+            _expected_prev = _decode_text(_prow[0], "tx digest")
+        if _eprev != _expected_prev:
+            raise WisdomError(STORAGE, "tx envelope prev_tx mismatch")
+        _crow = self.conn.execute(
+            "SELECT CAST(prev_tx AS BLOB) FROM tx WHERE tx_seq = ?",
+            (tx_seq,)).fetchone()
+        if _crow is None:
+            raise WisdomError(STORAGE, "corrupt tx row missing")
+        if _decode_text(_crow[0], "tx prev_tx") != _eprev:
+            raise WisdomError(
+                STORAGE, "tx prev_tx column/envelope mismatch")
+        _frow = self.conn.execute(
+            "SELECT CAST(envelope AS BLOB) FROM tx WHERE tx_seq = ?",
+            (tx_seq + 1,)).fetchone()
+        if _frow is not None:
+            try:
+                _fenv = json.loads(
+                    _decode_text(_frow[0], "tx envelope"),
+                    parse_constant=reject_nonfinite_constant,
+                    parse_float=strict_float)
+            except Exception as err:
+                raise WisdomError(
+                    STORAGE, f"corrupt next tx envelope: {err}") from err
+            if not isinstance(_fenv, dict) \
+                    or _fenv.get("prev_tx") != _digest_col:
+                raise WisdomError(
+                    STORAGE, "next tx envelope prev_tx mismatch")
         _cache[tx_seq] = (_digest_col, _env)
         return _env
 
@@ -1279,14 +1326,15 @@ class TxLog:
                 "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE op='assert' ORDER BY id"
             ).fetchall()
             for did, content_text, _rvj in rows:
-                if did in _dead:
-                    continue  # purged views never resurrect erased payloads (11.3)
                 _rcont = self.plain_content(content_text, did, _rvj)
                 self.verify_datom_identity(did, _rcont, _rvj)
                 if _rcont.get("op") != "assert":
                     raise WisdomError(
                         STORAGE,
                         "assert column/content op mismatch in rebuild")
+                if did in _dead:
+                    continue  # verified above; purged views never
+                    # resurrect erased payloads (11.3, R72 F8)
                 self.conn.execute(
                     "INSERT INTO fts_doc (datom_id, text) VALUES (?,?)",
                     (did, _search_text(_rcont)),

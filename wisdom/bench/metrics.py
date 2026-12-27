@@ -181,8 +181,6 @@ def _canonical_projections_impl(log):
     rungs = {}
     for did, ctext, _vj2, _ca2, _cop2, _ce2 in log.conn.execute(
             "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(e AS BLOB) FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"):
-        if did in dead:
-            continue
         c = log.plain_content(ctext, did, _vj2)
         _verify_b(log, did, c, _vj2)
         if _decode_text(_ce2, "entity") != c.get("e") \
@@ -190,14 +188,14 @@ def _canonical_projections_impl(log):
                 or _decode_text(_cop2, "op") != "assert" \
                 or c.get("op") != "assert":
             raise ValueError("rung column/content mismatch")
+        if did in dead:
+            continue  # verified above, then excluded (R72 F8)
         if c["v"] in ("observation", "belief", "wisdom"):
             rungs[c["e"]] = c["v"]
     rows = []
     for did, ctext, trust, ptext, vf, vt, _ce2, _ca2, _cop2, _vj2 in log.conn.execute(
             "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB), CAST(provenance AS BLOB), CAST(valid_from AS BLOB), CAST(valid_to AS BLOB), CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(v_json AS BLOB)"
             " FROM datom WHERE op='assert'"):
-        if did in dead or did in superseded:
-            continue
         c = log.plain_content(ctext, did, _vj2)
         _verify_b(log, did, c, _vj2)
         try:
@@ -244,6 +242,8 @@ def _canonical_projections_impl(log):
                 or _decode_text(_cop2, "op") != "assert" \
                 or c.get("op") != "assert":
             raise ValueError("column/content mismatch in canonical rows")
+        if did in dead or did in superseded:
+            continue  # verified above, then excluded (R72 F8)
         rows.append({
             "id": did, "e": c.get("e"), "a": c.get("a"), "v": c.get("v"),
             "valid_from": _vf_d, "valid_to": _vt_d, "trust": _trust_d,
