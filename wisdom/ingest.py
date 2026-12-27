@@ -60,6 +60,8 @@ def ingest(log, db_path, *, project_dir, limit=None):
         ).fetchall()
         for row in rows:
             sid = row["id"]
+            if not isinstance(sid, str) or not sid:
+                continue
             datoms = []
             for p in conn.execute(
                 "SELECT p.id AS part_id, p.time_created, p.data AS part_data,"
@@ -85,6 +87,9 @@ def ingest(log, db_path, *, project_dir, limit=None):
                 if find_secret(text):
                     skipped_secrets += 1
                     continue
+                if find_secret(sid) or find_secret(str(p["part_id"])):
+                    skipped_secrets += 1
+                    continue
                 try:
                     _validate_assertion(f"session:{sid}", "wisdom.episode.message", text)
                 except WisdomError:
@@ -103,8 +108,6 @@ def ingest(log, db_path, *, project_dir, limit=None):
                 try:
                     _valid_from = _iso(p["time_created"])
                 except (TypeError, ValueError, OverflowError, OSError):
-                    continue
-                if find_secret(sid) or find_secret(str(p["part_id"])):
                     continue
                 parts += 1
                 datoms.append({

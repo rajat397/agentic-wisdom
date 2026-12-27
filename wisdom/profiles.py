@@ -40,7 +40,7 @@ def validate_profile(data):
             continue
         for key, val in want.items():
             if got.get(key) != val:
-                problems.append(f"events.{name}.{key} must be {val!r}")
+                problems.append(f"events.{name}.{key} must be {_safe_repr(val)}")
     if data.get("transcript_ingest") is not True:
         problems.append("transcript_ingest must be true (wisdom-min)")
     channels = data.get("channels") or []
@@ -49,16 +49,23 @@ def validate_profile(data):
         channels = []
     for need in ("user", "system", "assistant", "untrusted"):
         if need not in channels:
-            problems.append(f"channels must cover {need!r}")
+            problems.append(f"channels must cover {_safe_repr(need)}")
     return problems
+
+
+def _safe_repr(value):
+    try:
+        return repr(value)[:80]
+    except Exception:  # noqa: BLE001 - repr itself is the failure mode
+        return f"<{type(value).__name__}>"
 
 
 def load_profile(name):
     if not isinstance(name, str) or not _NAME_RE.fullmatch(name):
-        raise WisdomError(INVALID_REQUEST, f"invalid profile name {name!r}")
+        raise WisdomError(INVALID_REQUEST, f"invalid profile name {_safe_repr(name)}")
     path = PROFILES_DIR / f"{name}.json"
     if not path.exists():
-        raise WisdomError(INVALID_REQUEST, f"unknown profile {name!r}")
+        raise WisdomError(INVALID_REQUEST, f"unknown profile {_safe_repr(name)}")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except Exception as err:
@@ -96,7 +103,7 @@ def install_profile(project_dir, name):
 
 def remove_profile(project_dir, name):
     if not isinstance(name, str) or not _NAME_RE.fullmatch(name):
-        raise WisdomError(INVALID_REQUEST, f"invalid profile name {name!r}")
+        raise WisdomError(INVALID_REQUEST, f"invalid profile name {_safe_repr(name)}")
     dest = _project_dir(project_dir) / ".wisdom" / "profile.json"
     if not dest.exists():
         return False

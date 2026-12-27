@@ -3722,6 +3722,211 @@ def test_deep_repr_safe_errors(project):
     log.close()
 
 
+def _craft_export(tmp_path, mutate_line):
+    """1-tx export dir with digest-valid mutated line (R46 probes)."""
+    import json as _json
+
+    from wisdom.txlog import tx_digest as _tx_digest
+
+    d = tmp_path / "crafted"
+    (d / "blobs" / "sha256").mkdir(parents=True)
+    line = {"schema_version": "1", "tx_seq": 1, "prev_tx": "GENESIS",
+            "tx_time": NOW, "op": "checkpoint",
+            "writer_session_id": "session:s", "idempotency_key": None}
+    line = mutate_line(line)
+    digest_env = dict(line)
+    if "datoms" not in digest_env:
+        digest_env["datoms"] = []
+    elif isinstance(digest_env["datoms"], list):
+        from wisdom.txlog import datom_id as _did
+
+        digest_env["datoms"] = [_did(x) for x in digest_env["datoms"]]
+    dig = _tx_digest(digest_env)
+    line["tx_digest"] = dig
+    (d / "log.jsonl").write_text(_json.dumps(line) + "\n")
+    (d / "manifest.json").write_text(_json.dumps({
+        "schema_version": 1, "project_id": "project:bench", "tx_count": 1,
+        "log_head": dig, "blobs": [], "legal_holds": [],
+        "exported_at": NOW}))
+    return d
+
+
+def _valid_datom():
+    return {"e": "fact:x", "a": "wisdom.fact.claim", "v": "y",
+            "valid_from": None, "valid_to": None, "op": "assert",
+            "trust": "user",
+            "provenance": {"channel": "user_message", "harness_id": "h",
+                           "session_id": "s", "actor": "a",
+                           "source_ref": None}}
+
+
+def test_forget_endorse_recall_secret_surfaces(project):
+    """Forget actor, endorse principal, recall session scanned (R45 F1-F3)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, endorse, forget, recall
+    from wisdom.portability import export_log, import_export
+    from wisdom.txlog import TxLog
+
+    secret = "sk-ant-" + "a" * 20
+    log = TxLog.open(project)
+    seed = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                            "channel": "user_message",
+                            "observations": [{"e": "fact:x",
+                                              "a": "wisdom.fact.claim",
+                                              "v": "y"}]}, now=NOW)
+    tid = seed["accepted"][0]
+    auth = {"principal": "user:owner1", "role": "owner"}
+    with pytest.raises(WisdomError) as ei:
+        forget(log, {**_valid_env("f1"), "actor": secret, "mode": "expire",
+                     "reason_code": "user_request", "authorization": auth,
+                     "selectors": {"datom_ids": [tid]}}, now=NOW)
+    assert ei.value.code == "WISDOM_E_SECRET_BLOCKED"
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r1"), "session_id": secret,
+                     "query": {"entities": ["fact:x"]}, "tier": "on_demand",
+                     "budget": {"max_tokens": 2000}}, now=NOW)
+    assert ei.value.code == "WISDOM_E_SECRET_BLOCKED"
+    assert log.conn.execute(
+        "SELECT COUNT(*) FROM delivery_audit WHERE session_id = ?",
+        (secret,)).fetchone()[0] == 0
+    import tempfile as _tf
+
+    outdir = Path(_tf.mkdtemp()) / "exp"
+    export_log(log, str(outdir))
+    log.close()
+    dst = TxLog.open(project.parent / "dstproj")
+    import_export(dst, str(outdir), role="owner", principal="user:a",
+                  session="session:i")
+    row = dst.conn.execute(
+        "SELECT id FROM datom WHERE a='wisdom.fact.claim' LIMIT 1"
+    ).fetchone()[0]
+    with pytest.raises(WisdomError) as ei:
+        endorse(dst, {**_valid_env("e1"), "role": "owner",
+                      "principal": secret, "targets": [row]}, now=NOW)
+    assert ei.value.code == "WISDOM_E_SECRET_BLOCKED"
+    dst.close()
+
+
+def test_project_and_idem_secret_rejected(tmp_path):
+    """Envelope project_id/idempotency_key secret shapes blocked (R45 F4/F6)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    secret = "sk-ant-" + "a" * 20
+    log = TxLog.open(tmp_path / "p")
+    with pytest.raises(WisdomError) as ei:
+        checkpoint(log, {**_valid_env("p1"), "project_id": secret,
+                         "boundary": "stop", "channel": "user_message",
+                         "observations": []}, now=NOW)
+    assert ei.value.code == "WISDOM_E_SECRET_BLOCKED"
+    with pytest.raises(WisdomError) as ei:
+        checkpoint(log, {**_valid_env("p2"), "idempotency_key": secret,
+                         "boundary": "stop", "channel": "user_message",
+                         "observations": []}, now=NOW)
+    assert ei.value.code == "WISDOM_E_SECRET_BLOCKED"
+    log.close()
+
+
+def test_import_session_and_op_secrets(tmp_path):
+    """Import session param + crafted op-secret export rejected (R45 F5)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.portability import export_log, import_export, verify_export
+    from wisdom.txlog import TxLog
+
+    secret = "sk-ant-" + "a" * 20
+    src = TxLog.open(tmp_path / "src")
+    outdir = tmp_path / "exp"
+    export_log(src, str(outdir))
+    src.close()
+    dst = TxLog.open(tmp_path / "dst")
+    with pytest.raises(WisdomError) as ei:
+        import_export(dst, str(outdir), role="owner", principal="user:a",
+                      session=secret)
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    dst.close()
+    crafted = _craft_export(tmp_path, lambda e: {
+        **e, "datoms": [_valid_datom()], "op": secret})
+    verdict = verify_export(str(crafted))
+    assert verdict["ok"] is False
+
+
+def test_verify_missing_datoms_key(tmp_path):
+    """Missing datoms key fails verify typed, import typed (R45 F7)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.portability import import_export, verify_export
+    from wisdom.txlog import TxLog
+
+    crafted = _craft_export(tmp_path, lambda e: e)
+    verdict = verify_export(str(crafted))
+    assert verdict["ok"] is False
+    dst = TxLog.open(tmp_path / "dst")
+    with pytest.raises(WisdomError):
+        import_export(dst, str(crafted), role="owner", principal="user:a",
+                      session="session:i")
+    dst.close()
+
+
+def test_recall_huge_int_typed(project):
+    """Huge-int query values are INVALID_REQUEST, never ValueError (R45 F8)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r1"), "query": {"text": "x",
+                                                   "n": 10**5000},
+                     "tier": "on_demand", "budget": {"max_tokens": 2000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    log.close()
+
+
+def test_ingest_sid_secret_counted(tmp_path):
+    """Secret session ids skip with skipped_secrets counter (R45 F10)."""
+    import json
+    import sqlite3
+
+    from wisdom.ingest import ingest
+    from wisdom.txlog import TxLog
+
+    secret = "sk-ant-" + "a" * 20
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    dbp = tmp_path / "src.db"
+    c = sqlite3.connect(dbp)
+    c.executescript(
+        "CREATE TABLE session(id TEXT, directory TEXT, time_updated INT);"
+        "CREATE TABLE message(id TEXT, session_id TEXT, time_created INT,"
+        " data TEXT);"
+        "CREATE TABLE part(id TEXT, session_id TEXT, message_id TEXT,"
+        " time_created, data TEXT);")
+    c.execute("INSERT INTO session VALUES (?, ?, 1)", (secret, str(proj)))
+    c.execute("INSERT INTO message VALUES ('m1',?,1,?)",
+              (secret, json.dumps({"role": "user"})))
+    c.execute("INSERT INTO part VALUES ('p1',?,'m1',1000,?)",
+              (secret, json.dumps({"type": "text",
+                                   "text": "hello there world"})))
+    c.commit()
+    c.close()
+    log = TxLog.open(proj)
+    result = ingest(log, dbp, project_dir=proj)
+    assert result["parts"] == 0
+    assert result["skipped_secrets"] >= 1
+    log.close()
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

@@ -115,6 +115,14 @@ def _validate_envelope(req):
         _require_encodable(req[_f], _f)
     _require_encodable(harness["id"], "harness id")
     _require_encodable(harness["version"], "harness version")
+    # Envelope fields persist (provenance, meta, tx writer, audit,
+    # idempotency): secret-scan them at the single envelope gate so
+    # every op surface is covered (R45 F1/F3/F4/F6).
+    _reject_secret_shapes(key)
+    _reject_secret_shapes(req["session_id"])
+    _reject_secret_shapes(req["project_id"])
+    _reject_secret_shapes(harness["id"])
+    _reject_secret_shapes(harness["version"])
 
 
 def _check_project(log, req):
@@ -194,6 +202,12 @@ def _reject_nonfinite(v, _depth=0):
     if v is None or isinstance(v, bool):
         return
     if isinstance(v, int):
+        try:
+            str(v)
+        except ValueError as err:
+            raise WisdomError(
+                INVALID_REQUEST,
+                "observation value integer has too many digits") from err
         return
     if isinstance(v, float):
         import math
@@ -709,7 +723,11 @@ def recall(log, req, now=None, record_delivery=True):
     secret = log.conn.execute(
         "SELECT value FROM meta WHERE key='cursor_secret'"
     ).fetchone()[0]
-    query_hash = hashlib.sha256(canonical_bytes(query)).hexdigest()[:16]
+    try:
+        query_hash = hashlib.sha256(canonical_bytes(query)).hexdigest()[:16]
+    except (ValueError, TypeError, OverflowError, RecursionError) as err:
+        raise WisdomError(INVALID_REQUEST,
+                          "query is not canonicalizable") from err
     offset = 0
     watermark = None
     if req.get("cursor"):
@@ -1899,10 +1917,11 @@ def forget(log, req, now=None):
     # (inline dicts, not _provenance): probe before any canonical call (R25 F1).
     if isinstance(channel, str):
         _require_encodable(channel, "channel")
+        _reject_secret_shapes(channel)
     else:
         raise WisdomError(INVALID_REQUEST, "channel must be a string")
     if req.get("actor") is not None:
-        _actor_of(req)  # non-empty str + encodable, before any dry/noop return
+        _reject_secret_shapes(_actor_of(req))  # before any dry/noop return
     if now is None:
         from .txlog import utc_now
         now = utc_now()
@@ -2256,7 +2275,8 @@ def endorse(log, req, now=None):
             raise WisdomError(INVALID_REQUEST, "targets must be datom id strings")
         _require_encodable(_t, "target")
     if req.get("principal") is not None:
-        _actor_of(req, field="principal", default="user:unknown")
+        _reject_secret_shapes(
+            _actor_of(req, field="principal", default="user:unknown"))
     loaded = _load_datoms(log, targets)  # raises TARGET_NOT_FOUND for unknown ids
     imported = imported_ids(log)
     datoms, endorsed, skipped = [], [], []

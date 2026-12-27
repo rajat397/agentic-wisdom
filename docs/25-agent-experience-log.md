@@ -1774,18 +1774,53 @@ wrong-typed e aliased to the default entity; deep wrong-typed
 values crashed error formatting via repr. Class fixes, all
 TDD-first:
 
-- Secret scan at every persistence surface: _validate_assertion
+- Secret scan at checkpoint/commit/import surfaces (forget/endorse/
+  recall/envelope completed in R46): _validate_assertion
   scans e/a; checkpoint + commit provenance values scanned;
   commit owner + supersedes entries scanned; handoff rendered
   fields scanned before blob write; import _validate_datom scans
   e/a/provenance (iterative, stack-safe); ingest skips rows whose
   session/part ids are secret-shaped.
-- Session derivation unforgeable: verbatim branch removed — every
-  session id is percent-encoded + sha256-suffixed, so no raw id
-  can equal another session's derived entity.
+- Session derivation injective: verbatim branch removed — every
+  session id is percent-encoded + sha256-suffixed, so distinct raw
+  ids derive distinct entities (a derived string may coincidentally
+  equal some other raw id, which itself derives elsewhere).
 - Append: valid_from/valid_to must be str|None pre-BEGIN.
 - record_decision: present non-string e is INVALID_REQUEST
   (default only for absent/empty).
 - Error formatting: _safe_repr at every !r site in ops (10 sites)
   + record_decision deny path; deep values fail typed.
 537 tests green.
+
+
+## 2026-12-26 — Round-46 re-review: FAIL 5 P1; envelope-level secret gate closes the class
+
+**What happened.** Forty-sixth review of 5dbef29: FAIL, 0 P0 / 5 P1 /
+2 P2 / 2 P3. Parent re-ran all probes verbatim first: forget actor
+secret persisted in retract provenance; endorse principal secret
+(probe first hit the owner-role gate — RED test uses role=owner);
+recall secret session persisted in delivery_audit (1 row confirmed);
+fresh-log project_id secret bound into meta; idempotency_key secret
+persisted in tx + idempotency table; import session secret persisted
+as tx writer; crafted missing-datoms export verified ok then raw
+KeyError on import; huge-int recall query raw ValueError. Class
+fixes at the shared boundaries, all TDD-first:
+
+- _validate_envelope secret-scans session_id/project_id/
+  idempotency_key/harness id+version — one gate covering every op
+  (checkpoint/commit/forget/endorse/recall/hook paths).
+- forget channel + actor scanned at entry; endorse principal
+  scanned; import principal/session scanned; verify scans manifest
+  project_id + per-tx op/writer_session_id secret shapes.
+- verify_export requires the datoms key (typed reason, never a
+  downstream KeyError).
+- _reject_nonfinite bounds int digit length (str() guard) +
+  recall query_hash canonicalization wrapped typed.
+- _safe_repr swept to portability/profiles error sites.
+- Ingest: non-string/empty session ids skipped; secret sid/part
+  skips counted in skipped_secrets (pre-validation position).
+  Disposition (F10): ingest keeps verbatim session:{sid} entities
+  (attrs disjoint from checkpoint synthetics; sid type-gated).
+- R45 entry claims reworded in place (surface list + injectivity
+  statement) per F11.
+543 tests green.

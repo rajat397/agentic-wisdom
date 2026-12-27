@@ -43,6 +43,13 @@ def _is_scrubbed_original(d):
             and d["v"].get("redacted") is True
             and isinstance(d["v"].get("original_id"), str))
 
+def _safe_repr(value):
+    try:
+        return repr(value)[:80]
+    except Exception:  # noqa: BLE001 - repr itself is the failure mode
+        return f"<{type(value).__name__}>"
+
+
 def _secret_shape_hit(value):
     """Iterative secret scan over keys+values+nested containers (R44 F3):
     stack-based so hostile nesting cannot exhaust the call stack."""
@@ -68,9 +75,9 @@ def _validate_datom(d):
         if field not in d:
             return f"datom missing {field}"
     if d["op"] not in _OPS:
-        return f"invalid op {d['op']!r}"
+        return f"invalid op {_safe_repr(d['op'])}"
     if d["trust"] not in TRUST_ORDER:
-        return f"invalid trust {d['trust']!r}"
+        return f"invalid trust {_safe_repr(d['trust'])}"
     if not isinstance(d["e"], str) or not re.fullmatch(
             r"^[a-z][a-z0-9+.-]*:[^\s\x00-\x1f]{1,511}$", d["e"]):
         return "invalid entity id"
@@ -272,6 +279,8 @@ def verify_export(out_dir):
         return {"ok": False, "bad_tx": None, "reason": "manifest is not an object", "txs": 0}
     if not isinstance(manifest.get("project_id"), str) or not manifest["project_id"]:
         return {"ok": False, "bad_tx": None, "reason": "manifest missing project_id", "txs": 0}
+    if _secret_shape_hit(manifest["project_id"]):
+        return {"ok": False, "bad_tx": None, "reason": "secret-shaped project_id", "txs": 0}
     _lh = manifest.get("legal_holds")
     if _lh is not None and (not isinstance(_lh, list)
                             or not all(isinstance(x, str) for x in _lh)):
@@ -315,6 +324,13 @@ def verify_export(out_dir):
             return {"ok": False, "bad_tx": index, "reason": "tx_seq not contiguous", "txs": index}
         if line.get("schema_version") != "1":
             return {"ok": False, "bad_tx": index, "reason": "unknown schema_version", "txs": index}
+        if "datoms" not in line:
+            return {"ok": False, "bad_tx": index,
+                    "reason": "malformed: datoms missing", "txs": index}
+        if _secret_shape_hit(line.get("op")) \
+                or _secret_shape_hit(line.get("writer_session_id")):
+            return {"ok": False, "bad_tx": index,
+                    "reason": "secret-shaped tx envelope field", "txs": index}
         if line.get("prev_tx") != prev:
             return {"ok": False, "bad_tx": index, "reason": "prev_tx mismatch", "txs": index}
         ids = []
@@ -380,6 +396,9 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
     except UnicodeEncodeError as err:
         raise WisdomError(INVALID_REQUEST,
                           "principal and session must be UTF-8 encodable") from err
+    if _secret_shape_hit(principal) or _secret_shape_hit(session):
+        raise WisdomError(INVALID_REQUEST,
+                          "principal/session must not be secret-shaped")
     now = normalize_now(now)
     verdict = verify_export(out_dir)
     if not verdict["ok"]:
@@ -413,7 +432,7 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
     bound = log.get_meta("project_id")
     if bound is not None and manifest_project and bound != manifest_project:
         raise WisdomError(PROJECT_NOT_FOUND,
-                          f"project {manifest_project!r} is not bound to this log")
+                          f"project {_safe_repr(manifest_project)} is not bound to this log")
 
     _lease = log.acquire_lease(f"import:{session}", ttl_seconds=30)
     imported = skipped = 0
