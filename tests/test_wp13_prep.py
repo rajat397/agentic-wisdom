@@ -4822,6 +4822,213 @@ def test_idempotent_retry_after_corruption(project):
     log.close()
 
 
+def test_import_scrubbed_shape_preserved(tmp_path):
+    """Legit scrubbed-shaped values survive export→import (R52 F1)."""
+    from wisdom.ops import checkpoint, recall
+    from wisdom.portability import export_log, import_export
+    from wisdom.txlog import TxLog
+
+    src = TxLog.open(tmp_path / "src")
+    checkpoint(src, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:cfg",
+                                       "a": "wisdom.fact.claim",
+                                       "v": {"redacted": True,
+                                             "original_id": "sha256:abc"}}]},
+               now=NOW)
+    out = tmp_path / "exp"
+    export_log(src, str(out))
+    src.close()
+    dst = TxLog.open(tmp_path / "dst")
+    import_export(dst, str(out), role="owner", principal="user:a",
+                  session="session:i")
+    page = recall(dst, {**_valid_env("r1"),
+                        "query": {"entities": ["fact:cfg"]},
+                        "tier": "on_demand",
+                        "budget": {"max_tokens": 2000}}, now=NOW)
+    assert page["items"]
+    dst.close()
+
+
+def test_demote_ignores_dead_rung_rows(project):
+    """Retracted older rung row must not mask live belief (R52 F2)."""
+    import json as _json
+
+    from wisdom.ops import checkpoint, commit, forget
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    seed = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                            "channel": "user_message",
+                            "observations": [{"e": "fact:port",
+                                              "a": "wisdom.fact.claim",
+                                              "v": "8080"}]}, now=NOW)
+    tid = seed["accepted"][0]
+    log.append(op="checkpoint", writer_session_id="s",
+               datoms=[{"e": "fact:port", "a": "wisdom.rung",
+                        "v": "observation", "op": "assert", "trust": "user",
+                        "provenance": {"channel": "user_message",
+                                       "harness_id": "h",
+                                       "session_id": "session:test",
+                                       "actor": "a",
+                                       "source_ref": None}}], now=NOW)
+    commit(log, {**_valid_env("c1"), "action": "promote", "targets": [tid],
+                 "target_rung": "belief", "rationale": "r"}, now=NOW)
+    rung_obs = log.conn.execute(
+        "SELECT id FROM datom WHERE a='wisdom.rung'"
+        " ORDER BY tx_seq ASC LIMIT 1").fetchone()[0]
+    forget(log, {**_valid_env("fg"), "mode": "expire",
+                 "reason_code": "user_request",
+                 "authorization": {"principal": "user:o", "role": "owner"},
+                 "selectors": {"datom_ids": [rung_obs]}}, now=NOW)
+    checkpoint(log, {**_valid_env("c2"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:port",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "9999"}]}, now=NOW)
+    rows = log.conn.execute(
+        "SELECT id, v_json, op FROM datom WHERE a='wisdom.rung'"
+        " ORDER BY tx_seq").fetchall()
+    vals = [log.plain_v(_json.loads(v), i) for i, v, _op in rows
+            if _op == "assert"]
+    assert vals[-1] == "observation"  # demote appended despite dead older rung
+    log.close()
+
+
+def test_live_conflict_ignores_superseded(project):
+    """Superseded values never trigger demote/W3 (R52 F3)."""
+    import json as _json
+
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s1 = checkpoint(log, {**_valid_env("s1"), "boundary": "stop",
+                          "channel": "user_message",
+                          "observations": [{"e": "fact:port",
+                                            "a": "wisdom.fact.claim",
+                                            "v": "8080"}]}, now=NOW)
+    s2 = checkpoint(log, {**_valid_env("s2"), "boundary": "stop",
+                          "channel": "user_message",
+                          "observations": [{"e": "fact:port",
+                                            "a": "wisdom.fact.claim",
+                                            "v": "9090"}]}, now=NOW)
+    t1, t2 = s1["accepted"][0], s2["accepted"][0]
+    commit(log, {**_valid_env("c1"), "action": "resolve_conflict",
+                 "targets": [t1, t2], "owner": "user:o",
+                 "supersedes": [t2], "rationale": "pick"}, now=NOW)
+    commit(log, {**_valid_env("c2"), "action": "promote", "targets": [t1],
+                 "target_rung": "belief", "rationale": "r"}, now=NOW)
+    checkpoint(log, {**_valid_env("c3"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:port",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "8080"}]}, now=NOW)
+    rows = log.conn.execute(
+        "SELECT id, v_json FROM datom WHERE a='wisdom.rung' AND op='assert'"
+        " ORDER BY tx_seq").fetchall()
+    vals = [log.plain_v(_json.loads(v), i) for i, v in rows]
+    assert vals == ["belief"]  # no spurious demote to observation
+    log.close()
+
+
+def test_corroborated_ignores_dead(project):
+    """Retracted corroborators cannot mint belief (R52 F4)."""
+    from wisdom.ops import checkpoint, commit, forget
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    a = checkpoint(log, {**_valid_env("a1"), "boundary": "stop",
+                         "channel": "assistant_output",
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080",
+                                           "source_ref": "s1"}]}, now=NOW)
+    b_req = {**_valid_env("b1"), "boundary": "stop",
+             "channel": "system_prompt",
+             "harness": {"id": "other-harness", "version": "1"},
+             "observations": [{"e": "fact:port", "a": "wisdom.fact.claim",
+                               "v": "8080", "source_ref": "s2"}]}
+    b = checkpoint(log, b_req, now=NOW)
+    # Control: live corroborator mints belief.
+    ok = commit(log, {**_valid_env("c0"), "action": "promote",
+                      "targets": a["accepted"], "target_rung": "belief",
+                      "rationale": "r"}, now=NOW)
+    assert ok["committed"], ok
+    log.close()
+    # Fresh log: expire corroborator first, promotion must deny.
+    log = TxLog.open(project / "second") if False else log
+    import shutil as _sh
+
+    _sh.rmtree(project, ignore_errors=True)
+    project.mkdir(parents=True, exist_ok=True)
+    log = TxLog.open(project)
+    a = checkpoint(log, {**_valid_env("a1"), "boundary": "stop",
+                         "channel": "assistant_output",
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080",
+                                           "source_ref": "s1"}]}, now=NOW)
+    b = checkpoint(log, b_req, now=NOW)
+    forget(log, {**_valid_env("fg"), "mode": "expire",
+                 "reason_code": "user_request",
+                 "authorization": {"principal": "user:o", "role": "owner"},
+                 "selectors": {"datom_ids": b["accepted"]}}, now=NOW)
+    denied = commit(log, {**_valid_env("c4"), "action": "promote",
+                         "targets": a["accepted"], "target_rung": "belief",
+                         "rationale": "r"}, now=NOW)
+    assert denied["status"] == "denied"
+    codes = [d.get("code") for d in denied["denied"]]
+    assert "WISDOM_E_NEEDS_CORROBORATION" in codes
+    log.close()
+
+
+def test_promotion_rates_redact_expire_parity(project):
+    """promotion_rates counts the same under expire/redact of rung (R52 F5)."""
+    from wisdom.bench.metrics import promotion_rates
+
+    counts = {}
+    for mode in ("expire", "redact"):
+        sub = project / mode
+        sub.mkdir()
+        log, tid, rung = _promote_setup(sub)
+        from wisdom.ops import forget
+
+        forget(log, {**_valid_env("fg"), "mode": mode,
+                     "reason_code": "user_request",
+                     "authorization": {"principal": "user:o",
+                                       "role": "owner"},
+                     "selectors": {"datom_ids": [rung]}}, now=NOW)
+        counts[mode] = promotion_rates(log)["promotions"]
+        log.close()
+    # Historical counting: both modes keep the rung assert readable
+    # in-log (redact scrubs exports; only shred destroys keys).
+    assert counts["expire"] == counts["redact"] == 1
+
+
+def test_correct_bogus_rung_rejected(project):
+    """Correct assertions cannot write bogus rung values (R52 F6)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    seed = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                            "channel": "user_message",
+                            "observations": [{"e": "fact:port",
+                                              "a": "wisdom.fact.claim",
+                                              "v": "8080"}]}, now=NOW)
+    with pytest.raises(WisdomError) as ei:
+        commit(log, {**_valid_env("c6"), "action": "correct",
+                     "targets": [seed["accepted"][0],
+                                 {"e": "fact:port", "a": "wisdom.rung",
+                                  "v": "bogus"}], "rationale": "r"}, now=NOW)
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    log.close()
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

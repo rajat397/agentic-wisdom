@@ -346,8 +346,10 @@ class TxLog:
         except Exception as err:
             raise WisdomError(
                 STORAGE, f"corrupt datom content: {err}") from err
-        if not isinstance(content, dict):
-            raise WisdomError(STORAGE, "corrupt datom content: not an object")
+        if not isinstance(content, dict) \
+                or not {"e", "a", "v"} <= set(content):
+            raise WisdomError(STORAGE,
+                              "corrupt datom content: missing fields")
         content["v"] = self.plain_v(content.get("v"), did)
         return content
 

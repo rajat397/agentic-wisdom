@@ -467,19 +467,7 @@ def checkpoint(log, req, now=None):
     for _d in datoms:
         if _d["op"] == "assert":
             _live_conflict(log, _d, exclude_id=datom_id(_d))
-            _rrow = log.conn.execute(
-                "SELECT id, v_json FROM datom WHERE e = ?"
-                " AND a = 'wisdom.rung' ORDER BY tx_seq DESC LIMIT 1",
-                (_d["e"],)).fetchone()
-            if _rrow:
-                try:
-                    log.plain_v(json.loads(_rrow[1]), _rrow[0])
-                except WisdomError:
-                    raise
-                except Exception as err:
-                    raise WisdomError(
-                        STORAGE,
-                        f"corrupt rung value: {err}") from err
+            _latest_rung(log, _d["e"])
     if not log.get_meta("project_id"):
         log.set_meta("project_id", req["project_id"])
     result = log.append(
@@ -509,20 +497,7 @@ def _demote_contradicted(log, req, new_datoms, now, lease_token=None):
             continue
         if not _live_conflict(log, d, exclude_id=datom_id(d)):
             continue
-        row = log.conn.execute(
-            "SELECT id, v_json FROM datom WHERE e = ? AND a = 'wisdom.rung'"
-            " ORDER BY tx_seq DESC LIMIT 1", (d["e"],),
-        ).fetchone()
-        if not row:
-            continue
-        try:
-            _rv = log.plain_v(json.loads(row[1]), row[0])
-        except WisdomError:
-            raise
-        except Exception as err:
-            raise WisdomError(
-                STORAGE, f"corrupt rung value: {err}") from err
-        if _rv not in ("belief", "wisdom"):
+        if _latest_rung(log, d["e"]) not in ("belief", "wisdom"):
             continue
         demoted.add(d["e"])
         log.append(
@@ -543,6 +518,53 @@ def imported_ids(log):
     return {
         did for (did,) in log.conn.execute("SELECT datom_id FROM imported_datoms")
     }
+
+
+def _loads_stored(text, label="stored value"):
+    """json.loads for stored rows (R52 F7): corrupt storage is STORAGE,
+    never a raw JSONDecodeError at ops boundaries."""
+    try:
+        return json.loads(text)
+    except Exception as err:
+        raise WisdomError(STORAGE, f"corrupt {label}: {err}") from err
+
+
+def _dead_and_superseded(log):
+    """(dead, superseded) datom-id sets from live tombstones (R52 F2/F3)."""
+    dead = set()
+    for _op in ("retract", "redact"):
+        for _did, _vtext in log.conn.execute(
+                "SELECT id, v_json FROM datom WHERE op = ?", (_op,)):
+            _t = _read_tombstone(log, _did, _vtext, op=_op)
+            if _t:
+                dead.add(_t)
+    superseded = set()
+    for _did, _vtext in log.conn.execute(
+            "SELECT id, v_json FROM datom WHERE a='wisdom.supersedes'"
+            " AND op='assert'"):
+        if _did in dead:
+            continue
+        _sv = _loads_stored(_vtext, "supersedes value")
+        _sv = log.plain_v(_sv, _did)
+        if not isinstance(_sv, list) or not all(
+                isinstance(x, str) for x in _sv):
+            raise WisdomError(STORAGE, "corrupt wisdom.supersedes value")
+        superseded.update(_sv)
+    return dead, superseded
+
+
+def _latest_rung(log, entity):
+    """Latest live enum rung value for an entity, or None (R52 F2)."""
+    dead, _superseded = _dead_and_superseded(log)
+    for _rid, _vtext in log.conn.execute(
+            "SELECT id, v_json FROM datom WHERE e = ?"
+            " AND a = 'wisdom.rung' AND op='assert'"
+            " ORDER BY tx_seq DESC", (entity,)):
+        if _rid in dead:
+            continue
+        _rv = log.plain_v(_loads_stored(_vtext, "rung value"), _rid)
+        return _rv if _rv in ("observation", "belief", "wisdom") else None
+    return None
 
 
 def _tombstone_target(v, op=None):
@@ -575,7 +597,7 @@ def _read_tombstone(log, did, vtext, op=None):
     """Parse + decrypt + shape-check one tombstone row (R49 F6): every
     corrupt shape is STORAGE, never a raw parse/hash crash downstream."""
     try:
-        v = log.plain_v(json.loads(vtext), did)
+        v = log.plain_v(_loads_stored(vtext), did)
     except WisdomError:
         raise
     except Exception as err:
@@ -616,7 +638,7 @@ def effective_trusts(log, as_of_seq=None):
             continue
         if as_of_seq is not None and tseq > as_of_seq:
             continue
-        envelope = json.loads(envelope_text)
+        envelope = _loads_stored(envelope_text)
         if envelope.get("op") != "endorse" or "parent_tx" in envelope:
             continue
         c = log.plain_content(ctext, did_)
@@ -652,7 +674,7 @@ def _source_checks(log, eff, retracted, superseded, as_of_seq, watermark):
         if trust_rank(eff.get(_cid, _ctrust)) < _sys_rank:
             continue  # below-system check datoms mint nothing (8.10 exclusions)
         try:
-            _cv = log.plain_v(json.loads(_vtext3), _cid)
+            _cv = log.plain_v(_loads_stored(_vtext3), _cid)
         except Exception:
             continue
         if (isinstance(_cv, dict) and _cv.get("ok") is True
@@ -686,8 +708,8 @@ def _corroboration_map(log, candidates, eff, retracted, superseded,
                 " JOIN tx t ON t.tx_seq = d.tx_seq"
                 f" WHERE d.op='assert' AND d.v_hash IN ({_ph_v})", _vhashes):
             _by_ea.setdefault((_e2, _a2), []).append(
-                (_did2, canonical_bytes(log.plain_v(json.loads(_vtext2), _did2)).decode("utf-8"),
-                 _trust2, json.loads(_prov2), _tt2, _seq2))
+                (_did2, canonical_bytes(log.plain_v(_loads_stored(_vtext2), _did2)).decode("utf-8"),
+                 _trust2, _loads_stored(_prov2), _tt2, _seq2))
         for _did2, _e2, _a2, _vtext2, _trust2, _prov2, _tt2, _seq2 in log.conn.execute(
                 "SELECT d.id, d.e, d.a, d.v_json, d.trust, d.provenance, t.tx_time, d.tx_seq"
                 " FROM datom d INDEXED BY idx_datom_a"
@@ -695,8 +717,8 @@ def _corroboration_map(log, candidates, eff, retracted, superseded,
                 f" WHERE d.op='assert' AND d.e IN ({_ph_e})"
                 " AND d.a IN ('wisdom.rung', 'wisdom.owner')", _ents):
             _by_ea.setdefault((_e2, _a2), []).append(
-                (_did2, canonical_bytes(log.plain_v(json.loads(_vtext2), _did2)).decode("utf-8"),
-                 _trust2, json.loads(_prov2), _tt2, _seq2))
+                (_did2, canonical_bytes(log.plain_v(_loads_stored(_vtext2), _did2)).decode("utf-8"),
+                 _trust2, _loads_stored(_prov2), _tt2, _seq2))
         _checks = _source_checks(log, eff, retracted, superseded, as_of_seq, watermark)
         for _c in candidates:
             _best = tx_times.get(_c["tx_seq"])
@@ -892,7 +914,7 @@ def recall(log, req, now=None, record_delivery=True):
             if _did in retracted:
                 continue
             try:
-                _sv = log.plain_v(json.loads(vtext), _did)
+                _sv = log.plain_v(_loads_stored(vtext), _did)
             except WisdomError:
                 raise
             except Exception as err:
@@ -984,7 +1006,7 @@ def recall(log, req, now=None, record_delivery=True):
         raw = value_text(content)
         candidates.append({
             "did": did, "content": content, "trust": trust,
-            "provenance": json.loads(prov_text), "tx_seq": tx_seq,
+            "provenance": _loads_stored(prov_text), "tx_seq": tx_seq,
             "score": round(-bm25, 6),
             "delivered": (QUOTE_PREFIX + raw) if trust == "untrusted" else raw,
         })
@@ -1264,7 +1286,7 @@ def _load_datoms(log, target_ids):
         ).fetchone()
         if row is None:
             raise WisdomError(TARGET_NOT_FOUND, tid)
-        loaded.append((tid, log.plain_content(row[0], tid), row[1], json.loads(row[2])))
+        loaded.append((tid, log.plain_content(row[0], tid), row[1], _loads_stored(row[2])))
     return loaded
 
 
@@ -1278,16 +1300,18 @@ def _corroborated(log, target_id, content, provenance, eff=None):
 
     if eff is None:
         eff = effective_trusts(log)
+    _dead_c, _superseded_c = _dead_and_superseded(log)
     for did, ctext, trust, ptext in log.conn.execute(
-        "SELECT id, content, trust, provenance FROM datom WHERE e = ? AND a = ?",
+        "SELECT id, content, trust, provenance FROM datom WHERE e = ? AND a = ? AND op='assert'",
         (content["e"], content["a"]),
     ):
-        if did == target_id or trust_rank(eff.get(did, trust)) < trust_rank("system"):
+        if did == target_id or did in _dead_c or did in _superseded_c \
+                or trust_rank(eff.get(did, trust)) < trust_rank("system"):
             continue
         other = log.plain_content(ctext, did)
         if other.get("v") != content.get("v"):
             continue
-        prov = json.loads(ptext)
+        prov = _loads_stored(ptext)
         if (prov.get("source_ref") != provenance.get("source_ref")
                 or prov.get("harness_id") != provenance.get("harness_id")):
             return True
@@ -1323,22 +1347,12 @@ def _provenance(req, channel, source_ref):
 
 def _live_conflict(log, content, exclude_id=None):
     """True when another live datom asserts a different value for (e, a)."""
-    dead = set()
-    for _did, _vtext in log.conn.execute(
-            "SELECT id, v_json FROM datom WHERE op = 'retract'"):
-        _t = _read_tombstone(log, _did, _vtext, op="retract")
-        if _t:
-            dead.add(_t)
-    for _did, _vtext in log.conn.execute(
-            "SELECT id, v_json FROM datom WHERE op = 'redact'"):
-        _t = _read_tombstone(log, _did, _vtext, op="redact")
-        if _t:
-            dead.add(_t)
+    dead, superseded = _dead_and_superseded(log)
     for did, ctext in log.conn.execute(
         "SELECT id, content FROM datom WHERE e = ? AND a = ? AND op = 'assert'",
         (content["e"], content["a"]),
     ):
-        if did == exclude_id or did in dead:
+        if did == exclude_id or did in dead or did in superseded:
             continue
         other = log.plain_content(ctext, did)
         if canonical_bytes(other.get("v")) != canonical_bytes(content.get("v")):
@@ -1578,6 +1592,9 @@ def commit(log, req, now=None):
                 raise WisdomError(
                     INVALID_REQUEST,
                     "wisdom.supersedes value must be a list of datom ids")
+            if assertion["a"] == "wisdom.rung" and assertion["v"] not in (
+                    "observation", "belief", "wisdom"):
+                raise WisdomError(INVALID_REQUEST, "invalid rung value")
             _reject_secret_shapes(assertion["v"])
             datoms.append({
                 "e": assertion["e"], "a": assertion["a"], "v": assertion["v"],
@@ -2022,7 +2039,7 @@ def forget(log, req, now=None):
         for _did, _vtext in log.conn.execute(
                 "SELECT id, v_json FROM datom WHERE op='assert'"):
             try:
-                _vals = list(_strings(log.plain_v(json.loads(_vtext), _did)))
+                _vals = list(_strings(log.plain_v(_loads_stored(_vtext), _did)))
             except WisdomError:
                 raise
             except Exception:
@@ -2048,7 +2065,7 @@ def forget(log, req, now=None):
     for _did, _vtext in log.conn.execute(
             "SELECT id, v_json FROM datom WHERE op='assert'"):
         try:
-            log.plain_v(json.loads(_vtext), _did)
+            log.plain_v(_loads_stored(_vtext), _did)
         except WisdomError:
             raise
         except Exception as err:
@@ -2146,7 +2163,7 @@ def forget(log, req, now=None):
                 if _hv is None:
                     continue
                 try:
-                    _same = canonical_bytes(log.plain_v(json.loads(_hv[0]), _hid)) == canonical_bytes(_content.get("v"))
+                    _same = canonical_bytes(log.plain_v(_loads_stored(_hv[0]), _hid)) == canonical_bytes(_content.get("v"))
                 except Exception:
                     _same = False
                 if not _same:
@@ -2252,7 +2269,7 @@ def forget(log, req, now=None):
                 continue
             try:
                 _remaining_refs |= _blob_refs(
-                    log.plain_v(json.loads(_ovtext), _oid))
+                    log.plain_v(_loads_stored(_ovtext), _oid))
             except WisdomError:
                 raise
             except Exception as err:
@@ -2359,7 +2376,7 @@ def forget(log, req, now=None):
                 continue
             try:
                 _remaining_r |= _blob_refs(
-                    log.plain_v(json.loads(_ovtext), _oid))
+                    log.plain_v(_loads_stored(_ovtext), _oid))
             except WisdomError:
                 raise
             except Exception as err:

@@ -13,6 +13,7 @@ import sqlite3
 from pathlib import Path
 
 from ..canonical import canonical_bytes, reject_nonfinite_constant, strict_float
+from ..errors import WisdomError
 from ..paging import fts_query
 from ..txlog import TxLog, utc_now
 
@@ -137,7 +138,7 @@ def _dead_sets(log):
     return retracted, superseded
 
 
-def canonical_projections(log):
+def _canonical_projections_impl(log):
     """16.7 canonical projection per live assert datom (shape-over-content)."""
     dead, superseded = _dead_sets(log)
     rungs = {}
@@ -169,6 +170,15 @@ def canonical_projections(log):
     for r in rows:
         r["conflicted"] = len(groups[(r["e"], r["a"])]) > 1
     return rows
+
+
+def canonical_projections(log):
+    """16.7 projections; storage corruption surfaces as ValueError (bench
+    error family, R52 F8) instead of leaking WisdomError near miss."""
+    try:
+        return _canonical_projections_impl(log)
+    except WisdomError as err:
+        raise ValueError(str(err)) from err
 
 
 def _blob_refs(v):
@@ -304,7 +314,7 @@ def handoff_success(text, rubric_terms, token_budget):
             "tokens": estimate_tokens(text)}
 
 
-def promotion_rates(log):
+def _promotion_rates_impl(log):
     """M7 rates from the log (16.8): PromR/CorrR/DemR with denominators.
 
     CorrR/DemR are entity-scoped (share of promoted entities ever
@@ -317,6 +327,10 @@ def promotion_rates(log):
     promotions = demotions = 0
     prev_rung = {}
     promoted_entities, demoted_entities = set(), set()
+    _dead_prom, _ = _dead_sets(log)
+    # Historical event counting: rung asserts count as promotion/demotion
+    # events even if later expired (value still readable); redacted rung
+    # values are destroyed (marker) and uncountable — inherent asymmetry.
     for did, ctext in log.conn.execute(
             "SELECT id, content FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"):
         c = log.plain_content(ctext, did)
@@ -358,7 +372,7 @@ def promotion_rates(log):
         e = entity_of.get(v) if v else None
         if e in promoted_entities:
             corrective_entities.add(e)
-    _dead_pr, _superseded_pr = _dead_sets(log)
+    _dead_pr = _dead_prom
     for did, vtext in log.conn.execute(
             "SELECT id, v_json FROM datom WHERE a='wisdom.supersedes'"
             " AND op='assert'"):
@@ -398,6 +412,13 @@ def promotion_rates(log):
     return {"promotions": promotions, "prom_r": prom_r, "corr_r": corr_r,
             "dem_r": dem_r, "demotions": demotions,
             "corrective_events": len(corrective_entities)}
+
+
+def promotion_rates(log):
+    try:
+        return _promotion_rates_impl(log)
+    except WisdomError as err:
+        raise ValueError(str(err)) from err
 
 
 def wisdom_share(records):

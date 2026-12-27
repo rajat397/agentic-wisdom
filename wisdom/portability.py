@@ -616,7 +616,11 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
         # Scrubbed originals are not live asserts: skip (their redact
         # tombstone still imports and is what purge logic keys on).
         datoms = [{k: v for k, v in d.items() if k != "id"}
-                  for d in _raw_datoms if not _is_scrubbed_original(d)]
+                  for d in _raw_datoms
+                  if not (_is_scrubbed_original(d)
+                          and isinstance(d.get("v"), dict)
+                          and d["v"].get("original_id") == d.get("id")
+                          and d.get("id") in _redact_refs)]
         parsed.append((line, datoms, len(_raw_datoms)))
 
     # One log binds one project (C-905): refuse mismatch up front; bind

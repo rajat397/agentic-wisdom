@@ -1988,9 +1988,10 @@ raw at checkpoint preflight; scrubbed supersedes without a backing
 redact verified ok; present-null parent_tx verified ok. Class
 fixes, all TDD-first:
 
-- Rung readers (recall/ttl/bench/measure + conflict-rule) are
-  op='assert'-filtered, dead-skipped, and enum-guarded; dead
-  rungs fall back to observation.
+- Rung readers: recall/ttl/bench-canonical are dead-skipped +
+  enum-guarded, promotion_rates dead-skips (completed R53),
+  measure remains an op-filtered inventory count (no dead-skip
+  by design); dead rungs fall back to observation in recall.
 - Bench supersedes reads skip dead asserts (mirror of recall),
   so retracted/redacted supersessions no longer diverge.
 - Checkpoint preflight extended to demote rung reads: corrupt
@@ -2008,3 +2009,38 @@ fixes, all TDD-first:
 - Idempotent-retry revalidation semantics pinned + documented
   in checkpoint docstring.
 578 tests green.
+
+
+## 2026-12-26 — Round-53 re-review: FAIL 4 P1; rung/supersedes mirrors completed
+
+**What happened.** Fifty-third review of 7df69f8: FAIL, 0 P0 / 4 P1 /
+2 P2 / 2 P3. Parent re-ran all probes verbatim first: legit
+scrubbed-shaped value verified ok then silently dropped on import;
+retracted older rung masked live belief so demote never fired;
+superseded values triggered spurious _live_conflict demote/W3;
+dead corroborator still counted by _corroborated (probe first hit
+the trust-rank gate — RED uses a system-channel corroborator);
+redact-rung recall crashed raw and expire-rung leaked the tombstone
+id as item rung; correct-path bogus rung accepted (export then
+unverifiable); corrupt content crashed raw KeyError. Class fixes,
+all TDD-first:
+
+- Import scrubbed drop now uses the verify predicate (backed +
+  original_id==id); legit scrubbed-shaped values round-trip.
+- _latest_rung shared by demote + checkpoint preflight: latest
+  LIVE enum rung (dead rows skipped), so retracted older rungs
+  cannot mask belief.
+- _dead_and_superseded shared by _live_conflict (superseded
+  excluded) and _corroborated (dead+superseded excluded);
+  promotion_rates stays historical (redact preserves in-log
+  readability — only shred destroys keys — so expire/redact
+  parity holds at 1, pinned).
+- Correct assertions rung-enum-gated; bench supersedes reads
+  dead-skipped in projections + promotion_rates.
+- plain_content requires e/a/v keys (STORAGE); remaining stored
+  json.loads sites in ops routed through _loads_stored; bench
+  entry points convert WisdomError → ValueError (one error family).
+- Per-op tombstone policy threaded (_read_tombstone op param);
+  bench empty-retract strict; export scans retract rows too.
+- Idempotent-retry revalidation semantics pinned + documented.
+584 tests green.
