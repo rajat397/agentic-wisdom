@@ -103,14 +103,25 @@ def _dead_sets(log):
     retracted, superseded = set(), set()
     for did, vtext in log.conn.execute(
             "SELECT id, v_json FROM datom WHERE op='retract'"):
-        v = log.plain_v(json.loads(vtext), did)
-        if isinstance(v, str):
+        try:
+            v = log.plain_v(json.loads(vtext), did)
+        except Exception as err:
+            raise ValueError(f"corrupt tombstone: {err}") from err
+        if not isinstance(v, str):
+            raise ValueError("corrupt retract tombstone target")
+        if v:
             retracted.add(v)
     for did, vtext in log.conn.execute(
             "SELECT id, v_json FROM datom WHERE op='redact'"):
-        v = log.plain_v(json.loads(vtext), did)
-        if isinstance(v, dict) and v.get("original_id"):
-            retracted.add(v["original_id"])
+        try:
+            v = log.plain_v(json.loads(vtext), did)
+        except Exception as err:
+            raise ValueError(f"corrupt tombstone: {err}") from err
+        if not isinstance(v, dict) \
+                or not isinstance(v.get("original_id"), str) \
+                or not v.get("original_id"):
+            raise ValueError("corrupt redact tombstone target")
+        retracted.add(v["original_id"])
     for did, vtext in log.conn.execute(
             "SELECT id, v_json FROM datom WHERE a='wisdom.supersedes'"):
         v = log.plain_v(json.loads(vtext), did)

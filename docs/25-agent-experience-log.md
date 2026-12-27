@@ -1898,11 +1898,45 @@ Class fixes, all TDD-first:
 - Append dedupes identical datoms within a batch (first wins,
   consistent with cross-tx noop); verify rejects duplicate datom
   ids within a tx.
-- Corrupt tombstone targets are STORAGE at every consumer
-  (effective_trusts, recall, ttl_sweep, forget redact index,
-  rebuild_views) via _tombstone_target.
+- Corrupt tombstone targets are STORAGE at the consumers covered
+  then (effective_trusts, recall, ttl_sweep, forget redact index,
+  rebuild_views); _live_conflict + export-strict completed in R50
+  via the shared _read_tombstone reader.
 - Verify tightening: schema_versions must contain "1", manifest
   required keys present, writer lease_token required int64
   fencing range [1, 2^63), op allowlist, idempotency_key
-  non-empty, parent_tx dict-only spec shape (append aligned).
+  non-empty, parent_tx dict-only (verify spec-shape completed R50).
 559 tests green.
+
+
+## 2026-12-26 — Round-50 re-review: FAIL 3 P1; unified tombstone reader closes consumers
+
+**What happened.** Fiftieth review of 6054936: FAIL, 0 P0 / 3 P1 /
+2 P2 / 2 P3. Parent re-ran all probes verbatim first: checkpoint
+after corrupt dict-retract crashed raw TypeError in _live_conflict
+(a consumer R49 missed); scalar redact tombstone exported the
+erased payload plaintext; valid checkpoint of wisdom.supersedes
+v=123 poisoned recall raw; corrupt future redact broke as-of
+purity; partial parent_tx shapes, null legal_holds, absent
+idempotency_key, and null blob_refs all verified ok. Class fixes,
+all TDD-first (R49 test docstrings relabelled):
+
+- One guarded tombstone reader (_read_tombstone: parse + decrypt +
+  shape → STORAGE) now serves effective_trusts, recall, ttl_sweep,
+  forget indexes, and _live_conflict; missing/empty original_id is
+  corrupt (STORAGE), never silent-live. As-of prefix guard now
+  precedes redact decryption in both redact loops.
+- Export tombstone scan is STRICT: non-dict or oid-less redact
+  tombstones block export instead of silently unscrubbing.
+- wisdom.supersedes typed at write (checkpoint + correct
+  assertions); recall superseded read is STORAGE-guarded for
+  legacy poisoned logs. Bench _dead_sets guarded likewise.
+- Verify presence tightening: parent_tx complete spec shape
+  (all four fields, typed), legal_holds must be a list,
+  idempotency_key required in envelope, blob_refs null rejected
+  at append + verify.
+- rebuild_views dict tombstones without a valid original_id are
+  STORAGE; TxLog.append documented trusted-internal (F8).
+- R49 entry claims corrected in place (consumer coverage,
+  parent_tx alignment).
+565 tests green.

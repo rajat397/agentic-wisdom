@@ -346,6 +346,12 @@ def _build_datoms(req):
         _gate_assertion_fields(obs["v"], obs.get("valid_from"),
                                obs.get("valid_to"))
         _validate_assertion(obs["e"], obs["a"], obs["v"])
+        if obs["a"] == "wisdom.supersedes" and (
+                not isinstance(obs["v"], list)
+                or not all(isinstance(s, str) for s in obs["v"])):
+            raise WisdomError(
+                INVALID_REQUEST,
+                "wisdom.supersedes value must be a list of datom ids")
         if obs["a"] == "wisdom.rung" and obs["v"] not in ("observation", "belief", "wisdom"):
             raise WisdomError(INVALID_REQUEST, f"invalid rung {_safe_repr(obs['v'])}")
         _reject_secret_shapes(obs["v"])
@@ -514,12 +520,22 @@ def _tombstone_target(v):
         return v or None
     if isinstance(v, dict):
         oid = v.get("original_id")
-        if oid is None:
-            return None
-        if not isinstance(oid, str):
+        if not isinstance(oid, str) or not oid:
             raise WisdomError(STORAGE, "corrupt tombstone target")
-        return oid or None
+        return oid
     raise WisdomError(STORAGE, "corrupt tombstone target")
+
+
+def _read_tombstone(log, did, vtext):
+    """Parse + decrypt + shape-check one tombstone row (R49 F6): every
+    corrupt shape is STORAGE, never a raw parse/hash crash downstream."""
+    try:
+        v = log.plain_v(json.loads(vtext), did)
+    except WisdomError:
+        raise
+    except Exception as err:
+        raise WisdomError(STORAGE, f"corrupt tombstone: {err}") from err
+    return _tombstone_target(v)
 
 
 def effective_trusts(log, as_of_seq=None):
@@ -536,13 +552,15 @@ def effective_trusts(log, as_of_seq=None):
     retracted = set()
     for _did, vtext, tseq in log.conn.execute("SELECT id, v_json, tx_seq FROM datom WHERE op='retract'"):
         if as_of_seq is None or tseq <= as_of_seq:
-            _tt = _tombstone_target(log.plain_v(json.loads(vtext), _did))
+            _tt = _read_tombstone(log, _did, vtext)
             if _tt:
                 retracted.add(_tt)
     for _did, vtext, tseq in log.conn.execute("SELECT id, v_json, tx_seq FROM datom WHERE op='redact'"):
-        original = _tombstone_target(log.plain_v(json.loads(vtext), _did))
-        if original and (as_of_seq is None or tseq <= as_of_seq):
-            retracted.add(original)
+        if as_of_seq is not None and tseq > as_of_seq:
+            continue
+        _t = _read_tombstone(log, _did, vtext)
+        if _t:
+            retracted.add(_t)
     endorsements = {}
     for ctext, dtrust, dop, did_, envelope_text, tseq in log.conn.execute(
         "SELECT d.content, d.trust, d.op, d.id, t.envelope, d.tx_seq"
@@ -801,13 +819,15 @@ def recall(log, req, now=None, record_delivery=True):
     retracted = set()
     for _did, vtext, tseq in log.conn.execute("SELECT id, v_json, tx_seq FROM datom WHERE op='retract'"):
         if as_of_seq is None or tseq <= as_of_seq:
-            _tt = _tombstone_target(log.plain_v(json.loads(vtext), _did))
+            _tt = _read_tombstone(log, _did, vtext)
             if _tt:
                 retracted.add(_tt)
     for _did, vtext, tseq in log.conn.execute("SELECT id, v_json, tx_seq FROM datom WHERE op='redact'"):
-        original = _tombstone_target(log.plain_v(json.loads(vtext), _did))
-        if original and (as_of_seq is None or tseq <= as_of_seq):
-            retracted.add(original)
+        if as_of_seq is not None and tseq > as_of_seq:
+            continue
+        _t = _read_tombstone(log, _did, vtext)
+        if _t:
+            retracted.add(_t)
     rungs = {}
     for _rid, ctext, rung_seq in log.conn.execute(
         "SELECT id, content, tx_seq FROM datom WHERE a='wisdom.rung' ORDER BY tx_seq"
@@ -821,7 +841,19 @@ def recall(log, req, now=None, record_delivery=True):
         "SELECT id, v_json, tx_seq FROM datom WHERE a='wisdom.supersedes'"
     ):
         if as_of_seq is None or sup_seq <= as_of_seq:
-            superseded.update(log.plain_v(json.loads(vtext), _did))
+            try:
+                _sv = log.plain_v(json.loads(vtext), _did)
+            except WisdomError:
+                raise
+            except Exception as err:
+                raise WisdomError(
+                    STORAGE,
+                    f"corrupt supersedes value: {err}") from err
+            if not isinstance(_sv, list) or not all(
+                    isinstance(x, str) for x in _sv):
+                raise WisdomError(STORAGE,
+                                  "corrupt wisdom.supersedes value")
+            superseded.update(_sv)
     match = fts_query(text) if text else None
     if text and as_of_seq is not None:
         # An as-of answer is a pure function of the log prefix, but the FTS
@@ -1238,11 +1270,17 @@ def _provenance(req, channel, source_ref):
 
 def _live_conflict(log, content, exclude_id=None):
     """True when another live datom asserts a different value for (e, a)."""
-    dead = {log.plain_v(json.loads(r[1]), r[0]) for r in log.conn.execute(
-        "SELECT id, v_json FROM datom WHERE op = 'retract'")}
-    dead |= {(_pv.get("original_id") if isinstance(_pv, dict) else None)
-             for _pv in (log.plain_v(json.loads(r[1]), r[0]) for r in log.conn.execute(
-        "SELECT id, v_json FROM datom WHERE op = 'redact'"))}
+    dead = set()
+    for _did, _vtext in log.conn.execute(
+            "SELECT id, v_json FROM datom WHERE op = 'retract'"):
+        _t = _read_tombstone(log, _did, _vtext)
+        if _t:
+            dead.add(_t)
+    for _did, _vtext in log.conn.execute(
+            "SELECT id, v_json FROM datom WHERE op = 'redact'"):
+        _t = _read_tombstone(log, _did, _vtext)
+        if _t:
+            dead.add(_t)
     for did, ctext in log.conn.execute(
         "SELECT id, content FROM datom WHERE e = ? AND a = ? AND op = 'assert'",
         (content["e"], content["a"]),
@@ -1480,6 +1518,13 @@ def commit(log, req, now=None):
                                    assertion.get("valid_from"),
                                    assertion.get("valid_to"))
             _validate_assertion(assertion["e"], assertion["a"], assertion["v"])
+            if assertion["a"] == "wisdom.supersedes" and (
+                    not isinstance(assertion["v"], list)
+                    or not all(isinstance(s, str)
+                               for s in assertion["v"])):
+                raise WisdomError(
+                    INVALID_REQUEST,
+                    "wisdom.supersedes value must be a list of datom ids")
             _reject_secret_shapes(assertion["v"])
             datoms.append({
                 "e": assertion["e"], "a": assertion["a"], "v": assertion["v"],
@@ -1753,13 +1798,7 @@ def ttl_sweep(log, now=None):
     dead = set()
     for _did3, vtext in log.conn.execute(
             "SELECT id, v_json FROM datom WHERE op IN ('retract','redact')"):
-        try:
-            v = log.plain_v(json.loads(vtext), _did3)
-        except WisdomError:
-            raise
-        except Exception:
-            continue
-        _t = _tombstone_target(v)
+        _t = _read_tombstone(log, _did3, vtext)
         if _t:
             dead.add(_t)
     rungs = {}
@@ -1953,14 +1992,14 @@ def forget(log, req, now=None):
     _redact_by, _retract_by = {}, {}
     for _did, _vtext in log.conn.execute(
             "SELECT id, v_json FROM datom WHERE op='redact'"):
-        _t = _tombstone_target(log.plain_v(json.loads(_vtext), _did))
+        _t = _read_tombstone(log, _did, _vtext)
         if _t:
             _redact_by[_t] = _did
     for _did, _vtext in log.conn.execute(
             "SELECT id, v_json FROM datom WHERE op='retract'"):
-        _pv = log.plain_v(json.loads(_vtext), _did)
-        if isinstance(_pv, str):
-            _retract_by[_pv] = _did
+        _t = _read_tombstone(log, _did, _vtext)
+        if _t:
+            _retract_by[_t] = _did
     existing = {}
     for tid in targets:
         if tid in _redact_by:

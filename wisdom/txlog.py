@@ -3,6 +3,11 @@
 The log is the truth: every row is immutable, transactions are hash-chained,
 and derived views can be dropped and rebuilt from here. Sequence order is
 ``tx_seq`` - never wall-clock time.
+
+``TxLog.append`` is trusted-internal: ops/portability validate envelopes
+and datom shapes before calling; direct callers must pass well-formed
+datoms (the append gates here are defense-in-depth, not the full
+envelope schema).
 """
 
 import hashlib
@@ -627,7 +632,7 @@ class TxLog:
                         INVALID_REQUEST,
                         "redact v must carry a string original_id")
                 _refs = _v.get("blob_refs")
-                if _refs is not None and (not isinstance(_refs, list)
+                if "blob_refs" in _v and (not isinstance(_refs, list)
                         or not all(isinstance(r, str) for r in _refs)):
                     raise WisdomError(
                         INVALID_REQUEST,
@@ -841,13 +846,12 @@ class TxLog:
                         _dead.add(_v)
                 elif isinstance(_v, dict):
                     _oid = _v.get("original_id")
-                    if _oid is not None and not isinstance(_oid, str):
+                    if not isinstance(_oid, str) or not _oid:
                         raise WisdomError(
                             STORAGE,
                             "corrupt tombstone in rebuild: "
                             "original_id malformed")
-                    if _oid:
-                        _dead.add(_oid)
+                    _dead.add(_oid)
                 elif _v is not None:
                     raise WisdomError(
                         STORAGE,

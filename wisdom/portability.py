@@ -89,7 +89,7 @@ def _validate_datom(d):
                 or not d["v"].get("original_id"):
             return "invalid redact target"
         _refs = d["v"].get("blob_refs")
-        if _refs is not None and (not isinstance(_refs, list)
+        if "blob_refs" in d["v"] and (not isinstance(_refs, list)
                 or not all(isinstance(r, str) for r in _refs)):
             return "invalid redact blob_refs"
     if not isinstance(d["e"], str) or not re.fullmatch(
@@ -197,21 +197,24 @@ def export_log(log, out_dir):
             except Exception as _err:
                 raise WisdomError(STORAGE,
                                   f"corrupt tombstone in export scan: {_err}") from _err
-            if isinstance(_pv9, dict):
-                _refs = _pv9.get("blob_refs")
-                if _refs is not None and (not isinstance(_refs, list)
-                        or not all(isinstance(r, str) for r in _refs)):
-                    raise WisdomError(
-                        STORAGE,
-                        "corrupt tombstone in export scan: blob_refs malformed")
-                _ref_all.update(_refs or [])
-                _oid = _pv9.get("original_id")
-                if _oid is not None and not isinstance(_oid, str):
-                    raise WisdomError(
-                        STORAGE,
-                        "corrupt tombstone in export scan: original_id malformed")
-                if _oid:
-                    _redacted_ids.add(_oid)
+            if not isinstance(_pv9, dict):
+                raise WisdomError(
+                    STORAGE,
+                    "corrupt tombstone in export scan: "
+                    "redact shape malformed")
+            _refs = _pv9.get("blob_refs")
+            if "blob_refs" in _pv9 and (not isinstance(_refs, list)
+                    or not all(isinstance(r, str) for r in _refs)):
+                raise WisdomError(
+                    STORAGE,
+                    "corrupt tombstone in export scan: blob_refs malformed")
+            _ref_all.update(_refs or [])
+            _oid = _pv9.get("original_id")
+            if not isinstance(_oid, str) or not _oid:
+                raise WisdomError(
+                    STORAGE,
+                    "corrupt tombstone in export scan: original_id malformed")
+            _redacted_ids.add(_oid)
         lines = []
         _last_digest = "GENESIS"
         for (tx_seq, envelope_text, digest) in log.conn.execute(
@@ -339,8 +342,8 @@ def verify_export(out_dir):
         return {"ok": False, "bad_tx": None,
                 "reason": "manifest field is not UTF-8 encodable", "txs": 0}
     _lh = manifest.get("legal_holds")
-    if _lh is not None and (not isinstance(_lh, list)
-                            or not all(isinstance(x, str) for x in _lh)):
+    if not isinstance(_lh, list) \
+            or not all(isinstance(x, str) for x in _lh):
         return {"ok": False, "bad_tx": None, "reason": "manifest legal_holds malformed", "txs": 0}
     try:
         _log_text = path.read_text(encoding="utf-8")
@@ -398,7 +401,7 @@ def verify_export(out_dir):
                     "reason": "envelope has unknown keys", "txs": index}
         if any(k not in line for k in ("schema_version", "tx_seq", "tx_time",
                                        "prev_tx", "op", "writer", "datoms",
-                                       "tx_digest")):
+                                       "tx_digest", "idempotency_key")):
             return {"ok": False, "bad_tx": index,
                     "reason": "envelope missing required field", "txs": index}
         _writer = line.get("writer")
@@ -431,21 +434,22 @@ def verify_export(out_dir):
         _ptx = line.get("parent_tx")
         if _ptx is not None:
             _ptx_bad = not isinstance(_ptx, dict) \
-                or bool(set(_ptx) - {"project_id", "tx_seq", "tx_digest",
-                                     "tx_time"}) \
+                or set(_ptx) != {"project_id", "tx_seq", "tx_digest",
+                                  "tx_time"} \
                 or _secret_shape_hit(_ptx)
             if not _ptx_bad:
-                if "project_id" in _ptx \
-                        and not isinstance(_ptx["project_id"], str):
+                if not isinstance(_ptx["project_id"], str) \
+                        or not _ptx["project_id"]:
                     _ptx_bad = True
-                elif "tx_seq" in _ptx and (isinstance(_ptx["tx_seq"], bool)
-                        or not isinstance(_ptx["tx_seq"], int)):
+                elif isinstance(_ptx["tx_seq"], bool) \
+                        or not isinstance(_ptx["tx_seq"], int) \
+                        or _ptx["tx_seq"] < 1:
                     _ptx_bad = True
-                elif "tx_digest" in _ptx \
-                        and not isinstance(_ptx["tx_digest"], str):
+                elif not isinstance(_ptx["tx_digest"], str) \
+                        or not _ptx["tx_digest"]:
                     _ptx_bad = True
-                elif "tx_time" in _ptx \
-                        and not isinstance(_ptx["tx_time"], str):
+                elif not isinstance(_ptx["tx_time"], str) \
+                        or _parse_ts(_ptx["tx_time"]) is None:
                     _ptx_bad = True
                 else:
                     try:

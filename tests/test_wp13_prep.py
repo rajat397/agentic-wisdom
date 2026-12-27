@@ -4176,7 +4176,7 @@ def test_verify_blobs_as_file(tmp_path):
 
 
 def test_tombstone_shape_mirrored(project, tmp_path):
-    """Retract/redact v shapes enforced at append AND verify (R48 F1)."""
+    """Retract/redact v shapes enforced at append AND verify (R49 F1)."""
     import pytest
 
     from wisdom.errors import WisdomError
@@ -4214,7 +4214,7 @@ def test_tombstone_shape_mirrored(project, tmp_path):
 
 
 def test_duplicate_datoms_deduped(project, tmp_path):
-    """Duplicate observations noop-dedupe; duplicate tx rejected (R48 F2)."""
+    """Duplicate observations noop-dedupe; duplicate tx rejected (R49 F2)."""
     import pytest
 
     from wisdom.ops import checkpoint
@@ -4234,7 +4234,7 @@ def test_duplicate_datoms_deduped(project, tmp_path):
 
 
 def test_corrupt_tombstone_consumers_storage(project):
-    """Corrupt tombstone targets are STORAGE at every consumer (R48 F3)."""
+    """Corrupt tombstone targets are STORAGE at every consumer (R49 F3)."""
     import pytest
 
     from wisdom.errors import WisdomError
@@ -4272,7 +4272,7 @@ def test_corrupt_tombstone_consumers_storage(project):
 
 def test_verify_manifest_and_writer_tightening(tmp_path):
     """Schema-version pin, manifest presence, lease_token range, op
-    allowlist, idem non-empty, parent_tx dict-shape (R48 F4)."""
+    allowlist, idem non-empty, parent_tx dict-shape (R49 F4)."""
     from wisdom.portability import verify_export
 
     variants = [
@@ -4303,6 +4303,185 @@ def test_verify_manifest_and_writer_tightening(tmp_path):
         assert verify_export(str(d))["ok"] is False, mut
     clean = _craft_export(tmp_path, lambda e: e)
     assert verify_export(str(clean))["ok"] is True
+
+
+def _corrupt_vjson(log, where, vjson):
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(f"UPDATE datom SET v_json=? WHERE {where}", (vjson,))
+    log.conn.commit()
+
+
+def test_tombstone_consumers_guarded(project):
+    """Corrupt tombstones are STORAGE at live_conflict/ttl too (R49 F1/F6)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, ttl_sweep
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "y"}]}, now=NOW)
+    _corrupt_vjson(log, "op='assert'", '{"original_id":["x"]}')
+    log.conn.execute("UPDATE datom SET op='retract'"); log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        checkpoint(log, {**_valid_env("c1"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "z"}]}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    with pytest.raises(WisdomError) as ei:
+        ttl_sweep(log, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_export_scalar_redact_storage(project, tmp_path):
+    """Scalar/missing-oid redact tombstones block export (R49 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, forget
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    seed = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                            "channel": "user_message",
+                            "observations": [{"e": "fact:x",
+                                              "a": "wisdom.fact.claim",
+                                              "v": "payload"}]}, now=NOW)
+    forget(log, {**_valid_env("fg"), "mode": "redact",
+                 "reason_code": "user_request",
+                 "authorization": {"principal": "user:o", "role": "owner"},
+                 "selectors": {"datom_ids": [seed["accepted"][0]]}},
+           now=NOW)
+    _corrupt_vjson(log, "op='redact'", '"x"')
+    with pytest.raises(WisdomError) as ei:
+        export_log(log, str(tmp_path / "exp"))
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_supersedes_poison_guarded(project):
+    """wisdom.supersedes typing at write + STORAGE guard at recall (R49 F3)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    with pytest.raises(WisdomError) as ei:
+        checkpoint(log, {**_valid_env("s1"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.supersedes",
+                                           "v": 123}]}, now=NOW)
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    # Legacy poison via direct append -> recall STORAGE, never raw crash.
+    log.append(op="checkpoint", writer_session_id="s",
+               datoms=[{"e": "fact:x", "a": "wisdom.supersedes", "v": 123,
+                        "op": "assert", "trust": "user",
+                        "provenance": {"channel": "user_message"}}],
+               now=NOW)
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r1"),
+                     "query": {"entities": ["fact:x"]},
+                     "tier": "on_demand", "budget": {"max_tokens": 2000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_as_of_prefix_purity(project):
+    """Future corrupt redact does not break as-of prefix recall (R49 F4)."""
+    from wisdom.ops import checkpoint, forget, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("s1"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "y"}]}, now=NOW)
+    seed2 = checkpoint(log, {**_valid_env("s2"), "boundary": "stop",
+                             "channel": "user_message",
+                             "observations": [{"e": "fact:y",
+                                               "a": "wisdom.fact.claim",
+                                               "v": "z"}]}, now=NOW)
+    forget(log, {**_valid_env("fg"), "mode": "redact",
+                 "reason_code": "user_request",
+                 "authorization": {"principal": "user:o", "role": "owner"},
+                 "selectors": {"datom_ids": [seed2["accepted"][0]]}},
+           now=NOW)
+    _corrupt_vjson(log, "op='redact'", '{"original_id":["x"]}')
+    page = recall(log, {**_valid_env("r1"),
+                        "query": {"entities": ["fact:x"]},
+                        "tier": "on_demand", "budget": {"max_tokens": 2000},
+                        "as_of": {"tx_seq": 1}}, now=NOW)
+    assert page["items"]
+    log.close()
+
+
+def test_verify_field_presence_tightening(tmp_path):
+    """parent_tx complete spec shape, legal_holds list, idem required (R49 F5)."""
+    from wisdom.portability import verify_export
+
+    variants = [
+        lambda e: {**e, "parent_tx": {}},
+        lambda e: {**e, "parent_tx": {"project_id": "project:bench",
+                                      "tx_seq": -1, "tx_digest": "d",
+                                      "tx_time": NOW}},
+        lambda e: {**e, "parent_tx": {"project_id": "project:bench",
+                                      "tx_seq": 1, "tx_digest": "",
+                                      "tx_time": NOW}},
+        lambda e: {**e, "parent_tx": {"project_id": "project:bench",
+                                      "tx_seq": 1, "tx_digest": "d",
+                                      "tx_time": "bogus"}},
+        lambda e: {**e, "parent_tx": {"project_id": "",
+                                      "tx_seq": 1, "tx_digest": "d",
+                                      "tx_time": NOW}},
+        lambda e: {k: v for k, v in e.items() if k != "idempotency_key"},
+    ]
+    for mut in variants:
+        d = _craft_export(tmp_path, mut)
+        assert verify_export(str(d))["ok"] is False, mut
+    import json as _json
+
+    d = _craft_export(tmp_path, lambda e: e)
+    man = _json.loads((d / "manifest.json").read_text())
+    man["legal_holds"] = None
+    (d / "manifest.json").write_text(_json.dumps(man))
+    assert verify_export(str(d))["ok"] is False
+
+
+def test_bench_dead_sets_guarded(project):
+    """Bench projections raise typed error on corrupt tombstones (R49 F6)."""
+    import pytest
+
+    from wisdom.bench.metrics import canonical_projections
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "y"}]}, now=NOW)
+    _corrupt_vjson(log, "op='assert'", '{"original_id":["x"]}')
+    log.conn.execute("UPDATE datom SET op='redact'"); log.conn.commit()
+    with pytest.raises(ValueError):
+        canonical_projections(log)
+    log.close()
 
 
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
