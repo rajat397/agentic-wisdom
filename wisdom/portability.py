@@ -896,7 +896,13 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
     eff = effective_trusts(log)
     awaiting_ids = []
     for did in imported_ids(log):
-        (recorded,) = log.conn.execute("SELECT trust FROM datom WHERE id = ?", (did,)).fetchone()
+        (recorded,) = log.conn.execute("SELECT CAST(trust AS BLOB) FROM datom WHERE id = ?", (did,)).fetchone()
+        if isinstance(recorded, (bytes, bytearray)):
+            try:
+                recorded = bytes(recorded).decode("utf-8")
+            except UnicodeDecodeError as err:
+                raise WisdomError(
+                    STORAGE, f"corrupt trust: {err}") from err
         if trust_rank(eff.get(did, recorded)) < trust_rank(recorded):
             awaiting_ids.append(did)
     return {

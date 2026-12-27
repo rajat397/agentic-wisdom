@@ -165,11 +165,13 @@ def _canonical_projections_impl(log):
         if not {"channel", "harness_id", "session_id", "actor",
                 "source_ref"} <= set(prov):
             raise ValueError("corrupt provenance: missing fields")
-        for _fld in ("channel", "harness_id", "session_id", "actor",
-                     "source_ref"):
+        for _fld in ("channel", "harness_id", "session_id", "actor"):
             _fv = prov.get(_fld)
-            if _fv is not None and not isinstance(_fv, str):
+            if not isinstance(_fv, str) or not _fv:
                 raise ValueError(f"corrupt provenance field {_fld}")
+        _sr = prov.get("source_ref")
+        if _sr is not None and not isinstance(_sr, str):
+            raise ValueError("corrupt provenance field source_ref")
         rows.append({
             "id": did, "e": c.get("e"), "a": c.get("a"), "v": c.get("v"),
             "valid_from": vf, "valid_to": vt, "trust": trust,
@@ -388,11 +390,13 @@ def _promotion_rates_impl(log):
         if not {"channel", "harness_id", "session_id", "actor",
                         "source_ref"} <= set(_pv):
             raise ValueError("corrupt provenance: missing fields")
-        for _fld in ("channel", "harness_id", "session_id", "actor",
-                     "source_ref"):
+        for _fld in ("channel", "harness_id", "session_id", "actor"):
             _fv = _pv.get(_fld)
-            if _fv is not None and not isinstance(_fv, str):
+            if not isinstance(_fv, str) or not _fv:
                 raise ValueError(f"corrupt provenance field {_fld}")
+        _sr = _pv.get("source_ref")
+        if _sr is not None and not isinstance(_sr, str):
+            raise ValueError("corrupt provenance field source_ref")
         ch = _pv.get("channel")
         if ch == "user_correction" and e in promoted_entities:
             corrective_entities.add(e)

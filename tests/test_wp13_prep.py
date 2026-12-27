@@ -6623,6 +6623,128 @@ def test_measure_promotion_missing_actor_origin(project):
     log.close()
 
 
+def test_promote_incomplete_target_prov_storage(project):
+    """System-trust incomplete target provenance aborts promote (R63 F1)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "system_prompt",
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080"}]}, now=NOW)
+    tid = s["accepted"][0]
+    _ct = log.plain_content(log.conn.execute(
+        "SELECT content FROM datom WHERE id=?", (tid,)).fetchone()[0], tid)
+    _ct["provenance"] = {"channel": "system_prompt",
+                         "harness_id": "opencode",
+                         "session_id": "session:test", "origin": "x"}
+    _corrupt_vjson(log, "id=?", _json.dumps(_ct), col="content",
+                   params=(tid,))
+    _corrupt_vjson(
+        log, "id=?",
+        '{"channel":"system_prompt","harness_id":"opencode",'
+        '"session_id":"session:test","origin":"x"}',
+        col="provenance", params=(tid,))
+    with pytest.raises(WisdomError) as ei:
+        commit(log, {**_valid_env("c1"), "action": "promote",
+                     "targets": [tid], "target_rung": "belief",
+                     "rationale": "r"}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_effective_trusts_surrogate_content(project, tmp_path):
+    """Surrogate endorse content is STORAGE at recall (R63 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, endorse, recall
+    from wisdom.portability import export_log, import_export
+    from wisdom.txlog import TxLog
+
+    src = TxLog.open(project)
+    checkpoint(src, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "y"}]}, now=NOW)
+    out = tmp_path / "exp"
+    export_log(src, str(out))
+    src.close()
+    dst = TxLog.open(tmp_path / "dst")
+    import_export(dst, str(out), role="owner", principal="user:a",
+                  session="session:i")
+    row = dst.conn.execute(
+        "SELECT id FROM datom WHERE a='wisdom.fact.claim'").fetchone()[0]
+    endorse(dst, {**_valid_env("e1"), "role": "owner",
+                  "principal": "user:a", "targets": [row]}, now=NOW)
+    for (tn,) in dst.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+        ).fetchall():
+        dst.conn.execute(f"DROP TRIGGER {tn}")
+    dst.conn.execute(
+        "UPDATE datom SET content=content || char(55296)"
+        " WHERE a='wisdom.trust.endorse'")
+    dst.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        recall(dst, {**_valid_env("r2"),
+                     "query": {"entities": ["fact:x"]},
+                     "tier": "on_demand", "budget": {"max_tokens": 2000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    dst.close()
+
+
+def test_bench_measure_null_fields_typed(project):
+    """Null/empty provenance fields fail bench/measure typed (R63 F3)."""
+    import pytest
+
+    from wisdom.bench.metrics import canonical_projections, promotion_rates
+    from wisdom.errors import WisdomError
+    from wisdom.measure import measure
+
+    log, tid, rung = _promote_setup(project)
+    _corrupt_vjson(
+        log, "e='fact:port'",
+        '{"channel":null,"harness_id":"","session_id":"s",'
+        '"actor":null,"source_ref":null}', col="provenance")
+    with pytest.raises(WisdomError):
+        measure(log)
+    with pytest.raises(ValueError):
+        promotion_rates(log)
+    with pytest.raises(ValueError):
+        canonical_projections(log)
+    log.close()
+
+
+def test_measure_tx_time_surrogate_storage(project):
+    """Surrogate tx_time is STORAGE at measure (R63 F5)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.measure import measure
+
+    log, tid, rung = _promote_setup(project)
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='tx'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE tx SET tx_time=tx_time || char(55296) WHERE tx_seq=1")
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        measure(log, since="2026-01-01T00:00:00Z")
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

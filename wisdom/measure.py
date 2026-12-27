@@ -6,7 +6,7 @@ from collections import Counter
 
 from .canonical import reject_nonfinite_constant, strict_float
 from .errors import INVALID_REQUEST, STORAGE, WisdomError
-from .txlog import _parse_ts
+from .txlog import _decode_text, _parse_ts
 
 
 def measure(log, since=None):
@@ -24,8 +24,12 @@ def measure(log, since=None):
         # tx_time forms vary (Z / naive / date-only) while instants are
         # equal at boundaries (R32 F4).
         _since_dt = _parse_ts(since)
-        txs = sum(1 for (tt,) in conn.execute("SELECT tx_time FROM tx")
-                  if (_dt := _parse_ts(tt)) is not None and _dt >= _since_dt)
+        txs = 0
+        for (tt,) in conn.execute("SELECT CAST(tx_time AS BLOB) FROM tx"):
+            _tt = _decode_text(tt, "tx_time")
+            _dt = _parse_ts(_tt)
+            if _dt is not None and _dt >= _since_dt:
+                txs += 1
     else:
         txs = conn.execute("SELECT count(*) FROM tx").fetchone()[0]
     try:
@@ -52,12 +56,15 @@ def measure(log, since=None):
                         "source_ref"} <= set(_pv):
             raise WisdomError(STORAGE,
                               "corrupt provenance: missing fields")
-        for _fld in ("channel", "harness_id", "session_id", "actor",
-                     "source_ref"):
+        for _fld in ("channel", "harness_id", "session_id", "actor"):
             _fv = _pv.get(_fld)
-            if _fv is not None and not isinstance(_fv, str):
+            if not isinstance(_fv, str) or not _fv:
                 raise WisdomError(
                     STORAGE, f"corrupt provenance field {_fld}")
+        _sr = _pv.get("source_ref")
+        if _sr is not None and not isinstance(_sr, str):
+            raise WisdomError(
+                STORAGE, "corrupt provenance field source_ref")
     def _rung_key(v):
         return v if isinstance(v, str) else "shredded"
     def _rung_of(did, vtext):
@@ -113,12 +120,12 @@ def measure(log, since=None):
     except (TypeError, ValueError):
         lease_acquisitions = 0
     _vh = conn.execute(
-        "SELECT built_from_head FROM view_head WHERE view = 'fts'").fetchone()
+        "SELECT CAST(built_from_head AS BLOB) FROM view_head WHERE view = 'fts'").fetchone()
     if _vh:
         _lag = conn.execute(
             "SELECT count(*) FROM tx WHERE tx_seq >"
             " (SELECT COALESCE(MAX(tx_seq), 0) FROM tx WHERE tx_digest = ?)",
-            (_vh[0],)).fetchone()[0]
+            (_decode_text(_vh[0], "built_from_head"),)).fetchone()[0]
     else:
         _lag = conn.execute("SELECT count(*) FROM tx").fetchone()[0]  # unfiltered: lag is view state, not since-scoped
     return {

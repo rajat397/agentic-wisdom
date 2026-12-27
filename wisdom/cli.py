@@ -306,10 +306,18 @@ def main(argv=None):
             finally:
                 log.release_lease(_lease_rb)
             _vh = log.conn.execute(
-                "SELECT built_from_head FROM view_head WHERE view='fts'"
+                "SELECT CAST(built_from_head AS BLOB) FROM view_head WHERE view='fts'"
             ).fetchone()
+            _vh_val = _vh[0] if _vh else "GENESIS"
+            if isinstance(_vh_val, (bytes, bytearray)):
+                try:
+                    _vh_val = bytes(_vh_val).decode("utf-8")
+                except UnicodeDecodeError as err:
+                    raise WisdomError(
+                        STORAGE,
+                        f"corrupt built_from_head: {err}") from err
             _out({"status": "ok", "log_head": log.head(),
-                    "view_head": _vh[0] if _vh else "GENESIS",
+                    "view_head": _vh_val,
                     "view_digest": log.view_digest()})
             return 0
         if args.command == "ingest":

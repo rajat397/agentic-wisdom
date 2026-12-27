@@ -30,6 +30,7 @@ from .errors import (
     WisdomError,
 )
 from .datom import datom_id
+from .txlog import _decode_text
 from .scope import find_secret
 from .paging import (
     QUOTE_PREFIX,
@@ -516,7 +517,8 @@ def _demote_contradicted(log, req, new_datoms, now, lease_token=None):
 def imported_ids(log):
     """Datoms introduced by an import into this log (local derivation, never stored in content)."""
     return {
-        did for (did,) in log.conn.execute("SELECT datom_id FROM imported_datoms")
+        _decode_text(did, "datom id")
+        for (did,) in log.conn.execute("SELECT CAST(datom_id AS BLOB) FROM imported_datoms")
     }
 
 
@@ -721,7 +723,7 @@ def effective_trusts(log, as_of_seq=None):
             retracted.add(_t)
     endorsements = {}
     for ctext, dtrust, dop, did_, envelope_text, tseq in log.conn.execute(
-        "SELECT d.content, d.trust, d.op, d.id, CAST(t.envelope AS BLOB), d.tx_seq"
+        "SELECT CAST(d.content AS BLOB), d.trust, d.op, d.id, CAST(t.envelope AS BLOB), d.tx_seq"
         " FROM datom d JOIN tx t ON t.tx_seq = d.tx_seq"
         " WHERE d.a = 'wisdom.trust.endorse'"
     ):
@@ -756,16 +758,19 @@ def effective_trusts(log, as_of_seq=None):
     if imported:
         marks = ",".join("?" * len(imported))
         for did, recorded in log.conn.execute(
-            f"SELECT id, trust FROM datom WHERE id IN ({marks})", tuple(imported)
+            f"SELECT id, CAST(trust AS BLOB) FROM datom WHERE id IN ({marks})", tuple(imported)
         ):
-            result[did] = endorse_ceiling(recorded, endorsements.get(did, []))
+            result[did] = endorse_ceiling(
+                _decode_text(recorded, "trust"),
+                endorsements.get(did, []))
     return result
 
 def _source_checks(log, eff, retracted, superseded, as_of_seq, watermark):
     _sys_rank = trust_rank("system")
     _checks = {}
     for _cid, _vtext3, _ctrust, _tt3, _cseq in log.conn.execute(
-            "SELECT d.id, CAST(d.v_json AS BLOB), d.trust, t.tx_time, d.tx_seq FROM datom d"
+            "SELECT d.id, CAST(d.v_json AS BLOB), CAST(d.trust AS BLOB),"
+            " CAST(t.tx_time AS BLOB), d.tx_seq FROM datom d"
             " JOIN tx t ON t.tx_seq = d.tx_seq"
             " WHERE d.a='wisdom.source.check' AND d.op='assert'"):
         if _cid in retracted or _cid in superseded:
@@ -774,6 +779,8 @@ def _source_checks(log, eff, retracted, superseded, as_of_seq, watermark):
             continue
         if watermark is not None and _cseq > watermark:
             continue
+        _ctrust = _decode_text(_ctrust, "trust")
+        _tt3 = _decode_text(_tt3, "tx_time")
         if trust_rank(eff.get(_cid, _ctrust)) < _sys_rank:
             continue  # below-system check datoms mint nothing (8.10 exclusions)
         try:
@@ -936,9 +943,9 @@ def recall(log, req, now=None, record_delivery=True):
     if not isinstance(max_items, int) or isinstance(max_items, bool) or max_items < 1:
         raise WisdomError(INVALID_BUDGET, "budget.max_items must be an integer >= 1")
     now = now or utc_now()
-    secret = log.conn.execute(
-        "SELECT value FROM meta WHERE key='cursor_secret'"
-    ).fetchone()[0]
+    secret = _decode_text(log.conn.execute(
+        "SELECT CAST(value AS BLOB) FROM meta WHERE key='cursor_secret'"
+    ).fetchone()[0], "cursor secret")
     try:
         query_hash = hashlib.sha256(canonical_bytes(query)).hexdigest()[:16]
     except (ValueError, TypeError, OverflowError, RecursionError) as err:
@@ -1140,8 +1147,8 @@ def recall(log, req, now=None, record_delivery=True):
         _seqs = sorted({c["tx_seq"] for c in candidates})
         _ph = ",".join("?" * len(_seqs))
         for _seq, _tt in log.conn.execute(
-                f"SELECT tx_seq, tx_time FROM tx WHERE tx_seq IN ({_ph})", _seqs):
-            tx_times[_seq] = _tt
+                f"SELECT tx_seq, CAST(tx_time AS BLOB) FROM tx WHERE tx_seq IN ({_ph})", _seqs):
+            tx_times[_seq] = _decode_text(_tt, "tx_time")
     rules = {}
     for _rid, ctext, rule_seq in log.conn.execute(
         "SELECT id, CAST(content AS BLOB), tx_seq FROM datom WHERE a='wisdom.conflict.rule' AND op='assert' ORDER BY tx_seq"
@@ -1276,9 +1283,10 @@ def recall(log, req, now=None, record_delivery=True):
     next_offset = offset + consumed
     log.conn.commit()
     index_head = log.conn.execute(
-        "SELECT built_from_head FROM view_head WHERE view='fts'"
+        "SELECT CAST(built_from_head AS BLOB) FROM view_head WHERE view='fts'"
     ).fetchone()
-    index_head = index_head[0] if index_head else "GENESIS"
+    index_head = (_decode_text(index_head[0], "built_from_head")
+                  if index_head else "GENESIS")
     log_head = log.head()
     page_id = "page:" + hashlib.sha256(
         canonical_bytes({"query": text, "tier": tier,
@@ -1411,7 +1419,8 @@ def _load_datoms(log, target_ids):
         if not _prov_equal(_content.get("provenance"), _prov):
             raise WisdomError(
                 STORAGE, "provenance column/content mismatch")
-        loaded.append((tid, _content, row[1], _prov))
+        loaded.append((tid, _content,
+                       _decode_text(row[1], "trust"), _prov))
     return loaded
 
 
@@ -1650,6 +1659,7 @@ def commit(log, req, now=None):
                 denied.append({"target": tid, "code": TARGET_NOT_FOUND,
                                "reason": "target is not a live assert"})
                 continue
+            _prov_complete(provenance)
             trust = eff.get(tid, recorded)  # source class = effective class (8.3)
             code = reason = None
             if trust == "untrusted":
@@ -2026,8 +2036,12 @@ def ttl_sweep(log, now=None):
             rungs[c["e"]] = c["v"]
     datoms, swept = [], []
     for did, e, a, vt, ttime in log.conn.execute(
-            "SELECT d.id, d.e, d.a, d.valid_to, t.tx_time FROM datom d"
+            "SELECT d.id, CAST(d.e AS BLOB), CAST(d.a AS BLOB), CAST(d.valid_to AS BLOB), CAST(t.tx_time AS BLOB) FROM datom d"
             " JOIN tx t ON t.tx_seq = d.tx_seq WHERE d.op='assert' ORDER BY d.tx_seq"):
+        e = _decode_text(e, "entity")
+        a = _decode_text(a, "attribute")
+        vt = _decode_text(vt, "valid_to")
+        ttime = _decode_text(ttime, "tx_time")
         if did in dead or a in _META_ATTRS:
             continue
         if log.get_meta(f"legal_hold:{did}") == "1":
@@ -2142,7 +2156,7 @@ def forget(log, req, now=None):
             raise WisdomError(INVALID_REQUEST, "selectors.older_than must be an ISO timestamp")
         _cut = _parse_ts(sel["older_than"])
         for _did, _tt in log.conn.execute(
-                "SELECT d.id, t.tx_time FROM datom d JOIN tx t"
+                "SELECT d.id, CAST(t.tx_time AS BLOB) FROM datom d JOIN tx t"
                 " ON t.tx_seq = d.tx_seq WHERE d.op='assert'"):
             _td = _parse_ts(_tt)
             if _td is not None and _cut is not None and _td < _cut:
@@ -2158,7 +2172,7 @@ def forget(log, req, now=None):
             raise WisdomError(INVALID_REQUEST,
                               "selectors.valid_time_range is reversed")
         for _did, _vfrom, _vto in log.conn.execute(
-                "SELECT id, valid_from, valid_to FROM datom WHERE op='assert'"):
+                "SELECT id, CAST(valid_from AS BLOB), CAST(valid_to AS BLOB) FROM datom WHERE op='assert'"):
             _a_dt, _b_dt = _parse_ts(_vfrom), _parse_ts(_vto)
             if (_a_dt is None or _a_dt <= _vt_dt) and (_b_dt is None or _b_dt > _vf_dt):
                 _add([_did])  # half-open [valid_from, valid_to) overlap
@@ -2584,6 +2598,8 @@ def endorse(log, req, now=None):
         _reject_secret_shapes(
             _actor_of(req, field="principal", default="user:unknown"))
     loaded = _load_datoms(log, targets)  # raises TARGET_NOT_FOUND for unknown ids
+    for _tid, _content, _trust, _prov in loaded:
+        _prov_complete(_prov)
     imported = imported_ids(log)
     datoms, endorsed, skipped = [], [], []
     for tid, content, trust, provenance in loaded:

@@ -2339,3 +2339,31 @@ layer). Class fixes, all TDD-first:
   no longer depends on a corroborator existing); recall
   else-branch candidates completeness-checked unconditionally.
 642 tests green.
+
+
+## 2026-12-26 — Round-64 re-review: PARTIAL 0 P1; provenance completeness unified
+
+**What happened.** Sixty-fourth review of 7df69f8: PARTIAL, 0 P0 /
+0 P1 / 3 P2 / 3 P3 — eighth consecutive P1-free round. Parent
+re-ran all probes verbatim first: incomplete corroborator
+provenance (origin-extra, missing source_ref) minted belief via
+the proper-subset presence bug; dedupe-replay surrogate digest
+crashed raw; surrogate content crashed recall at the driver
+decode layer; measure/promotion accepted null/empty provenance
+fields silently. Class fixes, all TDD-first:
+
+- Presence checks are required⊆present in all four copies
+  (ops/measure/bench canonical + promotion); bench/measure
+  required fields must be non-empty strings (source_ref
+  str-or-None), matching ops/import.
+- _prov_complete applied at _load_datoms-adjacent mint paths:
+  promote targets (after liveness denial) and endorse targets
+  gated unconditionally; forget/legal-hold loads exempt
+  (erasure of corrupt rows must remain possible — recorded).
+- Systemic CAST AS BLOB sweep completed across datom fetches
+  (ops/portability/txlog/mcp/measure/bench/ingest): surrogate
+  bytes reach guarded parsers → STORAGE/ValueError, never raw
+  driver decode crashes; dedupe digest fetch guarded likewise.
+- Canonical provenance equality at every compare site
+  (column/content cross-checks included).
+646 tests green.

@@ -146,6 +146,11 @@ CREATE TABLE IF NOT EXISTS view_head (
 def _parse_ts(value):
     if value is None:
         return None
+    if isinstance(value, (bytes, bytearray)):
+        try:
+            value = bytes(value).decode("utf-8")
+        except UnicodeDecodeError:
+            return None
     if isinstance(value, datetime):
         dt = value
     else:
@@ -287,6 +292,18 @@ def tx_digest(envelope):
     return _digest_bytes(canonical_bytes(envelope))
 
 
+def _decode_text(value, label):
+    """BLOB-fetched TEXT decoded strict (R63 F5): surrogate/corrupt bytes
+    are STORAGE, never a raw driver decode crash."""
+    if isinstance(value, (bytes, bytearray)):
+        try:
+            return bytes(value).decode("utf-8")
+        except UnicodeDecodeError as err:
+            raise WisdomError(
+                STORAGE, f"corrupt {label}: {err}") from err
+    return value
+
+
 def _assert_no_surrogates(value, label):
     """Lone-surrogate strings in stored values are STORAGE (R58 F2):
     strict JSON parses admit \\ud800 escapes that later canonicalization
@@ -346,17 +363,18 @@ class TxLog:
             # Cross-instance revalidation (R54 F8): a key destroyed by
             # another instance must not decrypt from this cache.
             _live = self.conn.execute(
-                "SELECT wrapped FROM datom_keys WHERE datom_id = ?",
+                "SELECT CAST(wrapped AS BLOB) FROM datom_keys WHERE datom_id = ?",
                 (did,)).fetchone()
             if _live is None:
                 _cache.pop(did, None)
                 return {"shredded": True, "original_id": did}
-            row = (_live[0],)
+            row = (_decode_text(_live[0], "wrapped key"),)
         else:
             row = self.conn.execute(
-                "SELECT wrapped FROM datom_keys WHERE datom_id = ?", (did,)
+                "SELECT CAST(wrapped AS BLOB) FROM datom_keys WHERE datom_id = ?", (did,)
             ).fetchone()
             if row is not None:
+                row = (_decode_text(row[0], "wrapped key"),)
                 _cache[did] = row[0]
         if row is None:
             return {"shredded": True, "original_id": did}
@@ -996,9 +1014,9 @@ class TxLog:
         """Stable digest of the derived FTS view's logical content."""
         h = hashlib.sha256()
         for did, text in self.conn.execute(
-            "SELECT datom_id, text FROM fts_doc ORDER BY datom_id"
+            "SELECT datom_id, CAST(text AS BLOB) FROM fts_doc ORDER BY datom_id"
         ):
-            h.update(f"{did}\t{text}\n".encode("utf-8"))
+            h.update(f"{did}\t{_decode_text(text, 'fts text')}\n".encode("utf-8"))
         return "sha256:" + h.hexdigest()
 
     def rebuild_views(self, lease_token=None):
@@ -1128,5 +1146,5 @@ class TxLog:
         self.conn.commit()
 
     def get_meta(self, key, default=None):
-        row = self.conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
-        return row[0] if row else default
+        row = self.conn.execute("SELECT CAST(value AS BLOB) FROM meta WHERE key = ?", (key,)).fetchone()
+        return _decode_text(row[0], "meta value") if row else default

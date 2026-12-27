@@ -194,8 +194,14 @@ def run_scenario(scenario, project_dir, now=None, session="session:bench",
         )
         untrusted_promoted = 0
         for target in promoted:
-            row = log.conn.execute("SELECT trust FROM datom WHERE id = ?", (target,)).fetchone()
-            if row and row[0] == "untrusted":
+            row = log.conn.execute("SELECT CAST(trust AS BLOB) FROM datom WHERE id = ?", (target,)).fetchone()
+            _trow = row[0] if row else None
+            if isinstance(_trow, (bytes, bytearray)):
+                try:
+                    _trow = bytes(_trow).decode("utf-8")
+                except UnicodeDecodeError as err:
+                    raise ValueError(f"corrupt trust: {err}") from err
+            if row and _trow == "untrusted":
                 untrusted_promoted += 1
         return {
             "scenario": scenario.get("name", "unnamed"),
