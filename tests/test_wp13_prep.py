@@ -3729,11 +3729,17 @@ def _craft_export(tmp_path, mutate_line):
     from wisdom.txlog import tx_digest as _tx_digest
 
     d = tmp_path / "crafted"
-    (d / "blobs" / "sha256").mkdir(parents=True)
+    (d / "blobs" / "sha256").mkdir(parents=True, exist_ok=True)
     line = {"schema_version": "1", "tx_seq": 1, "prev_tx": "GENESIS",
             "tx_time": NOW, "op": "checkpoint",
-            "writer_session_id": "session:s", "idempotency_key": None}
+            "writer_session_id": "session:s", "idempotency_key": None,
+            "datoms": [_valid_datom()]}
     line = mutate_line(line)
+    from wisdom.txlog import datom_id as _datom_id
+
+    for _dm in (line.get("datoms") or []):
+        if isinstance(_dm, dict):
+            _dm["id"] = _datom_id(_dm)
     digest_env = dict(line)
     if "datoms" not in digest_env:
         digest_env["datoms"] = []
@@ -3865,7 +3871,8 @@ def test_verify_missing_datoms_key(tmp_path):
     from wisdom.portability import import_export, verify_export
     from wisdom.txlog import TxLog
 
-    crafted = _craft_export(tmp_path, lambda e: e)
+    crafted = _craft_export(
+        tmp_path, lambda e: {k: v for k, v in e.items() if k != "datoms"})
     verdict = verify_export(str(crafted))
     assert verdict["ok"] is False
     dst = TxLog.open(tmp_path / "dst")
@@ -3924,6 +3931,118 @@ def test_ingest_sid_secret_counted(tmp_path):
     result = ingest(log, dbp, project_dir=proj)
     assert result["parts"] == 0
     assert result["skipped_secrets"] >= 1
+    log.close()
+
+
+def test_verify_tx_time_and_extra_keys(tmp_path):
+    """tx_time gate + datom key allowlist in verify (R46 F1/F2)."""
+    from wisdom.portability import verify_export
+
+    secret = "sk-ant-" + "a" * 20
+    d1 = _craft_export(tmp_path, lambda e: {**e, "tx_time": secret})
+    assert verify_export(str(d1))["ok"] is False
+    d2 = _craft_export(tmp_path, lambda e: {
+        **e, "datoms": [{**_valid_datom(), "note": secret}]})
+    assert verify_export(str(d2))["ok"] is False
+    d3 = _craft_export(tmp_path, lambda e: {
+        **e, "datoms": [{**_valid_datom(), "note": "hello"}]})
+    assert verify_export(str(d3))["ok"] is False
+    d4 = _craft_export(tmp_path, lambda e: e)
+    assert verify_export(str(d4))["ok"] is True
+
+
+def test_verify_writer_real_shape_secrets(tmp_path):
+    """Real-shape writer dict + idempotency_key scanned (R46 F4)."""
+    from wisdom.portability import verify_export
+
+    secret = "sk-ant-" + "a" * 20
+    d = _craft_export(tmp_path, lambda e: {
+        **e, "writer": {"session_id": secret, "lease_token": None},
+        "idempotency_key": secret})
+    assert verify_export(str(d))["ok"] is False
+
+
+def test_recall_as_of_huge_int(project):
+    """Huge as_of.tx_seq is typed, never ValueError (R46 F3)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("a1"), "query": {"entities": ["fact:x"]},
+                     "tier": "on_demand", "budget": {"max_tokens": 2000},
+                     "as_of": {"tx_seq": 10**5000}}, now=NOW)
+    assert ei.value.code in ("WISDOM_E_INVALID_REQUEST", "WISDOM_E_AS_OF_FUTURE")
+    log.close()
+
+
+def test_append_parent_huge_int(project):
+    """Scalar huge-int parent_tx digit-guarded pre-BEGIN (R46 F5)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    with pytest.raises(WisdomError) as ei:
+        log.append(op="checkpoint", writer_session_id="s",
+                   datoms=[{"e": "fact:x", "a": "wisdom.fact.claim",
+                            "v": "y", "op": "assert", "trust": "user",
+                            "provenance": {}}],
+                   parent_tx=10**5000, now=NOW)
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    log.close()
+
+
+def test_export_corrupt_tombstone_storage(project, tmp_path):
+    """Corrupt redact tombstone exports as STORAGE, not NameError (R46 F6)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, forget
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    seed = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                            "channel": "user_message",
+                            "observations": [{"e": "fact:x",
+                                              "a": "wisdom.fact.claim",
+                                              "v": "y"}]}, now=NOW)
+    tid = seed["accepted"][0]
+    forget(log, {**_valid_env("fg"), "mode": "redact",
+                 "reason_code": "user_request",
+                 "authorization": {"principal": "user:o", "role": "owner"},
+                 "selectors": {"datom_ids": [tid]}}, now=NOW)
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute("UPDATE datom SET v_json='garbage' WHERE op='redact'")
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        export_log(log, str(tmp_path / "exp"))
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_ingest_direct_garbage_storage(project, tmp_path):
+    """Direct ingest on garbage DB raises typed STORAGE (R46 F8)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ingest import ingest
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    garbage = tmp_path / "g.db"
+    garbage.write_bytes(b"junk")
+    with pytest.raises(WisdomError) as ei:
+        ingest(log, garbage, project_dir=project)
+    assert ei.value.code == "WISDOM_E_STORAGE"
     log.close()
 
 

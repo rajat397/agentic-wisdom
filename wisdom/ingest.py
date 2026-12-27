@@ -12,7 +12,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 
 from .channel import trust_for_channel
-from .errors import INVALID_REQUEST, PROJECT_NOT_FOUND, WisdomError
+from .errors import INVALID_REQUEST, PROJECT_NOT_FOUND, STORAGE, WisdomError
 from .ops import _validate_assertion
 from .scope import find_secret
 from .txlog import TxLog  # noqa: F401  (type reference for readers)
@@ -49,8 +49,12 @@ def ingest(log, db_path, *, project_dir, limit=None):
     if Path(project_dir).resolve() != Path(log.project_dir).resolve():
         raise WisdomError(PROJECT_NOT_FOUND,
                           "source project does not match the log's project")
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    conn.execute("PRAGMA busy_timeout=5000")
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn.execute("PRAGMA busy_timeout=5000")
+    except sqlite3.Error as err:
+        raise WisdomError(STORAGE,
+                          f"source database unusable: {err}") from err
     conn.row_factory = sqlite3.Row
     sessions = parts = skipped_secrets = skipped_oversize = 0
     try:
@@ -136,6 +140,9 @@ def ingest(log, db_path, *, project_dir, limit=None):
                 sessions += 1
             if limit is not None and parts >= limit:
                 break
+    except sqlite3.Error as err:
+        raise WisdomError(STORAGE,
+                          f"source database unusable: {err}") from err
     finally:
         conn.close()
     return {"sessions": sessions, "parts": parts, "skipped_secrets": skipped_secrets,

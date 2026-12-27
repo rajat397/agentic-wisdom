@@ -761,6 +761,13 @@ def recall(log, req, now=None, record_delivery=True):
                                       or isinstance(as_of_seq, bool) or as_of_seq < 1):
             raise WisdomError(INVALID_REQUEST, "as_of.tx_seq must be a positive integer")
         if as_of_seq is not None:
+            try:
+                str(as_of_seq)
+            except ValueError as err:
+                raise WisdomError(
+                    INVALID_REQUEST,
+                    "as_of.tx_seq has too many digits") from err
+        if as_of_seq is not None:
             max_seq = log.conn.execute(
                 "SELECT COALESCE(MAX(tx_seq), 0) FROM tx").fetchone()[0]
             if as_of_seq > max_seq:

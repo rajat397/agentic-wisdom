@@ -588,6 +588,13 @@ class TxLog:
                 raise WisdomError(
                     INVALID_REQUEST,
                     "parent_tx must be an integer, string, or object")
+            elif isinstance(parent_tx, int):
+                try:
+                    str(parent_tx)
+                except ValueError as err:
+                    raise WisdomError(
+                        INVALID_REQUEST,
+                        "parent_tx integer has too many digits") from err
             elif isinstance(parent_tx, str):
                 try:
                     parent_tx.encode("utf-8")

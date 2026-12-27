@@ -1783,8 +1783,9 @@ TDD-first:
   session/part ids are secret-shaped.
 - Session derivation injective: verbatim branch removed — every
   session id is percent-encoded + sha256-suffixed, so distinct raw
-  ids derive distinct entities (a derived string may coincidentally
-  equal some other raw id, which itself derives elsewhere).
+  ids derive distinct entities barring a 48-bit hash-prefix
+  collision (negligible at local-log scale; a derived string may
+  coincidentally equal some other raw id, which derives elsewhere).
 - Append: valid_from/valid_to must be str|None pre-BEGIN.
 - record_decision: present non-string e is INVALID_REQUEST
   (default only for absent/empty).
@@ -1824,3 +1825,28 @@ fixes at the shared boundaries, all TDD-first:
 - R45 entry claims reworded in place (surface list + injectivity
   statement) per F11.
 543 tests green.
+
+
+## 2026-12-26 — Round-47 re-review: FAIL 3 P1; verify envelope completeness closed
+
+**What happened.** Forty-seventh review of 642b0f3: FAIL, 0 P0 / 3 P1 /
+3 P2 / 2 P3. Parent re-ran all probes verbatim first (digest-valid
+crafted exports with datom ids): tx_time secret verified ok;
+extra-key datom secret verified ok; recall as_of huge-int and
+append scalar parent_tx huge-int crashed raw ValueError; writer
+dict/idempotency secrets passed verify (gate read the wrong key —
+real envelopes carry writer{session_id}); corrupt tombstone export
+NameError (undefined STORAGE); direct ingest garbage DB raw
+DatabaseError. Class fixes, all TDD-first:
+
+- verify_export: tx_time must be ISO-parseable + secret-scanned;
+  writer scan reads the real writer{session_id} shape plus
+  idempotency_key; _validate_datom allowlists top-level datom keys.
+- recall as_of.tx_seq digit-guarded; append scalar parent_tx
+  digit-guarded pre-BEGIN.
+- portability imports STORAGE (corrupt-tombstone path typed).
+- ingest wraps connect/schema sqlite failures as STORAGE
+  (direct API typed; CLI already covered).
+- Session injectivity claim qualified in the R45 entry (48-bit
+  hash-prefix collision residual, F11).
+549 tests green.

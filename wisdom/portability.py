@@ -22,7 +22,7 @@ from pathlib import Path
 from .canonical import canonical_bytes, reject_nonfinite_constant, strict_float
 from .channel import TRUST_ORDER, trust_rank
 from .datom import datom_id
-from .errors import INVALID_REQUEST, PROJECT_NOT_FOUND, UNAUTHORIZED, WisdomError
+from .errors import INVALID_REQUEST, PROJECT_NOT_FOUND, STORAGE, UNAUTHORIZED, WisdomError
 from .scope import find_secret
 from .txlog import GENESIS, _parse_ts, normalize_now, tx_digest, utc_now
 
@@ -74,6 +74,9 @@ def _validate_datom(d):
     for field in _REQUIRED:
         if field not in d:
             return f"datom missing {field}"
+    if set(d) - {"e", "a", "v", "valid_from", "valid_to", "op", "trust",
+                 "provenance", "id"}:
+        return "datom has unknown keys"
     if d["op"] not in _OPS:
         return f"invalid op {_safe_repr(d['op'])}"
     if d["trust"] not in TRUST_ORDER:
@@ -327,8 +330,18 @@ def verify_export(out_dir):
         if "datoms" not in line:
             return {"ok": False, "bad_tx": index,
                     "reason": "malformed: datoms missing", "txs": index}
+        _tt = line.get("tx_time")
+        if not isinstance(_tt, str) or _parse_ts(_tt) is None \
+                or _secret_shape_hit(_tt):
+            return {"ok": False, "bad_tx": index,
+                    "reason": "malformed: tx_time", "txs": index}
+        _writer = line.get("writer")
+        _writer_sess = (_writer.get("session_id")
+                        if isinstance(_writer, dict)
+                        else line.get("writer_session_id"))
         if _secret_shape_hit(line.get("op")) \
-                or _secret_shape_hit(line.get("writer_session_id")):
+                or _secret_shape_hit(_writer_sess) \
+                or _secret_shape_hit(line.get("idempotency_key")):
             return {"ok": False, "bad_tx": index,
                     "reason": "secret-shaped tx envelope field", "txs": index}
         if line.get("prev_tx") != prev:
