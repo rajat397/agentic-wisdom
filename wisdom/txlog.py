@@ -345,7 +345,14 @@ class TxLog:
         except Exception as err:
             raise WisdomError(STORAGE,
                             f"datom {did} failed integrity check") from err
-        return json.loads(plain.decode("utf-8"))
+        try:
+            return json.loads(plain.decode("utf-8"),
+                              parse_constant=reject_nonfinite_constant,
+                              parse_float=strict_float)
+        except Exception as err:
+            raise WisdomError(
+                STORAGE,
+                f"datom {did} plaintext is not valid JSON: {err}") from err
 
     def plain_content(self, content_text, did):
         """Stored datom content with its value decrypted."""
@@ -433,7 +440,9 @@ class TxLog:
             for did, ctext in self.conn.execute(
                     "SELECT id, content FROM datom ORDER BY tx_seq").fetchall():
                 try:
-                    content = json.loads(ctext)
+                    content = json.loads(
+                        ctext, parse_constant=reject_nonfinite_constant,
+                        parse_float=strict_float)
                 except Exception as err:
                     raise WisdomError(
                         STORAGE,
@@ -951,6 +960,9 @@ class TxLog:
                 return tx_seq
             # Hash the stored bytes exactly: a non-canonical edit must not be
             # normalized away by re-encoding.
+            if not isinstance(envelope, str) \
+                    or not isinstance(digest, str):
+                return tx_seq
             if _digest_bytes(envelope.encode("utf-8")) != digest:
                 return tx_seq
             prev, expected_seq = digest, expected_seq + 1

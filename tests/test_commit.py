@@ -53,7 +53,7 @@ def test_untrusted_never_promoted(project):
 
 def test_assistant_needs_corroboration(project):
     log = TxLog.open(project)
-    target = _seed(log, "assistant_output")
+    target = _seed(log, "assistant_output", source_ref="src:target")
     receipt = _commit(log, target, "belief")
     assert receipt["denied"][0]["code"] == "WISDOM_E_NEEDS_CORROBORATION"
     _seed(log, "user_message", source_ref="user:statement-1", key="corroborate")

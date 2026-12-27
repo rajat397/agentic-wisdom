@@ -223,7 +223,8 @@ def test_corroboration_defeats_ttl_stale(project):
     cand = {"did": tid,
             "content": {"e": "fact:corr", "a": "wisdom.fact.claim",
                         "v": "port corroborated fact"},
-            "provenance": {"source_ref": None, "harness_id": "opencode",
+            "provenance": {"source_ref": "src:candidate",
+                           "harness_id": "opencode",
                            "channel": "user_message"},
             "tx_seq": cand_seq}
     corr, _ = _corroboration_map(log, [cand], effective_trusts(log),
@@ -616,7 +617,8 @@ def test_retracted_and_future_corroborators_ignored(project):
     cand = {"did": tid,
             "content": {"e": "fact:rc", "a": "wisdom.fact.claim",
                         "v": "port retracted corr"},
-            "provenance": {"source_ref": None, "harness_id": "opencode",
+            "provenance": {"source_ref": "src:candidate",
+                           "harness_id": "opencode",
                            "channel": "user_message"},
             "tx_seq": cand_seq}
     _txmap = {cand_seq: cand_tt}

@@ -5655,6 +5655,152 @@ def test_prov_field_types_typed(project):
     log.close()
 
 
+def test_corroboration_none_source_not_independent(project):
+    """None-vs-sourced is not independence (spec 8.3 both-non-null) (R57 F1)."""
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    a = checkpoint(log, {**_valid_env("a1"), "boundary": "stop",
+                         "channel": "assistant_output",
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080"}]}, now=NOW)
+    checkpoint(log, {**_valid_env("b1"), "boundary": "stop",
+                     "channel": "system_prompt", "source_ref": "src:x",
+                     "observations": [{"e": "fact:port",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "8080"}]}, now=NOW)
+    out = commit(log, {**_valid_env("c1"), "action": "promote",
+                       "targets": a["accepted"], "target_rung": "belief",
+                       "rationale": "r"}, now=NOW)
+    assert out["status"] == "denied"
+    log.close()
+
+
+def test_corroborator_harness_always_evaluated(project):
+    """Harness guard runs even when source_refs differ (R57 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    a = checkpoint(log, {**_valid_env("a1"), "boundary": "stop",
+                         "channel": "assistant_output", "source_ref": "s1",
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080"}]}, now=NOW)
+    b = checkpoint(log, {**_valid_env("b1"), "boundary": "stop",
+                         "channel": "system_prompt", "source_ref": "s2",
+                         "harness": {"id": "other-harness",
+                                     "version": "1"},
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080"}]}, now=NOW)
+    _corrupt_vjson(
+        log, "id=?",
+        '{"channel":"system_prompt","harness_id":["x"],'
+        '"session_id":"session:test","actor":"a","source_ref":"s2"}',
+        col="provenance", params=(b["accepted"][0],))
+    with pytest.raises(WisdomError) as ei:
+        commit(log, {**_valid_env("c2"), "action": "promote",
+                     "targets": a["accepted"], "target_rung": "belief",
+                     "rationale": "r"}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_plain_v_nan_plaintext_storage(project):
+    """Non-finite plaintext under a valid key is STORAGE (R57 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.keys import encrypt_value
+    from wisdom.ops import checkpoint, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    seed = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                            "channel": "user_message",
+                            "observations": [{"e": "fact:x",
+                                              "a": "wisdom.fact.claim",
+                                              "v": "y"}]}, now=NOW)
+    tid = seed["accepted"][0]
+    _w, _wrapped = encrypt_value(log._master_key(), b"NaN",
+                                 context=tid.encode("utf-8"))
+    log.conn.execute(
+        "INSERT OR REPLACE INTO datom_keys (datom_id, wrapped)"
+        " VALUES (?,?)", (tid, _wrapped))
+    log.conn.commit()
+    if hasattr(log, "_key_cache"):
+        log._key_cache.pop(tid, None)
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r1"),
+                     "query": {"entities": ["fact:x"]},
+                     "tier": "on_demand", "budget": {"max_tokens": 2000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_export_envelope_identity_guards(project, tmp_path):
+    """Surrogate did / empty digest / tx_seq mismatch fail STORAGE (R57 F3/F5)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.portability import export_log
+
+    def corrupt_tx(log, where, val, col="envelope"):
+        for (tn,) in log.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger'"
+                " AND tbl_name='tx'").fetchall():
+            log.conn.execute(f"DROP TRIGGER {tn}")
+        log.conn.execute(f"UPDATE tx SET {col}=? WHERE {where}", (val,))
+        log.conn.commit()
+
+    cases = [
+        ("envelope", '{"datoms":["\\ud800x"]}'),
+        ("tx_digest", ""),
+    ]
+    for col, val in cases:
+        log, tid, rung = _promote_setup(project)
+        corrupt_tx(log, "tx_seq=1", val, col=col)
+        with pytest.raises(WisdomError) as ei:
+            export_log(log, str(tmp_path / "exp"))
+        assert ei.value.code == "WISDOM_E_STORAGE", (col, val)
+        log.close()
+        import shutil as _sh
+
+        _sh.rmtree(project, ignore_errors=True)
+        project.mkdir(parents=True, exist_ok=True)
+    log, tid, rung = _promote_setup(project)
+    corrupt_tx(log, "tx_seq=1", _json.dumps({"datoms": [tid], "tx_seq": 999}))
+    with pytest.raises(WisdomError):
+        export_log(log, str(tmp_path / "exp"))
+    log.close()
+
+
+def test_promotion_prov_all_fields(project):
+    """All provenance fields type-checked in promotion_rates (R57 F3)."""
+    import pytest
+
+    from wisdom.bench.metrics import promotion_rates
+
+    log, tid, rung = _promote_setup(project)
+    _corrupt_vjson(
+        log, "e='fact:port'",
+        '{"channel":"user_message","harness_id":["x"],'
+        '"session_id":"s","actor":"a","source_ref":null}',
+        col="provenance")
+    with pytest.raises(ValueError):
+        promotion_rates(log)
+    log.close()
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

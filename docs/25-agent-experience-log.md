@@ -2163,3 +2163,33 @@ TDD-first:
 - Measure/promotion provenance field-type checks (typed errors);
   bench/MCP stored-JSON strict hooks propagated.
 610 tests green.
+
+
+## 2026-12-26 — Round-58 re-review: PARTIAL 0 P1; independence semantics spec-literal
+
+**What happened.** Fifty-eighth review of 1cb71eb: PARTIAL, 0 P0 /
+0 P1 / 4 P2 / 1 P3 — third consecutive P1-free round. Parent
+re-ran all probes verbatim first: None-vs-sourced corroboration
+minted belief same-harness; corrupt harness_id short-circuited
+when source_refs differed; idempotency '{}'/NaN responses leaked
+raw KeyError/NaN receipts; export envelope 1e999 crashed raw at
+canonicalization; surrogate datom ids crashed the resolve bind;
+promotion_rates silently accepted harness-corrupt provenance.
+Disposition (F1, R-2): spec §8.3/§8.10(a) both-non-null prevails
+over the two pinned old-semantics tests (updated to both-non-null
+independence with rationale recorded here); both independence
+guards now evaluate before any disjunction. Class fixes:
+
+- _prov_independent shared by _corroborated + _corroboration_map:
+  (both source_refs non-null and different) OR different harness,
+  guards evaluated unconditionally first.
+- Idempotency stored responses strict-parsed + receipt-shape
+  validated (tx_seq int ≥1, tx_digest non-empty, datom_ids
+  list-of-str) → STORAGE.
+- Export: strict envelope parse, digest non-empty str, envelope
+  tx_seq must match row, datom ids encodable + same-tx + unique,
+  canonical emission wrapped → STORAGE.
+- plain_v plaintext strict-parsed → STORAGE; legacy migration
+  strict loads; verify_chain type-guards envelope/digest.
+- promotion_rates all-field provenance scan (ValueError family).
+615 tests green.

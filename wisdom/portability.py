@@ -251,7 +251,7 @@ def export_log(log, out_dir):
             (_snap_seq,)
         ):
             _last_digest = digest
-            if not isinstance(digest, str):
+            if not isinstance(digest, str) or not digest:
                 raise WisdomError(
                     STORAGE,
                     "corrupt tx envelope in export: digest malformed")
@@ -271,6 +271,20 @@ def export_log(log, out_dir):
                 raise WisdomError(
                     STORAGE,
                     "corrupt tx envelope in export: datoms malformed")
+            if not isinstance(envelope.get("tx_seq"), int) \
+                    or isinstance(envelope.get("tx_seq"), bool) \
+                    or envelope.get("tx_seq") != tx_seq:
+                raise WisdomError(
+                    STORAGE,
+                    "corrupt tx envelope in export: tx_seq mismatch")
+            for _did_chk in _edat:
+                try:
+                    _did_chk.encode("utf-8")
+                except UnicodeEncodeError as err:
+                    raise WisdomError(
+                        STORAGE,
+                        "corrupt tx envelope in export: "
+                        "datom id malformed") from err
             if len(set(_edat)) != len(_edat):
                 raise WisdomError(
                     STORAGE,

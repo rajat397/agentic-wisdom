@@ -530,6 +530,18 @@ def _loads_stored(text, label="stored value"):
         raise WisdomError(STORAGE, f"corrupt {label}: {err}") from err
 
 
+def _prov_independent(prov_a, prov_b):
+    """Spec 8.3 independence (R57 F1): both source_refs non-null and
+    different, or different harnesses. Both guards evaluate first, so
+    corrupt values are STORAGE, never short-circuited aliases."""
+    _sa = _prov_source_ref(prov_a)
+    _sb = _prov_source_ref(prov_b)
+    _ha = _prov_harness_id(prov_a)
+    _hb = _prov_harness_id(prov_b)
+    return ((_sa is not None and _sb is not None and _sa != _sb)
+            or _ha != _hb)
+
+
 def _prov_harness_id(prov):
     """Provenance harness_id as a non-empty string (R56 F1): corrupt
     values are STORAGE, never an independence-check alias."""
@@ -779,9 +791,7 @@ def _corroboration_map(log, candidates, eff, retracted, superseded,
                 _qual = False
                 if (_vtext2 == _cvtext
                         and trust_rank(eff.get(_did2, _trust2)) >= _sys_rank
-                        and (_prov_source_ref(_prov2) != _csr
-                             or _prov_harness_id(_prov2)
-                             != _prov_harness_id(_c["provenance"]))):
+                        and _prov_independent(_prov2, _c["provenance"])):
                     _qual = True  # (a) mirrors _corroborated: effective >= system
                 if (_ga2 in ("wisdom.rung", "wisdom.owner")
                         and eff.get(_did2, _trust2) == "user"
@@ -1349,8 +1359,7 @@ def _corroborated(log, target_id, content, provenance, eff=None):
         if other.get("v") != content.get("v"):
             continue
         prov = _loads_obj(ptext, "provenance")
-        if (_prov_source_ref(prov) != _prov_source_ref(provenance)
-                or _prov_harness_id(prov) != _prov_harness_id(provenance)):
+        if _prov_independent(prov, provenance):
             return True
     return False
 

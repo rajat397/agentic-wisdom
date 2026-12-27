@@ -382,12 +382,12 @@ def _promotion_rates_impl(log):
             raise ValueError(f"corrupt provenance: {err}") from err
         if not isinstance(_pv, dict):
             raise ValueError("corrupt provenance: not an object")
+        for _fld in ("channel", "harness_id", "session_id", "actor",
+                     "source_ref"):
+            _fv = _pv.get(_fld)
+            if _fv is not None and not isinstance(_fv, str):
+                raise ValueError(f"corrupt provenance field {_fld}")
         ch = _pv.get("channel")
-        if ch is not None and not isinstance(ch, str):
-            raise ValueError("corrupt provenance: channel malformed")
-        _sr = _pv.get("source_ref")
-        if _sr is not None and not isinstance(_sr, str):
-            raise ValueError("corrupt provenance: source_ref malformed")
         if ch == "user_correction" and e in promoted_entities:
             corrective_entities.add(e)
     for did, vtext in log.conn.execute(
