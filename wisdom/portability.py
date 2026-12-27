@@ -217,11 +217,20 @@ def export_log(log, out_dir):
         _holds.sort()
         _redacted_ids = set()
         _ref_all = set()
-        for _did2, _vtext, _cbody in log.conn.execute(
-                "SELECT id, CAST(v_json AS BLOB), CAST(content AS BLOB) FROM datom WHERE op='retract'"
+        for _did2, _vtext, _cbody, _cop2 in log.conn.execute(
+                "SELECT id, CAST(v_json AS BLOB), CAST(content AS BLOB), CAST(op AS BLOB) FROM datom WHERE op='retract'"
                 " AND tx_seq <= ?", (_snap_seq,)):
             try:
-                _rv = log.plain_content(_cbody, _did2, _vtext).get("v")
+                _rcont = log.plain_content(_cbody, _did2, _vtext)
+                log.verify_datom_identity(
+                    _did2, _rcont, _vtext, ops=("retract",))
+                if _rcont.get("op") != "retract" \
+                        or _decode_text(_cop2, "op") != "retract":
+                    raise WisdomError(
+                        STORAGE,
+                        "tombstone column/content op mismatch"
+                        " in export scan")
+                _rv = _rcont.get("v")
             except WisdomError:
                 raise
             except Exception as err:
@@ -233,11 +242,20 @@ def export_log(log, out_dir):
                     STORAGE,
                     "corrupt tombstone in export scan: "
                     "retract target malformed")
-        for _did9, _vtext, _cbody in log.conn.execute(
-                "SELECT id, CAST(v_json AS BLOB), CAST(content AS BLOB) FROM datom WHERE op='redact' AND tx_seq <= ?",
+        for _did9, _vtext, _cbody, _cop9 in log.conn.execute(
+                "SELECT id, CAST(v_json AS BLOB), CAST(content AS BLOB), CAST(op AS BLOB) FROM datom WHERE op='redact' AND tx_seq <= ?",
                 (_snap_seq,)):
             try:
-                _pv9 = log.plain_content(_cbody, _did9, _vtext).get("v")
+                _rcont9 = log.plain_content(_cbody, _did9, _vtext)
+                log.verify_datom_identity(
+                    _did9, _rcont9, _vtext, ops=("redact",))
+                if _rcont9.get("op") != "redact" \
+                        or _decode_text(_cop9, "op") != "redact":
+                    raise WisdomError(
+                        STORAGE,
+                        "tombstone column/content op mismatch"
+                        " in export scan")
+                _pv9 = _rcont9.get("v")
             except WisdomError:
                 raise
             except Exception as _err:
@@ -265,8 +283,9 @@ def export_log(log, out_dir):
         _last_digest = "GENESIS"
         _prev_expected = "GENESIS"
         _expected_seq = 1
-        for (tx_seq, envelope_raw, digest_raw) in log.conn.execute(
-            "SELECT tx_seq, CAST(envelope AS BLOB), CAST(tx_digest AS BLOB)"
+        for (tx_seq, envelope_raw, digest_raw, _txcol) in log.conn.execute(
+            "SELECT tx_seq, CAST(envelope AS BLOB), CAST(tx_digest AS BLOB),"
+            " CAST(tx_time AS BLOB)"
             " FROM tx WHERE tx_seq <= ? ORDER BY tx_seq",
             (_snap_seq,)
         ):
@@ -322,6 +341,11 @@ def export_log(log, out_dir):
                 raise WisdomError(
                     STORAGE,
                     "corrupt tx envelope in export: malformed tx_time")
+            if _parse_ts(_decode_text(_txcol, "tx_time")) != _parse_ts(_ett):
+                raise WisdomError(
+                    STORAGE,
+                    "corrupt tx envelope in export: "
+                    "tx_time column/envelope mismatch")
             if isinstance(envelope.get("tx_seq"), bool) \
                     or envelope.get("tx_seq") != _expected_seq:
                 raise WisdomError(
@@ -469,7 +493,7 @@ def export_log(log, out_dir):
                         "corrupt tx envelope in export: "
                         "datom missing or cross-tx")
                 (ctext,) = (_row[0],)
-                content = log.plain_content(ctext, did)
+                content = log.plain_content(ctext, did, _row[8])
                 if _decode_text(_row[2], "entity") != content.get("e") \
                         or _decode_text(_row[3], "attribute") \
                         != content.get("a") \

@@ -153,8 +153,6 @@ def _dead_sets(log):
     for did, vtext, _cbody, _ce2, _ca2, _cop2 in log.conn.execute(
             "SELECT id, CAST(v_json AS BLOB), CAST(content AS BLOB), CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB) FROM datom WHERE a='wisdom.supersedes'"
             " AND op='assert'"):
-        if did in retracted:
-            continue
         try:
             _cont = log.plain_content(_cbody, did, vtext)
             v = _cont.get("v")
@@ -164,6 +162,8 @@ def _dead_sets(log):
                     or _decode_text(_cop2, "op") != "assert" \
                     or _cont.get("op") != "assert":
                 raise ValueError("supersedes column/content mismatch")
+            if did in retracted:
+                continue  # verified above, then excluded (R71 F6)
         except ValueError:
             raise
         except Exception as err:
@@ -241,7 +241,8 @@ def _canonical_projections_impl(log):
                 or _vt_d != c.get("valid_to") \
                 or _decode_text(_ce2, "entity") != c.get("e") \
                 or _decode_text(_ca2, "attribute") != c.get("a") \
-                or _decode_text(_cop2, "op") != "assert":
+                or _decode_text(_cop2, "op") != "assert" \
+                or c.get("op") != "assert":
             raise ValueError("column/content mismatch in canonical rows")
         rows.append({
             "id": did, "e": c.get("e"), "a": c.get("a"), "v": c.get("v"),
@@ -328,6 +329,8 @@ def _baseline_deliveries_impl(log, queries):
             "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE op='assert'"):
         c = log.plain_content(ctext, did, _vj2)
         _verify_b(log, did, c, _vj2)
+        if c.get("op") != "assert":
+            raise ValueError("baseline column/content op mismatch")
         v = c.get("v")
         if isinstance(v, str):
             text = v

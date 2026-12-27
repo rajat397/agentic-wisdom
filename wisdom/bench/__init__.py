@@ -185,7 +185,8 @@ def run_scenario(scenario, project_dir, now=None, session="session:bench",
                     log.verify_datom_identity(did, c, _vj2)
                 except WisdomError as err:
                     raise ValueError(str(err)) from err
-                if c.get("trust") != trust:
+                if c.get("trust") != trust \
+                        or c.get("op") != "assert":
                     raise ValueError("baseline column/content mismatch")
                 try:
                     _hay = canonical_bytes(c).decode("utf-8").lower()

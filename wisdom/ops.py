@@ -641,8 +641,6 @@ def _load_supersedes(log, skip_ids=frozenset(), max_seq=None):
             + (" AND tx_seq <= ?" if max_seq is not None else "")
             + " ORDER BY tx_seq", (() if max_seq is None else (max_seq,))):
         _did, _ctext, _vtext, _seq = _row[0], _row[1], _row[2], _row[3]
-        if _did in skip_ids:
-            continue
         _cont = log.plain_content(_ctext, _did, _vtext)
         if _decode_text(_row[4], "entity") != _cont.get("e") \
                 or _decode_text(_row[5], "attribute") != _cont.get("a") \
@@ -656,6 +654,8 @@ def _load_supersedes(log, skip_ids=frozenset(), max_seq=None):
                                    _loads_obj(_row[10], "provenance")):
             raise WisdomError(STORAGE, "supersedes column/content mismatch")
         log.verify_datom_identity(_did, _cont, _vtext)
+        if _did in skip_ids:
+            continue  # verified above, then excluded (R71 F6)
         _sv = _cont.get("v")
         if not isinstance(_sv, list) or not all(
                 isinstance(x, str) for x in _sv):
@@ -676,6 +676,21 @@ def _dead_and_superseded(log):
     superseded = set()
     for _sdid, _sseq, _targets in _load_supersedes(log, skip_ids=dead):
         superseded.update(_targets)
+    # Assert-space sweep (R71 F1 inverse): a tombstone flipped to column
+    # op='assert' leaves every op-filtered scan; its content still says
+    # retract/redact. Content op must match the column everywhere.
+    for _did, _vtext, _cbody in log.conn.execute(
+            "SELECT id, CAST(v_json AS BLOB), CAST(content AS BLOB)"
+            " FROM datom WHERE op='assert'"):
+        try:
+            _cont = log.plain_content(_cbody, _did, _vtext)
+        except WisdomError:
+            continue  # corrupt row: per-target loaders deny/STORAGE it
+        log.verify_datom_identity(
+            _did, _cont, _vtext, ops=("assert", "retract", "redact"))
+        if _cont.get("op") != "assert":
+            raise WisdomError(
+                STORAGE, "assert column/content op mismatch")
     return dead, superseded
 
 
@@ -739,6 +754,14 @@ def _verified_tombstone(log, did, ctext_b, vtext_b, op):
     content = log.plain_content(ctext_b, did, vtext_b)
     log.verify_datom_identity(did, content, vtext_b,
                               ops=("assert", "retract", "redact"))
+    _op_row = log.conn.execute(
+        "SELECT CAST(op AS BLOB) FROM datom WHERE id = ?", (did,)).fetchone()
+    if _op_row is None:
+        raise WisdomError(STORAGE, "corrupt tombstone row missing")
+    _col_op = _decode_text(_op_row[0], "op")
+    if content.get("op") != _col_op or _col_op != op:
+        raise WisdomError(
+            STORAGE, "tombstone column/content op mismatch")
     return _tombstone_target(content.get("v"), op)
 
 
@@ -1226,7 +1249,7 @@ def recall(log, req, now=None, record_delivery=True):
     _sel_k = set(query.get("kinds") or [])
     _sel_r = set(query.get("rungs") or [])
     for did, content_text, trust, prov_text, tx_seq, bm25, _ce2, _ca2, _cop2, _cvf2, _cvt2, _vj2 in rows:
-        if did in retracted or (as_of_seq is not None and tx_seq > as_of_seq):
+        if as_of_seq is not None and tx_seq > as_of_seq:
             continue
         if watermark is not None and tx_seq > watermark:
             continue  # cursor snapshot: newer writes wait for a fresh query
@@ -1249,6 +1272,8 @@ def recall(log, req, now=None, record_delivery=True):
                 != content.get("valid_to"):
             raise WisdomError(
                 STORAGE, "column/content mismatch")
+        if did in retracted:
+            continue  # dead rows verified above, then excluded (R71 F6)
         if (_include or {}).get("summaries") is False and (
                 content.get("derived_summary")
                 or str(content.get("a", "")) == "wisdom.summary"
@@ -1526,6 +1551,9 @@ def record_outcome(log, session_id, datom_ids, decision_id, outcome):
         raise WisdomError(TARGET_NOT_FOUND, decision_id)
     _dcontent = log.plain_content(_drow[0], decision_id, _drow[1])
     log.verify_datom_identity(decision_id, _dcontent, _drow[1])
+    if _dcontent.get("op") != "assert":
+        raise WisdomError(STORAGE,
+                          "decision column/content op mismatch")
     if _dcontent.get("a") != "wisdom.decision.text":
         raise WisdomError(INVALID_REQUEST,
                           "decision_id does not name a decision record")
@@ -2261,6 +2289,7 @@ def ttl_sweep(log, now=None):
         _tcont = log.plain_content(_tcont_b, did, _tvj)
         log.verify_datom_identity(did, _tcont, _tvj)
         if _tcont.get("e") != e or _tcont.get("a") != a \
+                or _tcont.get("op") != "assert" \
                 or _tcont.get("valid_to") != vt:
             raise WisdomError(
                 STORAGE, "ttl column/content mismatch")

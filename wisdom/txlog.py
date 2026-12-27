@@ -574,17 +574,44 @@ class TxLog:
         self.conn.execute("VACUUM")
 
     def _envelope_obj(self, tx_seq):
-        """Parsed tx envelope (cached per instance; envelopes immutable)."""
+        """Parsed tx envelope, digest-verified (R71 F2).
+
+        Cache keyed by the stored digest: an envelope UPDATE orphaning the
+        digest (or a recomputed digest) misses the cache and re-verifies.
+        """
         _cache = getattr(self, "_env_cache", None)
         if _cache is None:
             _cache = self._env_cache = {}
-        if tx_seq in _cache:
-            return _cache[tx_seq]
+        _drow = self.conn.execute(
+            "SELECT CAST(tx_digest AS BLOB) FROM tx WHERE tx_seq = ?",
+            (tx_seq,)).fetchone()
+        if _drow is None:
+            raise WisdomError(STORAGE, "corrupt tx row missing")
+        _digest_now = _decode_text(_drow[0], "tx digest")
+        _hit = _cache.get(tx_seq)
+        if _hit is not None and _hit[0] == _digest_now:
+            return _hit[1]
         row = self.conn.execute(
-            "SELECT CAST(envelope AS BLOB) FROM tx WHERE tx_seq = ?",
+            "SELECT CAST(envelope AS BLOB), CAST(tx_digest AS BLOB)"
+            " FROM tx WHERE tx_seq = ?",
             (tx_seq,)).fetchone()
         if row is None:
             raise WisdomError(STORAGE, "corrupt tx row missing")
+        _raw_env = row[0]
+        if isinstance(_raw_env, (bytes, bytearray)):
+            _raw_bytes = bytes(_raw_env)
+        elif isinstance(_raw_env, str):
+            try:
+                _raw_bytes = _raw_env.encode("utf-8")
+            except UnicodeEncodeError as err:
+                raise WisdomError(
+                    STORAGE, "corrupt tx envelope: unencodable") from err
+        else:
+            raise WisdomError(STORAGE, "corrupt tx envelope: bad type")
+        _digest_col = _decode_text(row[1], "tx digest")
+        if _digest_bytes(_raw_bytes) != _digest_col:
+            raise WisdomError(
+                STORAGE, "tx envelope digest mismatch")
         _env_text = _decode_text(row[0], "tx envelope")
         try:
             _env = json.loads(_env_text,
@@ -597,7 +624,7 @@ class TxLog:
             raise WisdomError(STORAGE,
                               "corrupt tx envelope: not an object")
         _assert_no_surrogates(_env, "tx envelope")
-        _cache[tx_seq] = _env
+        _cache[tx_seq] = (_digest_col, _env)
         return _env
 
     def _envelope_tx_time(self, tx_seq):
@@ -1216,6 +1243,11 @@ class TxLog:
                     _rcont = self.plain_content(_cbody, _did2, _vtext)
                     self.verify_datom_identity(
                         _did2, _rcont, _vtext, ops=("retract", "redact"))
+                    if _rcont.get("op") != _decode_text(_op2, "op"):
+                        raise WisdomError(
+                            STORAGE,
+                            "tombstone column/content op mismatch"
+                            " in rebuild")
                     _v = _rcont.get("v")
                 except WisdomError:
                     raise
@@ -1251,6 +1283,10 @@ class TxLog:
                     continue  # purged views never resurrect erased payloads (11.3)
                 _rcont = self.plain_content(content_text, did, _rvj)
                 self.verify_datom_identity(did, _rcont, _rvj)
+                if _rcont.get("op") != "assert":
+                    raise WisdomError(
+                        STORAGE,
+                        "assert column/content op mismatch in rebuild")
                 self.conn.execute(
                     "INSERT INTO fts_doc (datom_id, text) VALUES (?,?)",
                     (did, _search_text(_rcont)),
