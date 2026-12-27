@@ -322,10 +322,13 @@ def _read_resource(log, uri):
         # envelope-only tamper must not serve a pre-tamper manifest (R72 F10).
         import hashlib as _hl
         _sig = _hl.sha256()
-        for (_eb,) in log.conn.execute(
-                "SELECT CAST(envelope AS BLOB) FROM tx ORDER BY tx_seq"):
-            _sig.update(bytes(_eb) if isinstance(
-                _eb, (bytes, bytearray)) else str(_eb).encode("utf-8"))
+        for (_eb, _db, _pb) in log.conn.execute(
+                "SELECT CAST(envelope AS BLOB), CAST(tx_digest AS BLOB),"
+                " CAST(prev_tx AS BLOB) FROM tx ORDER BY tx_seq"):
+            for _part in (_eb, _db, _pb):
+                _sig.update(bytes(_part) if isinstance(
+                    _part, (bytes, bytearray)) else str(_part).encode("utf-8"))
+                _sig.update(b"\x01")
             _sig.update(b"\x00")
         _head = _sig.hexdigest()
         _cached = _EXPORT_CACHE.get(_head)

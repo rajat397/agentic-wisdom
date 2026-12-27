@@ -8583,3 +8583,160 @@ def test_mcp_tombstone_forgery_storage(project):
         _read_resource(log, f"wisdom://{pid}/datom/{_rid}")
     assert ei.value.code == "WISDOM_E_STORAGE"
     log.close()
+
+
+def test_dead_corroborator_flip_storage(project):
+    """Trust-column flip on retracted corroborator is STORAGE (R73 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit, forget
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    a = checkpoint(log, {**_valid_env("a1"), "boundary": "stop",
+                         "channel": "assistant_output", "source_ref": "s1",
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080"}]}, now=NOW)
+    b = checkpoint(log, {**_valid_env("b1"), "boundary": "stop",
+                         "channel": "system_prompt", "source_ref": "s2",
+                         "harness": {"id": "other-harness", "version": "1"},
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080"}]}, now=NOW)
+    aid, bid = a["accepted"][0], b["accepted"][0]
+    forget(log, {**_valid_env("f1"), "mode": "expire",
+                 "reason_code": "user_request",
+                 "authorization": {"principal": "user:o", "role": "owner"},
+                 "selectors": {"datom_ids": [bid]}}, now=NOW)
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE datom SET trust='assistant' WHERE id=?", (bid,))
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        commit(log, {**_valid_env("c1"), "action": "promote",
+                     "targets": [aid], "target_rung": "belief",
+                     "rationale": "r"}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_dead_endorse_flip_storage(project):
+    """Trust flip on retracted endorse row is STORAGE at recall (R73 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, endorse, forget, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "assistant_output",
+                         "observations": [{"e": "fact:victim",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "victim fact"}]}, now=NOW)
+    victim = s["accepted"][0]
+    log.conn.execute(
+        "INSERT OR REPLACE INTO imported_datoms (datom_id, imported_at)"
+        " VALUES (?, '2026-01-01T00:00:00.000000Z')", (victim,))
+    log.conn.commit()
+    endorse(log, {**_valid_env("e1"), "principal": "user:o",
+                  "role": "owner", "targets": [victim]}, now=NOW)
+    erow = log.conn.execute(
+        "SELECT id FROM datom WHERE a='wisdom.trust.endorse'").fetchone()[0]
+    forget(log, {**_valid_env("f1"), "mode": "expire",
+                 "reason_code": "user_request",
+                 "authorization": {"principal": "user:o", "role": "owner"},
+                 "selectors": {"datom_ids": [erow]}}, now=NOW)
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE datom SET trust='assistant' WHERE id=?", (erow,))
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r1"),
+                     "query": {"entities": ["fact:victim"]},
+                     "tier": "on_demand", "budget": {"max_tokens": 4000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_forget_canary_corrupt_storage(project):
+    """Corrupt canary-hit value is STORAGE, not silent absent (R73 F5)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, forget
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:victim",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "sharedcanarytext victim"},
+                                          {"e": "fact:other",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "sharedcanarytext other"}]},
+                   now=NOW)
+    victim, other = s["accepted"]
+    _corrupt_vjson(log, "id=?", _json.dumps({"enc": "00"}), params=(other,))
+    with pytest.raises(WisdomError) as ei:
+        forget(log, {**_valid_env("f1"), "mode": "expire",
+                     "reason_code": "user_request",
+                     "authorization": {"principal": "user:o", "role": "owner"},
+                     "selectors": {"datom_ids": [victim]}}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_idempotent_replay_linkage_storage(project):
+    """Replay with forged prev_tx + recomputed digest is STORAGE (R73 F3)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.canonical import canonical_bytes
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog, tx_digest
+
+    log = TxLog.open(project)
+    req = {**_valid_env("seed"), "boundary": "stop",
+           "channel": "user_message",
+           "observations": [{"e": "fact:x", "a": "wisdom.fact.claim",
+                             "v": "linkage fact"}]}
+    checkpoint(log, req, now=NOW)
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='tx'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    _env = _json.loads(log.conn.execute(
+        "SELECT CAST(envelope AS BLOB) FROM tx WHERE tx_seq=1"
+    ).fetchone()[0].decode("utf-8"))
+    _env["prev_tx"] = "sha256:" + "ab" * 32
+    _new_digest = tx_digest(_env)
+    log.conn.execute(
+        "UPDATE tx SET envelope=?, tx_digest=? WHERE tx_seq=1",
+        (canonical_bytes(_env).decode("utf-8"), _new_digest))
+    _resp = _json.loads(log.conn.execute(
+        "SELECT CAST(response_json AS BLOB) FROM idempotency"
+    ).fetchone()[0].decode("utf-8"))
+    _resp["tx_digest"] = _new_digest
+    log.conn.execute(
+        "UPDATE idempotency SET response_json=?",
+        (_json.dumps(_resp),))
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        checkpoint(log, req, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()

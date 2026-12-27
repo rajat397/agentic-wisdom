@@ -529,6 +529,9 @@ def _promotion_rates_impl(log):
         if e in promoted_entities:
             corrective_entities.add(e)
     _dead_pr = _dead_prom
+    # plain_v loops below rely on _dead_sets (called at function entry)
+    # having verified every tombstone/supersedes row in this same call —
+    # do not reorder without re-verifying here (R73 F4).
     for did, vtext in log.conn.execute(
             "SELECT id, CAST(v_json AS BLOB) FROM datom WHERE a='wisdom.supersedes'"
             " AND op='assert'"):

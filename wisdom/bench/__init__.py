@@ -179,7 +179,7 @@ def run_scenario(scenario, project_dir, now=None, session="session:bench",
                 except WisdomError as err:
                     raise ValueError(str(err)) from err
                 if did in seen:
-                    continue
+                    continue  # seen is populated only post-verify below (R73 F4)
                 c = log.plain_content(content, did, _vj2)
                 try:
                     log.verify_datom_identity(did, c, _vj2)

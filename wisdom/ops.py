@@ -814,12 +814,7 @@ def effective_trusts(log, as_of_seq=None):
     ):
         dtrust = _decode_text(dtrust, "trust")
         dop = _decode_text(dop, "op")
-        if dop != "assert" or dtrust != "user" or did_ in imported or did_ in retracted:
-            continue
         if as_of_seq is not None and tseq > as_of_seq:
-            continue
-        envelope = log._envelope_obj(tseq)
-        if envelope.get("op") != "endorse" or "parent_tx" in envelope:
             continue
         c = log.plain_content(ctext, did_, _vj2)
         log.verify_datom_identity(did_, c, _vj2)
@@ -838,6 +833,12 @@ def effective_trusts(log, as_of_seq=None):
                                    _loads_obj(_cprov2, "provenance")):
             raise WisdomError(
                 STORAGE, "endorsement column/content mismatch")
+        if dop != "assert" or dtrust != "user" or did_ in imported \
+                or did_ in retracted:
+            continue  # verified above, then excluded (R73 F1)
+        envelope = log._envelope_obj(tseq)
+        if envelope.get("op") != "endorse" or "parent_tx" in envelope:
+            continue
         if prov.get("channel") != "user_message":
             continue
         value = c.get("v")
@@ -865,8 +866,6 @@ def _source_checks(log, eff, retracted, superseded, as_of_seq, watermark):
             " CAST(d.provenance AS BLOB) FROM datom d"
             " JOIN tx t ON t.tx_seq = d.tx_seq"
             " WHERE d.a='wisdom.source.check' AND d.op='assert'"):
-        if _cid in retracted or _cid in superseded:
-            continue
         if as_of_seq is not None and _cseq > as_of_seq:
             continue
         if watermark is not None and _cseq > watermark:
@@ -874,8 +873,6 @@ def _source_checks(log, eff, retracted, superseded, as_of_seq, watermark):
         _ctrust = _decode_text(_ctrust, "trust")
         _tt3 = _decode_text(_tt3, "tx_time")
         log._envelope_tx_time(_cseq)
-        if trust_rank(eff.get(_cid, _ctrust)) < _sys_rank:
-            continue  # below-system check datoms mint nothing (8.10 exclusions)
         _ccont = log.plain_content(_ccont_b, _cid, _vtext3)
         log.verify_datom_identity(_cid, _ccont, _vtext3)
         _cprov = _loads_obj(_cprov2, "provenance")
@@ -900,6 +897,10 @@ def _source_checks(log, eff, retracted, superseded, as_of_seq, watermark):
         if not _same_cv:
             raise WisdomError(
                 STORAGE, "source-check column/content mismatch")
+        if _cid in retracted or _cid in superseded:
+            continue  # verified above, then excluded (R73 F1)
+        if trust_rank(eff.get(_cid, _ctrust)) < _sys_rank:
+            continue  # below-system check datoms mint nothing (8.10 exclusions)
         if (isinstance(_cv, dict) and _cv.get("ok") is True
                 and isinstance(_cv.get("source_ref"), str)):
             _ref = _cv["source_ref"]
@@ -964,7 +965,7 @@ def _corroboration_map(log, candidates, eff, retracted, superseded,
             for _ga in ("wisdom.rung", "wisdom.owner"):
                 _groups += [(_ga, _g) for _g in _by_ea.get((_ce, _ga), [])]
             for _ga2, (_did2, _vtext2, _trust2, _prov2, _tt2, _seq2) in _groups:
-                if _did2 == _c["did"] or _did2 in retracted or _did2 in superseded:
+                if _did2 == _c["did"]:
                     continue
                 if as_of_seq is not None and _seq2 > as_of_seq:
                     continue  # corroboration is a pure function of the prefix
@@ -988,6 +989,8 @@ def _corroboration_map(log, candidates, eff, retracted, superseded,
                         or _ccont.get("trust") != _trust2:
                     raise WisdomError(
                         STORAGE, "corroborator column/content mismatch")
+                if _did2 in retracted or _did2 in superseded:
+                    continue  # verified above, then excluded (R73 F1)
                 try:
                     _same_v2 = _canon_bytes(_ccont.get("v")) \
                         == _vtext2.encode("utf-8")
@@ -1645,8 +1648,7 @@ def _corroborated(log, target_id, content, provenance, eff=None):
         (content["e"], content["a"]),
     ):
         trust = _decode_text(trust, "trust")
-        if did == target_id or did in _dead_c or did in _superseded_c \
-                or trust_rank(eff.get(did, trust)) < trust_rank("system"):
+        if did == target_id:
             continue
         other = log.plain_content(ctext, did, _vj2)
         log.verify_datom_identity(did, other, _vj2)
@@ -1658,6 +1660,9 @@ def _corroborated(log, target_id, content, provenance, eff=None):
         if other.get("trust") != _decode_text(trust, "trust"):
             raise WisdomError(
                 STORAGE, "trust column/content mismatch")
+        if did in _dead_c or did in _superseded_c \
+                or trust_rank(eff.get(did, trust)) < trust_rank("system"):
+            continue  # verified above, then excluded (R73 F1)
         if _decode_text(_ce2, "entity") != other.get("e") \
                 or _decode_text(_ca2, "attribute") != other.get("a") \
                 or _decode_text(_cop2, "op") != content.get("op"):
@@ -1718,7 +1723,7 @@ def _live_conflict(log, content, exclude_id=None):
         "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB), CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE e = ? AND a = ? AND op = 'assert'",
         (content["e"], content["a"]),
     ):
-        if did == exclude_id or did in dead or did in superseded:
+        if did == exclude_id:
             continue
         other = log.plain_content(ctext, did, _vj2)
         log.verify_datom_identity(did, other, _vj2)
@@ -1736,6 +1741,8 @@ def _live_conflict(log, content, exclude_id=None):
         if other.get("trust") != _decode_text(_trust_b, "trust"):
             raise WisdomError(
                 STORAGE, "trust column/content mismatch")
+        if did in dead or did in superseded:
+            continue  # verified above, then excluded (R73 F1)
         if _canon_bytes(other.get("v")) != _canon_bytes(content.get("v")):
             return True
     return False
@@ -2600,6 +2607,8 @@ def forget(log, req, now=None):
                     continue
                 try:
                     _same = canonical_bytes(log.plain_v(_loads_stored(_hv[0]), _hid)) == canonical_bytes(_content.get("v"))
+                except WisdomError:
+                    raise  # corrupt canary value is STORAGE, not absent (R73 F5)
                 except Exception:
                     _same = False
                 if not _same:

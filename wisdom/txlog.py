@@ -576,8 +576,11 @@ class TxLog:
     def _envelope_obj(self, tx_seq):
         """Parsed tx envelope, digest- and link-verified (R71 F2, R72 F2).
 
-        Cache keyed by the stored digest: an envelope UPDATE orphaning the
-        digest (or a recomputed digest) misses the cache and re-verifies.
+        Cache keyed by the stored digest: a recomputed-digest UPDATE
+        misses and re-verifies; an envelope-bytes-only flip with the digest
+        column unchanged returns the cached verified parse on a warm
+        instance (fail-closed: pre-flip semantics, R72 F3 pin) and
+        STORAGEs on a cold one.
         Local linkage: envelope tx_seq/prev_tx match the chain neighbors
         and the prev_tx column; the next envelope (if any) must point back.
         Full-prefix chain verification remains verify_chain/export duty;
@@ -629,7 +632,7 @@ class TxLog:
                               "corrupt tx envelope: not an object")
         _assert_no_surrogates(_env, "tx envelope")
         _es = _env.get("tx_seq")
-        if isinstance(_es, bool) or _es != tx_seq:
+        if type(_es) is not int or _es != tx_seq:
             raise WisdomError(
                 STORAGE, "tx envelope tx_seq mismatch")
         _eprev = _env.get("prev_tx")
@@ -1108,6 +1111,13 @@ class TxLog:
                             STORAGE,
                             "corrupt idempotency response: "
                             "digest mismatch")
+                    # Linkage (R73 F3): parent/forward chain must verify
+                    _env_v = self._envelope_obj(_stored["tx_seq"])
+                    if _env_v.get("datoms") != _stored["datom_ids"]:
+                        raise WisdomError(
+                            STORAGE,
+                            "corrupt idempotency response: "
+                            "datom_ids mismatch")
                     self.conn.rollback()
                     return _stored
             # A datom id already in the log makes the append a no-op: identity is
