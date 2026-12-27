@@ -24,6 +24,7 @@ from .errors import (
     PROMOTION_DENIED,
     TARGET_NOT_FOUND,
     SECRET_BLOCKED,
+    STORAGE,
     TRUST_ESCALATION,
     UNAUTHORIZED,
     WisdomError,
@@ -506,6 +507,21 @@ def imported_ids(log):
     }
 
 
+def _tombstone_target(v):
+    """Resolved erasure target of a retract/redact tombstone value (R48 F3):
+    corrupt shapes are STORAGE, never raw unhashable crashes downstream."""
+    if isinstance(v, str):
+        return v or None
+    if isinstance(v, dict):
+        oid = v.get("original_id")
+        if oid is None:
+            return None
+        if not isinstance(oid, str):
+            raise WisdomError(STORAGE, "corrupt tombstone target")
+        return oid or None
+    raise WisdomError(STORAGE, "corrupt tombstone target")
+
+
 def effective_trusts(log, as_of_seq=None):
     """Map datom id -> effective class, for datoms whose recorded class is capped.
 
@@ -520,10 +536,11 @@ def effective_trusts(log, as_of_seq=None):
     retracted = set()
     for _did, vtext, tseq in log.conn.execute("SELECT id, v_json, tx_seq FROM datom WHERE op='retract'"):
         if as_of_seq is None or tseq <= as_of_seq:
-            retracted.add(log.plain_v(json.loads(vtext), _did))
+            _tt = _tombstone_target(log.plain_v(json.loads(vtext), _did))
+            if _tt:
+                retracted.add(_tt)
     for _did, vtext, tseq in log.conn.execute("SELECT id, v_json, tx_seq FROM datom WHERE op='redact'"):
-        _pv = log.plain_v(json.loads(vtext), _did)
-        original = _pv.get("original_id") if isinstance(_pv, dict) else None
+        original = _tombstone_target(log.plain_v(json.loads(vtext), _did))
         if original and (as_of_seq is None or tseq <= as_of_seq):
             retracted.add(original)
     endorsements = {}
@@ -784,10 +801,11 @@ def recall(log, req, now=None, record_delivery=True):
     retracted = set()
     for _did, vtext, tseq in log.conn.execute("SELECT id, v_json, tx_seq FROM datom WHERE op='retract'"):
         if as_of_seq is None or tseq <= as_of_seq:
-            retracted.add(log.plain_v(json.loads(vtext), _did))
+            _tt = _tombstone_target(log.plain_v(json.loads(vtext), _did))
+            if _tt:
+                retracted.add(_tt)
     for _did, vtext, tseq in log.conn.execute("SELECT id, v_json, tx_seq FROM datom WHERE op='redact'"):
-        _pv = log.plain_v(json.loads(vtext), _did)
-        original = _pv.get("original_id") if isinstance(_pv, dict) else None
+        original = _tombstone_target(log.plain_v(json.loads(vtext), _did))
         if original and (as_of_seq is None or tseq <= as_of_seq):
             retracted.add(original)
     rungs = {}
@@ -1741,10 +1759,9 @@ def ttl_sweep(log, now=None):
             raise
         except Exception:
             continue
-        if isinstance(v, str):
-            dead.add(v)
-        elif isinstance(v, dict) and v.get("original_id"):
-            dead.add(v["original_id"])
+        _t = _tombstone_target(v)
+        if _t:
+            dead.add(_t)
     rungs = {}
     for rid, ctext, rseq in log.conn.execute(
             "SELECT id, content, tx_seq FROM datom WHERE a='wisdom.rung' ORDER BY tx_seq"):
@@ -1936,9 +1953,9 @@ def forget(log, req, now=None):
     _redact_by, _retract_by = {}, {}
     for _did, _vtext in log.conn.execute(
             "SELECT id, v_json FROM datom WHERE op='redact'"):
-        _pv = log.plain_v(json.loads(_vtext), _did)
-        if isinstance(_pv, dict) and _pv.get("original_id"):
-            _redact_by[_pv["original_id"]] = _did
+        _t = _tombstone_target(log.plain_v(json.loads(_vtext), _did))
+        if _t:
+            _redact_by[_t] = _did
     for _did, _vtext in log.conn.execute(
             "SELECT id, v_json FROM datom WHERE op='retract'"):
         _pv = log.plain_v(json.loads(_vtext), _did)

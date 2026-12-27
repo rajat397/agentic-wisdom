@@ -571,37 +571,18 @@ class TxLog:
                     INVALID_REQUEST,
                     f"{_label} must be UTF-8 encodable") from err
         if parent_tx is not None:
-            if isinstance(parent_tx, dict):
-                if not all(isinstance(k, str) for k in parent_tx):
-                    raise WisdomError(
-                        INVALID_REQUEST,
-                        "parent_tx keys must be strings")
-                try:
-                    canonical_bytes(parent_tx)
-                except (ValueError, TypeError, OverflowError,
-                        RecursionError) as err:
-                    raise WisdomError(
-                        INVALID_REQUEST,
-                        "parent_tx is not canonicalizable") from err
-            elif isinstance(parent_tx, bool) \
-                    or not isinstance(parent_tx, (int, str)):
+            if not isinstance(parent_tx, dict) \
+                    or not all(isinstance(k, str) for k in parent_tx):
                 raise WisdomError(
                     INVALID_REQUEST,
-                    "parent_tx must be an integer, string, or object")
-            elif isinstance(parent_tx, int):
-                try:
-                    str(parent_tx)
-                except ValueError as err:
-                    raise WisdomError(
-                        INVALID_REQUEST,
-                        "parent_tx integer has too many digits") from err
-            elif isinstance(parent_tx, str):
-                try:
-                    parent_tx.encode("utf-8")
-                except UnicodeEncodeError as err:
-                    raise WisdomError(
-                        INVALID_REQUEST,
-                        "parent_tx must be UTF-8 encodable") from err
+                    "parent_tx must be an object with string keys")
+            try:
+                canonical_bytes(parent_tx)
+            except (ValueError, TypeError, OverflowError,
+                    RecursionError) as err:
+                raise WisdomError(
+                    INVALID_REQUEST,
+                    "parent_tx is not canonicalizable") from err
         if not isinstance(destroy_keys, (list, tuple)) or not all(
                 isinstance(k, str) for k in destroy_keys):
             raise WisdomError(INVALID_REQUEST,
@@ -632,18 +613,25 @@ class TxLog:
                 raise WisdomError(
                     INVALID_REQUEST,
                     "datom provenance must be an object")
-            if _d["op"] in ("redact", "retract"):
-                _v = _d.get("v")
-                if isinstance(_v, dict):
-                    if "original_id" in _v \
-                            and not isinstance(_v["original_id"], str):
-                        raise WisdomError(
-                            INVALID_REQUEST,
-                            "erasure target must be a string")
-                elif _v is not None and not isinstance(_v, str):
+            if _d["op"] == "retract":
+                if not isinstance(_d.get("v"), str) or not _d["v"]:
                     raise WisdomError(
                         INVALID_REQUEST,
-                        "erasure target must be a string")
+                        "retract target must be a non-empty string")
+            elif _d["op"] == "redact":
+                _v = _d.get("v")
+                if not isinstance(_v, dict) \
+                        or not isinstance(_v.get("original_id"), str) \
+                        or not _v.get("original_id"):
+                    raise WisdomError(
+                        INVALID_REQUEST,
+                        "redact v must carry a string original_id")
+                _refs = _v.get("blob_refs")
+                if _refs is not None and (not isinstance(_refs, list)
+                        or not all(isinstance(r, str) for r in _refs)):
+                    raise WisdomError(
+                        INVALID_REQUEST,
+                        "redact blob_refs must be a list of strings")
             for _k in ("valid_from", "valid_to"):
                 if _k in _d and _d[_k] is not None \
                         and not isinstance(_d[_k], str):
@@ -660,6 +648,14 @@ class TxLog:
         lease_token = _lease_token_value(lease_token)
         self.conn.execute("BEGIN IMMEDIATE")
         try:
+            ids = [datom_id(d) for d in datoms]
+            _seen_ids = set()
+            _uniq = []
+            for _d, _did in zip(datoms, ids):
+                if _did not in _seen_ids:
+                    _seen_ids.add(_did)
+                    _uniq.append(_d)
+            datoms = _uniq
             ids = [datom_id(d) for d in datoms]
             request_digest = hashlib.sha256(
                 b"wisdom-idem-v1\n" + canonical_bytes({"op": op, "datoms": ids})
@@ -841,9 +837,22 @@ class TxLog:
                     raise WisdomError(
                         STORAGE, f"corrupt tombstone in rebuild: {err}") from err
                 if isinstance(_v, str):
-                    _dead.add(_v)
-                elif isinstance(_v, dict) and _v.get("original_id"):
-                    _dead.add(_v["original_id"])
+                    if _v:
+                        _dead.add(_v)
+                elif isinstance(_v, dict):
+                    _oid = _v.get("original_id")
+                    if _oid is not None and not isinstance(_oid, str):
+                        raise WisdomError(
+                            STORAGE,
+                            "corrupt tombstone in rebuild: "
+                            "original_id malformed")
+                    if _oid:
+                        _dead.add(_oid)
+                elif _v is not None:
+                    raise WisdomError(
+                        STORAGE,
+                        "corrupt tombstone in rebuild: "
+                        "retract target malformed")
             self.conn.execute("DELETE FROM fts_doc")
             rows = self.conn.execute(
                 "SELECT id, content FROM datom WHERE op='assert' ORDER BY id"

@@ -1878,3 +1878,31 @@ all TDD-first (session resumed after crash mid-batch; no edits lost):
 - Verify blob listing/reads wrapped → ok:false (never-raises
   contract restored).
 555 tests green.
+
+
+## 2026-12-26 — Round-49 re-review: FAIL 2 P1; tombstone shapes + duplicate dedupe closed
+
+**What happened.** Forty-ninth review of 6154557: FAIL, 0 P0 / 2 P1 /
+1 P2 / 1 P3. Parent re-ran all probes verbatim first: dict-shaped
+retract appended then crashed recall with raw TypeError; bad redact
+blob_refs persisted then made every export STORAGE-fail; duplicate
+checkpoint observations crashed IntegrityError raw; duplicate-datoms
+tx verified ok; residual lax shapes (schema_versions without "1",
+manifest missing keys, lease_token absent/negative/huge, scalar
+parent_tx, arbitrary op, empty idempotency_key) all verified ok.
+Class fixes, all TDD-first:
+
+- Tombstone v-shape mirrored at append + _validate_datom: retract
+  v is a non-empty string; redact v carries string original_id
+  (blob_refs list-of-strings when present).
+- Append dedupes identical datoms within a batch (first wins,
+  consistent with cross-tx noop); verify rejects duplicate datom
+  ids within a tx.
+- Corrupt tombstone targets are STORAGE at every consumer
+  (effective_trusts, recall, ttl_sweep, forget redact index,
+  rebuild_views) via _tombstone_target.
+- Verify tightening: schema_versions must contain "1", manifest
+  required keys present, writer lease_token required int64
+  fencing range [1, 2^63), op allowlist, idempotency_key
+  non-empty, parent_tx dict-only spec shape (append aligned).
+559 tests green.

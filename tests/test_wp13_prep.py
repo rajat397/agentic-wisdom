@@ -4175,6 +4175,136 @@ def test_verify_blobs_as_file(tmp_path):
     assert verdict["ok"] is False
 
 
+def test_tombstone_shape_mirrored(project, tmp_path):
+    """Retract/redact v shapes enforced at append AND verify (R48 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.portability import verify_export
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    prov = {"channel": "user_message", "harness_id": "h",
+            "session_id": "s", "actor": "a", "source_ref": None}
+    bad_datoms = [
+        {"e": "fact:x", "a": "wisdom.fact.claim",
+         "v": {"original_id": "sha256:abc"}, "op": "retract",
+         "trust": "user", "provenance": prov},
+        {"e": "fact:x", "a": "wisdom.fact.claim", "v": None,
+         "op": "retract", "trust": "user", "provenance": prov},
+        {"e": "fact:x", "a": "wisdom.fact.claim",
+         "v": {"original_id": "sha256:x", "blob_refs": 5},
+         "op": "redact", "trust": "user", "provenance": prov},
+        {"e": "fact:x", "a": "wisdom.fact.claim", "v": "sha256:x",
+         "op": "redact", "trust": "user", "provenance": prov},
+    ]
+    for d in bad_datoms:
+        with pytest.raises(WisdomError) as ei:
+            log.append(op="forget", writer_session_id="s", datoms=[d],
+                       now=NOW)
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST", d["op"]
+    log.close()
+    for d in bad_datoms:
+        craft = _craft_export(tmp_path, lambda e, d=d: {**e, "datoms": [d]})
+        assert verify_export(str(craft))["ok"] is False, d["op"]
+    good = _craft_export(tmp_path, lambda e: {
+        **e, "datoms": [{**_valid_datom(), "op": "retract",
+                         "v": "sha256:abc"}]})
+    assert verify_export(str(good))["ok"] is True
+
+
+def test_duplicate_datoms_deduped(project, tmp_path):
+    """Duplicate observations noop-dedupe; duplicate tx rejected (R48 F2)."""
+    import pytest
+
+    from wisdom.ops import checkpoint
+    from wisdom.portability import verify_export
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    obs = {"e": "fact:x", "a": "wisdom.fact.claim", "v": "y"}
+    receipt = checkpoint(log, {**_valid_env("dup"), "boundary": "stop",
+                               "channel": "user_message",
+                               "observations": [obs, dict(obs)]}, now=NOW)
+    assert len(receipt["accepted"]) == 1
+    log.close()
+    d = _craft_export(tmp_path, lambda e: {
+        **e, "datoms": [_valid_datom(), _valid_datom()]})
+    assert verify_export(str(d))["ok"] is False
+
+
+def test_corrupt_tombstone_consumers_storage(project):
+    """Corrupt tombstone targets are STORAGE at every consumer (R48 F3)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, effective_trusts, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "y"}]}, now=NOW)
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE datom SET v_json=? WHERE op='assert'",
+        ('{"original_id": ["x"]}',))
+    log.conn.commit()
+    # Re-tag as retracts so consumers see malformed tombstones.
+    log.conn.execute("UPDATE datom SET op='retract'"); log.conn.commit()
+    for fn in (lambda: effective_trusts(log),
+               lambda: log.rebuild_views(),
+               lambda: recall(log, {**_valid_env("r1"),
+                                    "query": {"entities": ["fact:x"]},
+                                    "tier": "on_demand",
+                                    "budget": {"max_tokens": 2000}},
+                              now=NOW)):
+        with pytest.raises(WisdomError) as ei:
+            fn()
+        assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_verify_manifest_and_writer_tightening(tmp_path):
+    """Schema-version pin, manifest presence, lease_token range, op
+    allowlist, idem non-empty, parent_tx dict-shape (R48 F4)."""
+    from wisdom.portability import verify_export
+
+    variants = [
+        lambda e, m: {**m, "schema_versions": ["bogus"]},
+        lambda e, m: {k: v for k, v in m.items() if k != "tokenizer"},
+        lambda e, m: {k: v for k, v in m.items() if k != "blobs"},
+    ]
+    for mut in variants:
+        d = _craft_export(tmp_path, lambda e: e)
+        import json as _json
+
+        man = _json.loads((d / "manifest.json").read_text())
+        (d / "manifest.json").write_text(_json.dumps(mut(None, man)))
+        assert verify_export(str(d))["ok"] is False
+    line_variants = [
+        lambda e: {**e, "writer": {"session_id": "session:s"}},
+        lambda e: {**e, "writer": {"session_id": "session:s",
+                                   "lease_token": -5}},
+        lambda e: {**e, "writer": {"session_id": "session:s",
+                                   "lease_token": 10**4000}},
+        lambda e: {**e, "op": "bogusop"},
+        lambda e: {**e, "idempotency_key": ""},
+        lambda e: {**e, "parent_tx": {"evil": 123}},
+        lambda e: {**e, "parent_tx": 123},
+    ]
+    for mut in line_variants:
+        d = _craft_export(tmp_path, mut)
+        assert verify_export(str(d))["ok"] is False, mut
+    clean = _craft_export(tmp_path, lambda e: e)
+    assert verify_export(str(clean))["ok"] is True
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

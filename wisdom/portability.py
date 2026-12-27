@@ -81,6 +81,17 @@ def _validate_datom(d):
         return f"invalid op {_safe_repr(d['op'])}"
     if d["trust"] not in TRUST_ORDER:
         return f"invalid trust {_safe_repr(d['trust'])}"
+    if d["op"] == "retract" and (not isinstance(d["v"], str) or not d["v"]):
+        return "invalid retract target"
+    if d["op"] == "redact":
+        if not isinstance(d["v"], dict) \
+                or not isinstance(d["v"].get("original_id"), str) \
+                or not d["v"].get("original_id"):
+            return "invalid redact target"
+        _refs = d["v"].get("blob_refs")
+        if _refs is not None and (not isinstance(_refs, list)
+                or not all(isinstance(r, str) for r in _refs)):
+            return "invalid redact blob_refs"
     if not isinstance(d["e"], str) or not re.fullmatch(
             r"^[a-z][a-z0-9+.-]*:[^\s\x00-\x1f]{1,511}$", d["e"]):
         return "invalid entity id"
@@ -305,8 +316,13 @@ def verify_export(out_dir):
         return {"ok": False, "bad_tx": None,
                 "reason": "manifest project_id is not UTF-8 encodable",
                 "txs": 0}
+    if any(k not in manifest for k in ("project_id", "log_head", "tx_count",
+                                        "schema_versions", "tokenizer",
+                                        "blobs", "legal_holds")):
+        return {"ok": False, "bad_tx": None,
+                "reason": "manifest missing required field", "txs": 0}
     _sv = manifest.get("schema_versions")
-    if not isinstance(_sv, list) or not _sv \
+    if not isinstance(_sv, list) or not _sv or "1" not in _sv \
             or not all(isinstance(x, str) and x for x in _sv) \
             or _secret_shape_hit(_sv):
         return {"ok": False, "bad_tx": None,
@@ -390,10 +406,12 @@ def verify_export(out_dir):
                 or set(_writer) - {"session_id", "lease_token"} \
                 or not isinstance(_writer.get("session_id"), str) \
                 or not _writer["session_id"] \
-                or ("lease_token" in _writer
-                    and _writer["lease_token"] is not None
+                or "lease_token" not in _writer \
+                or (_writer["lease_token"] is not None
                     and (isinstance(_writer["lease_token"], bool)
-                         or not isinstance(_writer["lease_token"], int))):
+                         or not isinstance(_writer["lease_token"], int)
+                         or not (1 <= _writer["lease_token"]
+                                 <= 9223372036854775807))):
             return {"ok": False, "bad_tx": index,
                     "reason": "envelope writer malformed", "txs": index}
         try:
@@ -401,20 +419,33 @@ def verify_export(out_dir):
         except UnicodeEncodeError:
             return {"ok": False, "bad_tx": index,
                     "reason": "envelope writer malformed", "txs": index}
-        if not isinstance(line.get("op"), str) or not line["op"]:
+        if line.get("op") not in ("checkpoint", "commit", "endorse",
+                                  "forget", "import", "ttl_tick"):
             return {"ok": False, "bad_tx": index,
                     "reason": "envelope op malformed", "txs": index}
         _idem = line.get("idempotency_key")
-        if _idem is not None and not isinstance(_idem, str):
+        if _idem is not None and (not isinstance(_idem, str) or not _idem):
             return {"ok": False, "bad_tx": index,
                     "reason": "envelope idempotency_key malformed",
                     "txs": index}
         _ptx = line.get("parent_tx")
         if _ptx is not None:
-            _ptx_bad = False
-            if isinstance(_ptx, dict):
-                if not all(isinstance(k, str) for k in _ptx) \
-                        or _secret_shape_hit(_ptx):
+            _ptx_bad = not isinstance(_ptx, dict) \
+                or bool(set(_ptx) - {"project_id", "tx_seq", "tx_digest",
+                                     "tx_time"}) \
+                or _secret_shape_hit(_ptx)
+            if not _ptx_bad:
+                if "project_id" in _ptx \
+                        and not isinstance(_ptx["project_id"], str):
+                    _ptx_bad = True
+                elif "tx_seq" in _ptx and (isinstance(_ptx["tx_seq"], bool)
+                        or not isinstance(_ptx["tx_seq"], int)):
+                    _ptx_bad = True
+                elif "tx_digest" in _ptx \
+                        and not isinstance(_ptx["tx_digest"], str):
+                    _ptx_bad = True
+                elif "tx_time" in _ptx \
+                        and not isinstance(_ptx["tx_time"], str):
                     _ptx_bad = True
                 else:
                     try:
@@ -422,16 +453,6 @@ def verify_export(out_dir):
                     except (ValueError, TypeError, OverflowError,
                             RecursionError):
                         _ptx_bad = True
-            elif isinstance(_ptx, bool) \
-                    or not isinstance(_ptx, (int, str)):
-                _ptx_bad = True
-            elif isinstance(_ptx, int):
-                try:
-                    str(_ptx)
-                except ValueError:
-                    _ptx_bad = True
-            elif _secret_shape_hit(_ptx):
-                _ptx_bad = True
             if _ptx_bad:
                 return {"ok": False, "bad_tx": index,
                         "reason": "envelope parent_tx malformed",
@@ -463,6 +484,9 @@ def verify_export(out_dir):
                 return {"ok": False, "bad_tx": index, "reason": "inline datom id mismatch", "txs": index}
             ids.append(recomputed)
             _all_ids.add(recomputed)
+        if len(ids) != len(set(ids)):
+            return {"ok": False, "bad_tx": index,
+                    "reason": "duplicate datom id in tx", "txs": index}
         envelope = {k: v for k, v in line.items() if k != "tx_digest"}
         envelope["datoms"] = ids
         try:
