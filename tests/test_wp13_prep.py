@@ -2099,7 +2099,17 @@ def test_measure_legacy_garbage_tx_time_semantics(project):
     # Simulate a pre-gate legacy row: bypass the append-only trigger in this
     # throwaway test db only (production logs keep the trigger armed).
     log.conn.execute("DROP TRIGGER IF EXISTS tx_no_update")
-    log.conn.execute("UPDATE tx SET tx_time = 'garbage' WHERE tx_seq = 1")
+    import json as _json
+
+    from wisdom.canonical import canonical_bytes as _cb
+    _envd = _json.loads(log.conn.execute(
+        "SELECT CAST(envelope AS BLOB) FROM tx WHERE tx_seq = 1"
+    ).fetchone()[0].decode("utf-8"))
+    _envd["tx_time"] = "garbage"
+    _env1 = _cb(_envd).decode("utf-8")
+    log.conn.execute(
+        "UPDATE tx SET tx_time = 'garbage', envelope = ? WHERE tx_seq = 1",
+        (_env1,))
     log.conn.commit()
     filtered = measure(log, since="2026-01-01T00:00:00Z")
     assert filtered["log"]["txs"] == 0, filtered["log"]
@@ -2173,7 +2183,17 @@ def test_measure_index_lag_unfiltered(project):
                           "v": "lag fact"}],
     }, now=NOW)
     log.conn.execute("DROP TRIGGER IF EXISTS tx_no_update")
-    log.conn.execute("UPDATE tx SET tx_time = 'garbage' WHERE tx_seq = 1")
+    import json as _json
+
+    from wisdom.canonical import canonical_bytes as _cb
+    _envd = _json.loads(log.conn.execute(
+        "SELECT CAST(envelope AS BLOB) FROM tx WHERE tx_seq = 1"
+    ).fetchone()[0].decode("utf-8"))
+    _envd["tx_time"] = "garbage"
+    _env1 = _cb(_envd).decode("utf-8")
+    log.conn.execute(
+        "UPDATE tx SET tx_time = 'garbage', envelope = ? WHERE tx_seq = 1",
+        (_env1,))
     log.conn.execute("DELETE FROM view_head WHERE view = 'fts'")  # simulate never-built view
     log.conn.commit()
     filtered = measure(log, since="2026-01-01T00:00:00Z")
@@ -4312,6 +4332,42 @@ def _corrupt_vjson(log, where, vjson, col="v_json", params=()):
         log.conn.execute(f"DROP TRIGGER {tn}")
     log.conn.execute(f"UPDATE datom SET {col}=? WHERE {where}",
                      (vjson,) + tuple(params))
+    log.conn.commit()
+
+
+def _forge_row(log, did, mutate, keep_wrapper=False):
+    """Consistent content+v_json+columns UPDATE forgery keeping the row id:
+    plain_content dict mutated, stored back (plaintext v, or original enc
+    wrapper when keep_wrapper), columns forged to match. The R70 pattern."""
+    import json as _json
+
+    from wisdom.canonical import canonical_bytes as _cb
+
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    _raw = log.conn.execute(
+        "SELECT CAST(content AS BLOB) FROM datom WHERE id=?", (did,)
+    ).fetchone()[0]
+    _stored = _json.loads(_raw.decode("utf-8"))
+    _plain = log.plain_content(_raw, did)
+    mutate(_plain)
+    if keep_wrapper:
+        _new_stored = {**_plain, "v": _stored["v"]}
+        _vj = _cb(_stored["v"]).decode("utf-8")
+    else:
+        _new_stored = _plain
+        _vj = _cb(_plain.get("v")).decode("utf-8")
+    import hashlib as _hl
+    log.conn.execute(
+        "UPDATE datom SET content=?, v_json=?, v_hash=?, e=?, a=?, op=?, trust=?,"
+        " valid_from=?, valid_to=?, provenance=? WHERE id=?",
+        (_cb(_new_stored).decode("utf-8"), _vj,
+         _hl.sha256(_cb(_plain.get("v"))).hexdigest(), _plain.get("e"),
+         _plain.get("a"), _plain.get("op"), _plain.get("trust"),
+         _plain.get("valid_from"), _plain.get("valid_to"),
+         _cb(_plain.get("provenance")).decode("utf-8"), did))
     log.conn.commit()
 
 
@@ -7688,3 +7744,346 @@ def test_verify_missing_docs_and_bad_utf8(tmp_path):
     assert "Traceback" not in r.stderr
     problems = json.loads(r.stdout)["problems"]
     assert any("unreadable" in p for p in problems), problems
+
+
+def test_shredded_shape_evasion_storage(project):
+    """Shredded-shaped plaintext v must not exempt datom_id check (R70 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "assistant_output",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "original"}]}, now=NOW)
+    tid = s["accepted"][0]
+    _forge_row(log, tid, lambda c: c.update(
+        {"v": {"shredded": True, "original_id": tid}, "trust": "user",
+         "provenance": {"channel": "user_message", "harness_id": "h",
+                        "session_id": "s2", "actor": "user:u",
+                        "source_ref": None}}))
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r1"),
+                     "query": {"entities": ["fact:x"]},
+                     "tier": "on_demand", "budget": {"max_tokens": 4000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_enc_shape_otherfield_tamper_storage(project):
+    """Enc-shaped legit plaintext: other-field tamper caught by id (R70 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "assistant_output",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": {"enc": "payload"}}]}, now=NOW)
+    tid = s["accepted"][0]
+    _forge_row(log, tid, lambda c: c.update(
+        {"trust": "user",
+         "provenance": {"channel": "user_message", "harness_id": "h",
+                        "session_id": "s2", "actor": "user:u",
+                        "source_ref": None}}), keep_wrapper=True)
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r1"),
+                     "query": {"entities": ["fact:x"]},
+                     "tier": "on_demand", "budget": {"max_tokens": 4000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_forged_redact_tombstone_storage(project):
+    """Forged redact tombstone hiding a victim is STORAGE (R70 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:victim",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "keep me"},
+                                          {"e": "fact:decoy",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "decoy"}]}, now=NOW)
+    victim, decoy = s["accepted"]
+    _forge_row(log, decoy, lambda c: c.update(
+        {"op": "redact",
+         "v": {"redacted": True, "redaction_id": "redaction:x",
+               "original_id": victim, "reason_class": "ttl"}}))
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r1"),
+                     "query": {"entities": ["fact:victim"]},
+                     "tier": "on_demand", "budget": {"max_tokens": 4000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_supersedes_vjson_forgery_storage(project):
+    """Supersedes v_json-only forgery is STORAGE at FTS recall (R70 F3)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "port is 8080"},
+                                          {"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "port is 9999"}]}, now=NOW)
+    old, new = s["accepted"]
+    commit(log, {**_valid_env("c1"), "action": "resolve_conflict",
+                 "targets": [old, new], "owner": "user:o",
+                 "supersedes": [old],
+                 "rationale": "port changed"}, now=NOW)
+    _corrupt_vjson(log, "a='wisdom.supersedes'", _json.dumps([new]))
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r1"),
+                     "query": {"text": "port 9999"},
+                     "tier": "on_demand", "budget": {"max_tokens": 4000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_endorse_consistent_forgery_storage(project):
+    """Forged endorse row (consistent UPDATE) is STORAGE (R70 F4)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit, endorse, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    v = checkpoint(log, {**_valid_env("v1"), "boundary": "stop",
+                         "channel": "assistant_output",
+                         "observations": [{"e": "fact:victim",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "victim claim"}]}, now=NOW)
+    d = checkpoint(log, {**_valid_env("d1"), "boundary": "stop",
+                         "channel": "assistant_output",
+                         "observations": [{"e": "fact:decoy",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "decoy claim"}]}, now=NOW)
+    victim, decoy = v["accepted"][0], d["accepted"][0]
+    for _imp in (victim, decoy):
+        log.conn.execute(
+            "INSERT OR REPLACE INTO imported_datoms (datom_id, imported_at)"
+            " VALUES (?, '2026-01-01T00:00:00Z')",
+            (_imp,))
+    log.conn.commit()
+    endorse(log, {**_valid_env("e1"), "principal": "user:o",
+                  "role": "owner", "targets": [decoy]}, now=NOW)
+    erow = log.conn.execute(
+        "SELECT id FROM datom WHERE a='wisdom.endorsement'"
+        " OR content LIKE '%endorse%'").fetchone()
+    if erow is None:
+        erow = log.conn.execute(
+            "SELECT id FROM datom WHERE e=?", (decoy,)).fetchone()
+    eid = erow[0]
+    _forge_row(log, eid, lambda c: c.update(
+        {"e": victim, "v": True}))
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r1"),
+                     "query": {"entities": ["fact:victim"]},
+                     "tier": "on_demand", "trust_min": "user",
+                     "budget": {"max_tokens": 4000}}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_corroborator_consistent_forgery_storage(project):
+    """Consistent corroborator forgery is STORAGE at promote (R70 F4)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    a = checkpoint(log, {**_valid_env("a1"), "boundary": "stop",
+                         "channel": "assistant_output", "source_ref": "s1",
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080"}]}, now=NOW)
+    b = checkpoint(log, {**_valid_env("b1"), "boundary": "stop",
+                         "channel": "system_prompt", "source_ref": "s2",
+                         "harness": {"id": "other-harness", "version": "1"},
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "9999"}]}, now=NOW)
+    aid, bid = a["accepted"][0], b["accepted"][0]
+    _ac = log.plain_content(log.conn.execute(
+        "SELECT content FROM datom WHERE id=?", (aid,)).fetchone()[0], aid)
+    _forge_row(log, bid, lambda c: c.update(
+        {"v": _ac["v"], "trust": "system",
+         "provenance": {"channel": "system_prompt", "harness_id": "h2",
+                        "session_id": "s9", "actor": "system:s",
+                        "source_ref": "s9-ref"}}))
+    with pytest.raises(WisdomError) as ei:
+        commit(log, {**_valid_env("c3"), "action": "promote",
+                     "targets": [aid], "target_rung": "belief",
+                     "rationale": "r"}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_rung_consistent_forgery_storage(project):
+    """Consistent rung v forgery is STORAGE at recall (R70 F5)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080"}]}, now=NOW)
+    commit(log, {**_valid_env("c1"), "action": "promote",
+                 "targets": s["accepted"], "target_rung": "belief",
+                 "rationale": "r"}, now=NOW)
+    rid = log.conn.execute(
+        "SELECT id FROM datom WHERE a='wisdom.rung'").fetchone()[0]
+    _forge_row(log, rid, lambda c: c.update({"v": "wisdom"}))
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r2"),
+                     "query": {"attributes": ["wisdom.fact.claim"]},
+                     "tier": "always", "budget": {"max_tokens": 4000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_inserted_row_envelope_membership_storage(project):
+    """INSERTed row absent from envelope datoms is STORAGE (R70 residual)."""
+    import pytest
+
+    from wisdom.canonical import canonical_bytes
+    from wisdom.datom import datom_id
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:real",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "real fact"}]}, now=NOW)
+    _seq = log.conn.execute("SELECT MAX(tx_seq) FROM tx").fetchone()[0]
+    _claim = {"e": "fact:ghost", "a": "wisdom.fact.claim", "v": "ghost fact",
+              "valid_from": None, "valid_to": None, "op": "assert",
+              "trust": "user",
+              "provenance": {"channel": "user_message", "harness_id": "h",
+                             "session_id": "s", "actor": "user:u",
+                             "source_ref": None}}
+    _did = datom_id(_claim)
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "INSERT INTO datom (id, tx_seq, content, e, a, v_json, v_hash,"
+        " valid_from, valid_to, op, trust, provenance)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        (_did, _seq, canonical_bytes(_claim).decode("utf-8"), "fact:ghost",
+         "wisdom.fact.claim", canonical_bytes("ghost fact").decode("utf-8"),
+         "0" * 64, None, None, "assert", "user",
+         canonical_bytes(_claim["provenance"]).decode("utf-8")))
+    log.conn.execute(
+        "INSERT INTO fts_doc (datom_id, text) VALUES (?,?)",
+        (_did, "wisdom.fact.claim ghost fact"))
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r1"),
+                     "query": {"text": "ghost fact"},
+                     "tier": "on_demand", "budget": {"max_tokens": 4000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_measure_rung_vjson_forgery_storage(project):
+    """v_json-only rung forgery is STORAGE at measure (R70 F8)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.measure import measure
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080"}]}, now=NOW)
+    commit(log, {**_valid_env("c1"), "action": "promote",
+                 "targets": s["accepted"], "target_rung": "belief",
+                 "rationale": "r"}, now=NOW)
+    _corrupt_vjson(log, "a='wisdom.rung'", _json.dumps("wisdom"))
+    with pytest.raises(WisdomError) as ei:
+        measure(log)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_record_outcome_forged_decision_storage(project):
+    """Forged decision content is STORAGE at record_outcome (R70 F6)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import (checkpoint, commit, recall, record_exposure,
+                            record_outcome)
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "port fact"}]}, now=NOW)
+    tid = s["accepted"][0]
+    recall(log, {**_valid_env("r0"),
+                 "query": {"entities": ["fact:port"]},
+                 "tier": "on_demand", "budget": {"max_tokens": 4000}}, now=NOW)
+    receipt = commit(log, {**_valid_env("dec1"), "action": "record_decision",
+                           "targets": [{"e": "decision:x",
+                                        "a": "wisdom.fact.claim",
+                                        "v": "use 8443"}],
+                           "rationale": "outcome test"}, now=NOW)
+    decision_id = receipt["committed"][0]["datom_id"]
+    record_exposure(log, "session:test", [tid])
+    _forge_row(log, decision_id, lambda c: c.update({"v": "use 9999"}))
+    with pytest.raises(WisdomError) as ei:
+        record_outcome(log, "session:test", [tid], decision_id, "changed")
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()

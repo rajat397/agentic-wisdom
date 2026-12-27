@@ -17,6 +17,13 @@ from ..errors import WisdomError
 from ..paging import fts_query
 from ..txlog import TxLog, _decode_text, utc_now
 
+def _verify_b(log, did, content, vtext, ops=("assert",)):
+    try:
+        log.verify_datom_identity(did, content, vtext, ops=ops)
+    except WisdomError as err:
+        raise ValueError(str(err)) from err
+
+
 def _canon_bytes_b(v):
     try:
         return canonical_bytes(v)
@@ -109,19 +116,33 @@ def lost_updates(acked, final, explained):
 
 def _dead_sets(log):
     retracted, superseded = set(), set()
-    for did, vtext, _cbody in log.conn.execute(
-            "SELECT id, CAST(v_json AS BLOB), CAST(content AS BLOB) FROM datom WHERE op='retract'"):
+    for did, vtext, _cbody, _cop2 in log.conn.execute(
+            "SELECT id, CAST(v_json AS BLOB), CAST(content AS BLOB), CAST(op AS BLOB) FROM datom WHERE op='retract'"):
         try:
-            v = log.plain_content(_cbody, did, vtext).get("v")
+            _cont = log.plain_content(_cbody, did, vtext)
+            v = _cont.get("v")
+            _verify_b(log, did, _cont, vtext, ops=("retract",))
+            if _cont.get("op") != "retract" \
+                    or _decode_text(_cop2, "op") != "retract":
+                raise ValueError("tombstone column/content mismatch")
+        except ValueError:
+            raise
         except Exception as err:
             raise ValueError(f"corrupt tombstone: {err}") from err
         if not isinstance(v, str) or not v:
             raise ValueError("corrupt retract tombstone target")
         retracted.add(v)
-    for did, vtext, _cbody in log.conn.execute(
-            "SELECT id, CAST(v_json AS BLOB), CAST(content AS BLOB) FROM datom WHERE op='redact'"):
+    for did, vtext, _cbody, _cop2 in log.conn.execute(
+            "SELECT id, CAST(v_json AS BLOB), CAST(content AS BLOB), CAST(op AS BLOB) FROM datom WHERE op='redact'"):
         try:
-            v = log.plain_content(_cbody, did, vtext).get("v")
+            _cont = log.plain_content(_cbody, did, vtext)
+            v = _cont.get("v")
+            _verify_b(log, did, _cont, vtext, ops=("redact",))
+            if _cont.get("op") != "redact" \
+                    or _decode_text(_cop2, "op") != "redact":
+                raise ValueError("tombstone column/content mismatch")
+        except ValueError:
+            raise
         except Exception as err:
             raise ValueError(f"corrupt tombstone: {err}") from err
         if not isinstance(v, dict) \
@@ -129,13 +150,22 @@ def _dead_sets(log):
                 or not v.get("original_id"):
             raise ValueError("corrupt redact tombstone target")
         retracted.add(v["original_id"])
-    for did, vtext, _cbody in log.conn.execute(
-            "SELECT id, CAST(v_json AS BLOB), CAST(content AS BLOB) FROM datom WHERE a='wisdom.supersedes'"
+    for did, vtext, _cbody, _ce2, _ca2, _cop2 in log.conn.execute(
+            "SELECT id, CAST(v_json AS BLOB), CAST(content AS BLOB), CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB) FROM datom WHERE a='wisdom.supersedes'"
             " AND op='assert'"):
         if did in retracted:
             continue
         try:
-            v = log.plain_content(_cbody, did, vtext).get("v")
+            _cont = log.plain_content(_cbody, did, vtext)
+            v = _cont.get("v")
+            _verify_b(log, did, _cont, vtext)
+            if _decode_text(_ce2, "entity") != _cont.get("e") \
+                    or _decode_text(_ca2, "attribute") != _cont.get("a") \
+                    or _decode_text(_cop2, "op") != "assert" \
+                    or _cont.get("op") != "assert":
+                raise ValueError("supersedes column/content mismatch")
+        except ValueError:
+            raise
         except Exception as err:
             raise ValueError(f"corrupt supersedes value: {err}") from err
         if not isinstance(v, list) \
@@ -149,12 +179,14 @@ def _canonical_projections_impl(log):
     """16.7 canonical projection per live assert datom (shape-over-content)."""
     dead, superseded = _dead_sets(log)
     rungs = {}
-    for did, ctext, _vj2, _ca2, _cop2 in log.conn.execute(
-            "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB) FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"):
+    for did, ctext, _vj2, _ca2, _cop2, _ce2 in log.conn.execute(
+            "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(e AS BLOB) FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"):
         if did in dead:
             continue
         c = log.plain_content(ctext, did, _vj2)
-        if _decode_text(_ca2, "attribute") != c.get("a") \
+        _verify_b(log, did, c, _vj2)
+        if _decode_text(_ce2, "entity") != c.get("e") \
+                or _decode_text(_ca2, "attribute") != c.get("a") \
                 or _decode_text(_cop2, "op") != "assert" \
                 or c.get("op") != "assert":
             raise ValueError("rung column/content mismatch")
@@ -167,6 +199,7 @@ def _canonical_projections_impl(log):
         if did in dead or did in superseded:
             continue
         c = log.plain_content(ctext, did, _vj2)
+        _verify_b(log, did, c, _vj2)
         try:
             prov = json.loads(ptext, parse_constant=reject_nonfinite_constant, parse_float=strict_float)
         except Exception as err:
@@ -219,7 +252,7 @@ def _canonical_projections_impl(log):
         })
     groups = {}
     for r in rows:
-        groups.setdefault((r["e"], r["a"]), set()).add(canonical_bytes(r["v"]))
+        groups.setdefault((r["e"], r["a"]), set()).add(_canon_bytes_b(r["v"]))
     for r in rows:
         r["conflicted"] = len(groups[(r["e"], r["a"])]) > 1
     return rows
@@ -294,6 +327,7 @@ def _baseline_deliveries_impl(log, queries):
     for did, ctext, _vj2 in log.conn.execute(
             "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE op='assert'"):
         c = log.plain_content(ctext, did, _vj2)
+        _verify_b(log, did, c, _vj2)
         v = c.get("v")
         if isinstance(v, str):
             text = v
@@ -403,10 +437,12 @@ def _promotion_rates_impl(log):
     # Historical event counting: rung asserts count as promotion/demotion
     # events even if later expired (value still readable); redacted rung
     # values are destroyed (marker) and uncountable — inherent asymmetry.
-    for did, ctext, _vj2, _ca2, _cop2 in log.conn.execute(
-            "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB) FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"):
+    for did, ctext, _vj2, _ca2, _cop2, _ce2 in log.conn.execute(
+            "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(e AS BLOB) FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"):
         c = log.plain_content(ctext, did, _vj2)
-        if _decode_text(_ca2, "attribute") != c.get("a") \
+        _verify_b(log, did, c, _vj2)
+        if _decode_text(_ce2, "entity") != c.get("e") \
+                or _decode_text(_ca2, "attribute") != c.get("a") \
                 or _decode_text(_cop2, "op") != "assert" \
                 or c.get("op") != "assert":
             raise ValueError("rung column/content mismatch")
@@ -424,9 +460,16 @@ def _promotion_rates_impl(log):
     entity_of = {}
     claim_entities = set()
     corrective_entities = set()
-    for did, ctext, ptext, _vj2 in log.conn.execute(
-            "SELECT id, CAST(content AS BLOB), CAST(provenance AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE op='assert'"):
+    for did, ctext, ptext, _vj2, _ce2, _ca2, _ctr2, _cvf2, _cvt2 in log.conn.execute(
+            "SELECT id, CAST(content AS BLOB), CAST(provenance AS BLOB), CAST(v_json AS BLOB), CAST(e AS BLOB), CAST(a AS BLOB), CAST(trust AS BLOB), CAST(valid_from AS BLOB), CAST(valid_to AS BLOB) FROM datom WHERE op='assert'"):
         _pc = log.plain_content(ctext, did, _vj2)
+        _verify_b(log, did, _pc, _vj2)
+        if _decode_text(_ce2, "entity") != _pc.get("e") \
+                or _decode_text(_ca2, "attribute") != _pc.get("a") \
+                or _decode_text(_ctr2, "trust") != _pc.get("trust") \
+                or _decode_text(_cvf2, "valid_from") != _pc.get("valid_from") \
+                or _decode_text(_cvt2, "valid_to") != _pc.get("valid_to"):
+            raise ValueError("promotion column/content mismatch")
         if _pc.get("op") != "assert":
             raise ValueError("corrupt promotion row op")
         e = _pc.get("e")

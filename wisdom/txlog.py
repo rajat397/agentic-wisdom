@@ -530,18 +530,34 @@ class TxLog:
                     _pv = self.plain_v(v, did)
                     if isinstance(_pv, dict) and _pv.get("shredded"):
                         continue  # key destroyed: original hash unrecoverable; stays NULL
-                    _vh = hashlib.sha256(canonical_bytes(_pv)).hexdigest()
+                    try:
+                        _vh = hashlib.sha256(
+                            canonical_bytes(_pv)).hexdigest()
+                    except (ValueError, TypeError, OverflowError,
+                            RecursionError) as err:
+                        raise WisdomError(
+                            STORAGE,
+                            f"corrupt legacy value: {err}") from err
                     self.conn.execute(
                         "UPDATE datom SET v_hash = ? WHERE id = ?", (_vh, did))
                     continue
-                _vh = hashlib.sha256(canonical_bytes(v)).hexdigest()
-                wrapper, wrapped = encrypt_value(
-                    master, canonical_bytes(v), context=str(did).encode("utf-8"))
-                stored = {**content, "v": {"enc": wrapper}}
+                try:
+                    _vh = hashlib.sha256(canonical_bytes(v)).hexdigest()
+                    wrapper, wrapped = encrypt_value(
+                        master, canonical_bytes(v),
+                        context=str(did).encode("utf-8"))
+                    stored = {**content, "v": {"enc": wrapper}}
+                    _stored_t = canonical_bytes(stored).decode("utf-8")
+                    _vj_t = canonical_bytes(
+                        {"enc": wrapper}).decode("utf-8")
+                except (ValueError, TypeError, OverflowError,
+                        RecursionError) as err:
+                    raise WisdomError(
+                        STORAGE,
+                        f"corrupt legacy value: {err}") from err
                 self.conn.execute(
                     "UPDATE datom SET content = ?, v_json = ?, v_hash = ? WHERE id = ?",
-                    (canonical_bytes(stored).decode("utf-8"),
-                     canonical_bytes({"enc": wrapper}).decode("utf-8"), _vh, did))
+                    (_stored_t, _vj_t, _vh, did))
                 self.conn.execute(
                     "INSERT OR REPLACE INTO datom_keys (datom_id, wrapped)"
                     " VALUES (?,?)", (did, wrapped))
@@ -557,16 +573,19 @@ class TxLog:
             raise
         self.conn.execute("VACUUM")
 
-    def _envelope_tx_time(self, tx_seq):
-        """Column tx_time cross-checked against the envelope's tx_time
-        (R68 F5): parseable divergence is STORAGE; both decode strict."""
+    def _envelope_obj(self, tx_seq):
+        """Parsed tx envelope (cached per instance; envelopes immutable)."""
+        _cache = getattr(self, "_env_cache", None)
+        if _cache is None:
+            _cache = self._env_cache = {}
+        if tx_seq in _cache:
+            return _cache[tx_seq]
         row = self.conn.execute(
-            "SELECT CAST(tx_time AS BLOB), CAST(envelope AS BLOB)"
-            " FROM tx WHERE tx_seq = ?", (tx_seq,)).fetchone()
+            "SELECT CAST(envelope AS BLOB) FROM tx WHERE tx_seq = ?",
+            (tx_seq,)).fetchone()
         if row is None:
             raise WisdomError(STORAGE, "corrupt tx row missing")
-        _col = _decode_text(row[0], "tx_time")
-        _env_text = _decode_text(row[1], "tx envelope")
+        _env_text = _decode_text(row[0], "tx envelope")
         try:
             _env = json.loads(_env_text,
                               parse_constant=reject_nonfinite_constant,
@@ -577,14 +596,81 @@ class TxLog:
         if not isinstance(_env, dict):
             raise WisdomError(STORAGE,
                               "corrupt tx envelope: not an object")
+        _assert_no_surrogates(_env, "tx envelope")
+        _cache[tx_seq] = _env
+        return _env
+
+    def _envelope_tx_time(self, tx_seq):
+        """Column tx_time cross-checked against the envelope's tx_time
+        (R68 F5, tightened R70 F10): STORAGE unless BOTH sides are
+        unparseable (pre-gate legacy rows wrote the same string to both).
+        A parseable envelope with garbage/mismatched column is tampering."""
+        row = self.conn.execute(
+            "SELECT CAST(tx_time AS BLOB) FROM tx WHERE tx_seq = ?",
+            (tx_seq,)).fetchone()
+        if row is None:
+            raise WisdomError(STORAGE, "corrupt tx row missing")
+        _col = _decode_text(row[0], "tx_time")
+        _env = self._envelope_obj(tx_seq)
+        _env_time = _env.get("tx_time")
+        if not isinstance(_env_time, str):
+            raise WisdomError(
+                STORAGE, "corrupt tx envelope: tx_time not a string")
         _col_dt = _parse_ts(_col)
-        _env_dt = _parse_ts(_env.get("tx_time")) \
-            if isinstance(_env.get("tx_time"), str) else None
-        if _col_dt is not None and _env_dt is not None \
-                and _col_dt != _env_dt:
+        _env_dt = _parse_ts(_env_time)
+        if _col_dt is None and _env_dt is None:
+            return _col
+        if _col_dt is None or _env_dt is None or _col_dt != _env_dt:
             raise WisdomError(
                 STORAGE, "tx_time column/envelope mismatch")
         return _col
+
+    def _envelope_datoms(self, tx_seq):
+        """Digest-bound datom membership list from the tx envelope."""
+        _env = self._envelope_obj(tx_seq)
+        _members = _env.get("datoms")
+        if not isinstance(_members, list) \
+                or not all(isinstance(m, str) for m in _members):
+            raise WisdomError(
+                STORAGE, "corrupt tx envelope: datoms not a string list")
+        return _members
+
+    def _stored_checkable(self, did, v_json_text):
+        """True unless the stored value is an enc wrapper whose DEK was
+        destroyed (shredded): plaintext is unrecoverable, so datom_id
+        recomputation is impossible. Keyed on stored state, never on
+        decrypted plaintext shape (R70 F1)."""
+        try:
+            _parsed = json.loads(
+                _decode_text(v_json_text, "stored value"),
+                parse_constant=reject_nonfinite_constant,
+                parse_float=strict_float)
+        except Exception:
+            return True  # corruption is raised by plain_content parity
+        if isinstance(_parsed, dict) and set(_parsed) == {"enc"}:
+            _row = self.conn.execute(
+                "SELECT CAST(wrapped AS BLOB) FROM datom_keys"
+                " WHERE datom_id = ?", (did,)).fetchone()
+            return _row is not None
+        return True
+
+    def verify_datom_identity(self, did, content, v_json_text,
+                              ops=("assert",)):
+        """Row integrity: envelope membership (always) + datom_id
+        recomputation for checkable rows of the given ops (R70)."""
+        _row = self.conn.execute(
+            "SELECT tx_seq FROM datom WHERE id = ?", (did,)).fetchone()
+        if _row is None:
+            raise WisdomError(STORAGE, "corrupt datom row missing")
+        if did not in self._envelope_datoms(_row[0]):
+            raise WisdomError(
+                STORAGE, "datom not in tx envelope datoms")
+        if not isinstance(content, dict) or content.get("op") not in ops:
+            return
+        if not self._stored_checkable(did, v_json_text):
+            return
+        if datom_id(content) != did:
+            raise WisdomError(STORAGE, "datom id/content mismatch")
 
     def _lease_row(self):
         row = self.conn.execute(
@@ -1127,7 +1213,10 @@ class TxLog:
                     " CAST(content AS BLOB) FROM datom "
                     "WHERE op IN ('retract','redact')"):
                 try:
-                    _v = self.plain_content(_cbody, _did2, _vtext).get("v")
+                    _rcont = self.plain_content(_cbody, _did2, _vtext)
+                    self.verify_datom_identity(
+                        _did2, _rcont, _vtext, ops=("retract", "redact"))
+                    _v = _rcont.get("v")
                 except WisdomError:
                     raise
                 except Exception as err:
@@ -1155,14 +1244,16 @@ class TxLog:
                     _dead.add(_oid)
             self.conn.execute("DELETE FROM fts_doc")
             rows = self.conn.execute(
-                "SELECT id, CAST(content AS BLOB) FROM datom WHERE op='assert' ORDER BY id"
+                "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE op='assert' ORDER BY id"
             ).fetchall()
-            for did, content_text in rows:
+            for did, content_text, _rvj in rows:
                 if did in _dead:
                     continue  # purged views never resurrect erased payloads (11.3)
+                _rcont = self.plain_content(content_text, did, _rvj)
+                self.verify_datom_identity(did, _rcont, _rvj)
                 self.conn.execute(
                     "INSERT INTO fts_doc (datom_id, text) VALUES (?,?)",
-                    (did, _search_text(self.plain_content(content_text, did))),
+                    (did, _search_text(_rcont)),
                 )
             self.conn.execute(
                 "INSERT OR REPLACE INTO view_head (view, built_from_head) VALUES ('fts', ?)",

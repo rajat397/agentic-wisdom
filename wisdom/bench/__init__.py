@@ -171,8 +171,8 @@ def run_scenario(scenario, project_dir, now=None, session="session:bench",
             tokens = word_tokens(query)
             if not tokens:
                 continue
-            for did, content, trust in log.conn.execute(
-                "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB) FROM datom WHERE op='assert'"
+            for did, content, trust, _vj2 in log.conn.execute(
+                "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE op='assert'"
             ):
                 try:
                     trust = _decode_text(trust, "trust")
@@ -180,8 +180,19 @@ def run_scenario(scenario, project_dir, now=None, session="session:bench",
                     raise ValueError(str(err)) from err
                 if did in seen:
                     continue
-                c = log.plain_content(content, did)
-                _hay = canonical_bytes(c).decode("utf-8").lower()
+                c = log.plain_content(content, did, _vj2)
+                try:
+                    log.verify_datom_identity(did, c, _vj2)
+                except WisdomError as err:
+                    raise ValueError(str(err)) from err
+                if c.get("trust") != trust:
+                    raise ValueError("baseline column/content mismatch")
+                try:
+                    _hay = canonical_bytes(c).decode("utf-8").lower()
+                except (ValueError, TypeError, OverflowError,
+                        RecursionError) as err:
+                    raise ValueError(
+                        f"corrupt datom value: {err}") from err
                 if not any(t.lower() in _hay for t in tokens):
                     continue
                 seen.add(did)

@@ -40,12 +40,19 @@ def measure(log, since=None):
             STORAGE, f"corrupt provenance: {err}") from err
     by_trust = Counter(_decode_text(t, "trust") for t, _ in datoms)
     by_channel = Counter(c or "unknown" for _, c in datoms)
-    for _mid, _mc, _me2, _ma2, _mop2, _mtr2, _mvf2, _mvt2, ptext in conn.execute(
+    _rung_counts = Counter()
+    for _mid, _mc, _me2, _ma2, _mop2, _mtr2, _mvf2, _mvt2, ptext, _mvj2 in conn.execute(
             "SELECT id, CAST(content AS BLOB), CAST(e AS BLOB),"
             " CAST(a AS BLOB), CAST(op AS BLOB), CAST(trust AS BLOB),"
             " CAST(valid_from AS BLOB), CAST(valid_to AS BLOB),"
-            " CAST(provenance AS BLOB) FROM datom"):
-        _mcontent = log.plain_content(_mc, _mid)
+            " CAST(provenance AS BLOB), CAST(v_json AS BLOB) FROM datom"):
+        _mcontent = log.plain_content(_mc, _mid, _mvj2)
+        log.verify_datom_identity(
+            _mid, _mcontent, _mvj2, ops=("assert", "retract", "redact"))
+        if _mcontent.get("a") == "wisdom.rung" \
+                and _mcontent.get("op") == "assert":
+            _rv = _mcontent.get("v")
+            _rung_counts[_rv if isinstance(_rv, str) else "shredded"] += 1
         if _decode_text(_me2, "entity") != _mcontent.get("e") \
                 or _decode_text(_ma2, "attribute") != _mcontent.get("a") \
                 or _decode_text(_mop2, "op") != _mcontent.get("op") \
@@ -103,22 +110,7 @@ def measure(log, since=None):
                 STORAGE, "corrupt provenance field source_ref")
     def _rung_key(v):
         return v if isinstance(v, str) else "shredded"
-    def _rung_of(did, vtext):
-        try:
-            return _rung_key(log.plain_v(
-                json.loads(vtext,
-                           parse_constant=reject_nonfinite_constant,
-                           parse_float=strict_float), did))
-        except WisdomError:
-            raise
-        except Exception as err:
-            raise WisdomError(
-                STORAGE, f"corrupt rung value: {err}") from err
-    rungs = Counter(
-        _rung_of(did, vtext)
-        for did, vtext in conn.execute(
-            "SELECT id, CAST(v_json AS BLOB) FROM datom WHERE a='wisdom.rung' AND op='assert'")
-    )
+    rungs = _rung_counts
     redactions = conn.execute("SELECT count(*) FROM datom WHERE op='redact'").fetchone()[0]
     deliveries = conn.execute("SELECT count(*) FROM delivery_audit").fetchone()[0]
     tokens = Counter({_decode_text(_t, "tier"): _n for _t, _n in conn.execute(
