@@ -1989,7 +1989,7 @@ redact verified ok; present-null parent_tx verified ok. Class
 fixes, all TDD-first:
 
 - Rung readers: recall/ttl/bench-canonical are dead-skipped +
-  enum-guarded, promotion_rates dead-skips (completed R53),
+  enum-guarded, promotion_rates stays historical (no dead-skip; R53 entry stands),
   measure remains an op-filtered inventory count (no dead-skip
   by design); dead rungs fall back to observation in recall.
 - Bench supersedes reads skip dead asserts (mirror of recall),
@@ -2044,3 +2044,35 @@ all TDD-first:
   bench empty-retract strict; export scans retract rows too.
 - Idempotent-retry revalidation semantics pinned + documented.
 584 tests green.
+
+
+## 2026-12-26 — Round-54 re-review: FAIL 2 P1; DEK cache + dead-target promotion closed
+
+**What happened.** Fifty-fourth review of 46f1e8b: FAIL, 0 P0 / 2 P1 /
+1 P2 / 3 P3. Parent re-ran all probes verbatim first: redact parity
+was cache-dependent (same-object promotions=1, fresh-reopen=0 —
+append-time key destruction did not invalidate _key_cache);
+promote accepted expired targets and tombstone ids, minting rung
+authority from erased evidence; corrupt rung content (missing e/a)
+committed at checkpoint then crashed recall; baseline_deliveries
+leaked WisdomError outside the bench ValueError family; non-object
+provenance crashed recall with AttributeError. Class fixes, all
+TDD-first:
+
+- Append destroy_keys path pops _key_cache per destroyed key:
+  redact/shred unreadable in-process immediately (expire 1 /
+  redact 0 parity pinned on the same object).
+- Promote denies non-assert/dead/superseded targets per-target
+  (TARGET_NOT_FOUND denied[] receipt, no abort).
+- _latest_rung reads plain_content single-source (enum-skip
+  continues to older live rows; corrupt content STORAGE at
+  checkpoint preflight, zero commits).
+- plain_content requires e/a/v keys (STORAGE).
+- Stored provenance/envelope JSON reads object-guarded
+  (_loads_obj → STORAGE) at ops consumers; trust_for_channel
+  tolerates non-string channels (untrusted).
+- Bench entry points share one error family (baseline wrapped
+  to ValueError like projections/promotion_rates).
+- Docs corrections: R52 promotion_rates line (historical, no
+  dead-skip); R53 redact-parity sentence (cache bug, now fixed).
+588 tests green.

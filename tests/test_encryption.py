@@ -302,12 +302,11 @@ def test_legacy_db_without_vhash_upgrades_on_open(project):
 def test_dry_run_repeat_shred_does_not_destroy_keys(project):
     log = TxLog.open(project)
     tid = _seed(log)
+    (wrapped,) = log.conn.execute(
+        "SELECT wrapped FROM datom_keys WHERE datom_id = ?", (tid,)).fetchone()
     forget(log, _forget_req(mode="shred", selectors={"datom_ids": [tid]}), now=NOW)
     assert log.has_key(tid) is False
-    # Simulate crash-window survivor: key row reinserted (wrap lost, use donor)
-    donor = _seed(log, text="zebra donor fact", key="enc2", entity="fact:enc2")
-    (wrapped,) = log.conn.execute(
-        "SELECT wrapped FROM datom_keys WHERE datom_id = ?", (donor,)).fetchone()
+    # Simulate crash-window survivor: the datom's own key row resurfaces.
     log.conn.execute(
         "INSERT OR REPLACE INTO datom_keys (datom_id, wrapped) VALUES (?,?)",
         (tid, wrapped))

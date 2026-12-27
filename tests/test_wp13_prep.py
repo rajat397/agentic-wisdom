@@ -4736,7 +4736,7 @@ def test_checkpoint_corrupt_rung_preflight(project):
     from wisdom.ops import checkpoint
 
     log, tid, rung = _promote_setup(project)
-    _corrupt_vjson(log, "a='wisdom.rung'", "not json")
+    _corrupt_vjson(log, "a='wisdom.rung'", '{"v":"belief"}', col="content")
     before = log.conn.execute("SELECT COUNT(*) FROM datom").fetchone()[0]
     with pytest.raises(WisdomError) as ei:
         checkpoint(log, {**_valid_env("c3"), "boundary": "stop",
@@ -5001,9 +5001,10 @@ def test_promotion_rates_redact_expire_parity(project):
                      "selectors": {"datom_ids": [rung]}}, now=NOW)
         counts[mode] = promotion_rates(log)["promotions"]
         log.close()
-    # Historical counting: both modes keep the rung assert readable
-    # in-log (redact scrubs exports; only shred destroys keys).
-    assert counts["expire"] == counts["redact"] == 1
+    # Historical counting: expire keeps the rung readable (counted);
+    # redact destroys its key (uncountable marker) — asymmetry pinned.
+    assert counts["expire"] == 1
+    assert counts["redact"] == 0
 
 
 def test_correct_bogus_rung_rejected(project):
@@ -5026,6 +5027,96 @@ def test_correct_bogus_rung_rejected(project):
                                  {"e": "fact:port", "a": "wisdom.rung",
                                   "v": "bogus"}], "rationale": "r"}, now=NOW)
     assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    log.close()
+
+
+def test_promote_dead_target_denied(project):
+    """Promote denies dead/superseded/tombstone targets per-target (R53 F2)."""
+    from wisdom.ops import checkpoint, commit, forget
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    seed = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                            "channel": "user_message",
+                            "observations": [{"e": "fact:x",
+                                              "a": "wisdom.fact.claim",
+                                              "v": "y"}]}, now=NOW)
+    tid = seed["accepted"][0]
+    forget(log, {**_valid_env("fg"), "mode": "expire",
+                 "reason_code": "user_request",
+                 "authorization": {"principal": "user:o", "role": "owner"},
+                 "selectors": {"datom_ids": [tid]}}, now=NOW)
+    out = commit(log, {**_valid_env("c1"), "action": "promote",
+                       "targets": [tid], "target_rung": "belief",
+                       "rationale": "r"}, now=NOW)
+    assert out["status"] == "denied"
+    tomb = log.conn.execute(
+        "SELECT id FROM datom WHERE op='retract'").fetchone()[0]
+    out2 = commit(log, {**_valid_env("c2"), "action": "promote",
+                        "targets": [tomb], "target_rung": "belief",
+                        "rationale": "r"}, now=NOW)
+    assert out2["status"] == "denied"
+    assert log.conn.execute(
+        "SELECT COUNT(*) FROM datom WHERE a='wisdom.rung'").fetchone()[0] == 0
+    log.close()
+
+
+def test_checkpoint_corrupt_content_preflight(project):
+    """Corrupt rung content fails checkpoint pre-commit (R53 F3)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint
+
+    log, tid, rung = _promote_setup(project)
+    _corrupt_vjson(log, "a='wisdom.rung'", '{"v":"belief"}', col="content")
+    before = log.conn.execute("SELECT COUNT(*) FROM datom").fetchone()[0]
+    with pytest.raises(WisdomError) as ei:
+        checkpoint(log, {**_valid_env("c3"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "1111"}]}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    after = log.conn.execute("SELECT COUNT(*) FROM datom").fetchone()[0]
+    assert after == before
+    log.close()
+
+
+def test_baseline_deliveries_valueerror(project):
+    """Bench entry points share the ValueError family (R53 F4)."""
+    import pytest
+
+    from wisdom.bench.metrics import baseline_deliveries
+
+    log, tid, rung = _promote_setup(project)
+    _corrupt_vjson(log, "a='wisdom.rung'", '{"v":"belief"}', col="content")
+    with pytest.raises(ValueError):
+        baseline_deliveries(log, [{"text": "8080"}])
+    log.close()
+
+
+def test_recall_nonobject_provenance_storage(project):
+    """Non-object stored provenance is STORAGE at recall (R53 F6)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "y"}]}, now=NOW)
+    _corrupt_vjson(log, "e='fact:x'", "[]", col="provenance")
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r1"),
+                     "query": {"entities": ["fact:x"]},
+                     "tier": "on_demand",
+                     "budget": {"max_tokens": 2000}}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
     log.close()
 
 

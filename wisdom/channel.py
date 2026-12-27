@@ -25,6 +25,8 @@ TRUST_ORDER = ("untrusted", "assistant", "system", "user")
 
 
 def trust_for_channel(channel):
+    if not isinstance(channel, str):
+        return "untrusted"
     return CHANNELS.get(channel, "untrusted")
 
 

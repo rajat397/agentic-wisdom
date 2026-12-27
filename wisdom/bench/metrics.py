@@ -231,7 +231,7 @@ def portability_fidelity(dir_a, dir_b):
         log_b.close()
 
 
-def baseline_deliveries(log, queries):
+def _baseline_deliveries_impl(log, queries):
     """Plain-FTS dump baseline (16.1): every assert text, no authority."""
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE VIRTUAL TABLE dump USING fts5(text, datom_id UNINDEXED)")
@@ -254,6 +254,13 @@ def baseline_deliveries(log, queries):
                 out.append(did)
     conn.close()
     return out
+
+
+def baseline_deliveries(log, queries):
+    try:
+        return _baseline_deliveries_impl(log, queries)
+    except WisdomError as err:
+        raise ValueError(str(err)) from err
 
 
 def _reject_constant(c):

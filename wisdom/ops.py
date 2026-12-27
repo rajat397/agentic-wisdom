@@ -529,6 +529,15 @@ def _loads_stored(text, label="stored value"):
         raise WisdomError(STORAGE, f"corrupt {label}: {err}") from err
 
 
+def _loads_obj(text, label="stored value"):
+    """_loads_stored + object shape (R53 F6): non-object stored JSON is
+    STORAGE, never an AttributeError at dict-assuming consumers."""
+    value = _loads_stored(text, label)
+    if not isinstance(value, dict):
+        raise WisdomError(STORAGE, f"corrupt {label}: not an object")
+    return value
+
+
 def _dead_and_superseded(log):
     """(dead, superseded) datom-id sets from live tombstones (R52 F2/F3)."""
     dead = set()
@@ -554,16 +563,20 @@ def _dead_and_superseded(log):
 
 
 def _latest_rung(log, entity):
-    """Latest live enum rung value for an entity, or None (R52 F2)."""
+    """Latest live enum rung value for an entity, or None (R52 F2).
+
+    Single source via plain_content (R53 F3): non-enum latest rows are
+    skipped (mirroring recall), corrupt content is STORAGE."""
     dead, _superseded = _dead_and_superseded(log)
-    for _rid, _vtext in log.conn.execute(
-            "SELECT id, v_json FROM datom WHERE e = ?"
+    for _rid, _ctext in log.conn.execute(
+            "SELECT id, content FROM datom WHERE e = ?"
             " AND a = 'wisdom.rung' AND op='assert'"
             " ORDER BY tx_seq DESC", (entity,)):
         if _rid in dead:
             continue
-        _rv = log.plain_v(_loads_stored(_vtext, "rung value"), _rid)
-        return _rv if _rv in ("observation", "belief", "wisdom") else None
+        _rv = log.plain_content(_ctext, _rid).get("v")
+        if _rv in ("observation", "belief", "wisdom"):
+            return _rv
     return None
 
 
@@ -638,7 +651,7 @@ def effective_trusts(log, as_of_seq=None):
             continue
         if as_of_seq is not None and tseq > as_of_seq:
             continue
-        envelope = _loads_stored(envelope_text)
+        envelope = _loads_obj(envelope_text, "tx envelope")
         if envelope.get("op") != "endorse" or "parent_tx" in envelope:
             continue
         c = log.plain_content(ctext, did_)
@@ -709,7 +722,7 @@ def _corroboration_map(log, candidates, eff, retracted, superseded,
                 f" WHERE d.op='assert' AND d.v_hash IN ({_ph_v})", _vhashes):
             _by_ea.setdefault((_e2, _a2), []).append(
                 (_did2, canonical_bytes(log.plain_v(_loads_stored(_vtext2), _did2)).decode("utf-8"),
-                 _trust2, _loads_stored(_prov2), _tt2, _seq2))
+                 _trust2, _loads_obj(_prov2, "provenance"), _tt2, _seq2))
         for _did2, _e2, _a2, _vtext2, _trust2, _prov2, _tt2, _seq2 in log.conn.execute(
                 "SELECT d.id, d.e, d.a, d.v_json, d.trust, d.provenance, t.tx_time, d.tx_seq"
                 " FROM datom d INDEXED BY idx_datom_a"
@@ -718,7 +731,7 @@ def _corroboration_map(log, candidates, eff, retracted, superseded,
                 " AND d.a IN ('wisdom.rung', 'wisdom.owner')", _ents):
             _by_ea.setdefault((_e2, _a2), []).append(
                 (_did2, canonical_bytes(log.plain_v(_loads_stored(_vtext2), _did2)).decode("utf-8"),
-                 _trust2, _loads_stored(_prov2), _tt2, _seq2))
+                 _trust2, _loads_obj(_prov2, "provenance"), _tt2, _seq2))
         _checks = _source_checks(log, eff, retracted, superseded, as_of_seq, watermark)
         for _c in candidates:
             _best = tx_times.get(_c["tx_seq"])
@@ -1006,7 +1019,7 @@ def recall(log, req, now=None, record_delivery=True):
         raw = value_text(content)
         candidates.append({
             "did": did, "content": content, "trust": trust,
-            "provenance": _loads_stored(prov_text), "tx_seq": tx_seq,
+            "provenance": _loads_obj(prov_text, "provenance"), "tx_seq": tx_seq,
             "score": round(-bm25, 6),
             "delivered": (QUOTE_PREFIX + raw) if trust == "untrusted" else raw,
         })
@@ -1286,7 +1299,7 @@ def _load_datoms(log, target_ids):
         ).fetchone()
         if row is None:
             raise WisdomError(TARGET_NOT_FOUND, tid)
-        loaded.append((tid, log.plain_content(row[0], tid), row[1], _loads_stored(row[2])))
+        loaded.append((tid, log.plain_content(row[0], tid), row[1], _loads_obj(row[2], "provenance")))
     return loaded
 
 
@@ -1311,7 +1324,7 @@ def _corroborated(log, target_id, content, provenance, eff=None):
         other = log.plain_content(ctext, did)
         if other.get("v") != content.get("v"):
             continue
-        prov = _loads_stored(ptext)
+        prov = _loads_obj(ptext, "provenance")
         if (prov.get("source_ref") != provenance.get("source_ref")
                 or prov.get("harness_id") != provenance.get("harness_id")):
             return True
@@ -1499,11 +1512,19 @@ def commit(log, req, now=None):
         rung = req.get("target_rung")
         if rung not in ("belief", "wisdom"):
             raise WisdomError(INVALID_REQUEST, "target_rung must be belief or wisdom")
+        _dead_p, _superseded_p = _dead_and_superseded(log)
         for tid in targets:
             try:
                 _, content, recorded, provenance = _load_one(log, tid)
             except WisdomError as err:
                 denied.append({"target": tid, "code": err.code, "reason": str(err)})
+                continue
+            _op_row = log.conn.execute(
+                "SELECT op FROM datom WHERE id = ?", (tid,)).fetchone()
+            if not _op_row or _op_row[0] != "assert" \
+                    or tid in _dead_p or tid in _superseded_p:
+                denied.append({"target": tid, "code": TARGET_NOT_FOUND,
+                               "reason": "target is not a live assert"})
                 continue
             trust = eff.get(tid, recorded)  # source class = effective class (8.3)
             code = reason = None

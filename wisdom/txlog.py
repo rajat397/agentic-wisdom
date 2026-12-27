@@ -787,6 +787,8 @@ class TxLog:
                 # before commit rolls both back (WP5b review F4).
                 self.conn.execute(
                     "DELETE FROM datom_keys WHERE datom_id = ?", (_dk,))
+                if hasattr(self, "_key_cache"):
+                    self._key_cache.pop(_dk, None)
             self.conn.execute(
                 "INSERT OR REPLACE INTO view_head (view, built_from_head) VALUES ('fts', ?)",
                 (digest,),
