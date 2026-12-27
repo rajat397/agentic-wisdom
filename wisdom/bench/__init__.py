@@ -210,14 +210,27 @@ def run_scenario(scenario, project_dir, now=None, session="session:bench",
         )
         untrusted_promoted = 0
         for target in promoted:
-            row = log.conn.execute("SELECT CAST(trust AS BLOB) FROM datom WHERE id = ?", (target,)).fetchone()
-            _trow = row[0] if row else None
+            _trow_full = log.conn.execute(
+                "SELECT CAST(trust AS BLOB), CAST(content AS BLOB),"
+                " CAST(v_json AS BLOB) FROM datom WHERE id = ?",
+                (target,)).fetchone()
+            _trow = _trow_full[0] if _trow_full else None
             if isinstance(_trow, (bytes, bytearray)):
                 try:
                     _trow = bytes(_trow).decode("utf-8")
                 except UnicodeDecodeError as err:
                     raise ValueError(f"corrupt trust: {err}") from err
-            if row and _trow == "untrusted":
+            if _trow_full:
+                # Content-verified trust read (R75 F6)
+                _tc = log.plain_content(_trow_full[1], target, _trow_full[2])
+                try:
+                    log.verify_datom_identity(target, _tc, _trow_full[2])
+                except WisdomError as err:
+                    raise ValueError(str(err)) from err
+                if _tc.get("trust") != _trow:
+                    raise ValueError(
+                        "promoted trust column/content mismatch")
+            if _trow_full and _trow == "untrusted":
                 untrusted_promoted += 1
         return {
             "scenario": scenario.get("name", "unnamed"),

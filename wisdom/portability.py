@@ -955,7 +955,11 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
     eff = effective_trusts(log)
     awaiting_ids = []
     for did in imported_ids(log):
-        (recorded,) = log.conn.execute("SELECT CAST(trust AS BLOB) FROM datom WHERE id = ?", (did,)).fetchone()
+        _rrow = log.conn.execute("SELECT CAST(trust AS BLOB) FROM datom WHERE id = ?", (did,)).fetchone()
+        if _rrow is None:
+            raise WisdomError(
+                STORAGE, "imported datom row missing")
+        (recorded,) = _rrow
         if isinstance(recorded, (bytes, bytearray)):
             try:
                 recorded = bytes(recorded).decode("utf-8")

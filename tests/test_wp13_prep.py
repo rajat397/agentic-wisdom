@@ -8923,3 +8923,211 @@ def test_append_replay_linkage_storage(project):
                    idempotency_key="append-replay-key-01")
     assert ei.value.code == "WISDOM_E_STORAGE"
     log.close()
+
+
+def test_live_conflict_column_flip_storage(project):
+    """Column-e flip away cannot hide a conflict (R75 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import _live_conflict, checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "value one"},
+                                          {"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "value two"}]}, now=NOW)
+    _x, y = s["accepted"]
+    _xcont = log.plain_content(log.conn.execute(
+        "SELECT content FROM datom WHERE id=?", (_x,)).fetchone()[0], _x)
+    assert _live_conflict(log, _xcont, exclude_id=_x) is True
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute("UPDATE datom SET e='fact:other' WHERE id=?", (y,))
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        _live_conflict(log, _xcont, exclude_id=_x)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_supersedes_a_flip_storage(project):
+    """Supersedes a-column flip cannot hide supersession (R75 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "port is 8080"},
+                                          {"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "port is 9999"}]}, now=NOW)
+    old, new = s["accepted"]
+    commit(log, {**_valid_env("c1"), "action": "resolve_conflict",
+                 "targets": [old, new], "owner": "user:o",
+                 "supersedes": [old], "rationale": "pick new"}, now=NOW)
+    srow = log.conn.execute(
+        "SELECT id FROM datom WHERE a='wisdom.supersedes'").fetchone()[0]
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE datom SET a='wisdom.fact.claim' WHERE id=?", (srow,))
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r1"),
+                     "query": {"text": "port 9999"},
+                     "tier": "on_demand", "budget": {"max_tokens": 4000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_corroborated_column_flip_storage(project):
+    """Column-e flip on corroborator is STORAGE at promote (R75 F3 mint gate)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    a = checkpoint(log, {**_valid_env("a1"), "boundary": "stop",
+                         "channel": "assistant_output", "source_ref": "s1",
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080"}]}, now=NOW)
+    b = checkpoint(log, {**_valid_env("b1"), "boundary": "stop",
+                         "channel": "system_prompt", "source_ref": "s2",
+                         "harness": {"id": "other-harness", "version": "1"},
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080"}]}, now=NOW)
+    aid, bid = a["accepted"][0], b["accepted"][0]
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute("UPDATE datom SET e='fact:other' WHERE id=?", (bid,))
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        commit(log, {**_valid_env("c1"), "action": "promote",
+                     "targets": [aid], "target_rung": "belief",
+                     "rationale": "r"}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_w2_imported_evidence_not_counted(project):
+    """W2 requires EFFECTIVE user evidence, not recorded (R75 F2)."""
+    from wisdom.ops import _load_datoms, _wisdom_gates, checkpoint, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "target value"}]}, now=NOW)
+    tid = s["accepted"][0]
+    # W1: delivery in two sessions
+    for i in (1, 2):
+        _e = _valid_env(f"r{i}")
+        _e["session_id"] = f"session:s{i}"
+        recall(log, {**_e, "query": {"entities": ["fact:x"]},
+                     "tier": "on_demand", "budget": {"max_tokens": 4000}},
+               now=NOW)
+    y = checkpoint(log, {**_valid_env("cy"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "correction value"}]}, now=NOW)
+    z = checkpoint(log, {**_valid_env("cz"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "target value"}]}, now=NOW)
+    _tid, content, _trust, _prov = _load_datoms(log, [tid])[0]
+    # evidence rows recorded user but effectively capped (unendorsed imports)
+    eff = {tid: "system", y["accepted"][0]: "assistant",
+           z["accepted"][0]: "assistant"}
+    gate = _wisdom_gates(log, tid, content, "system", eff)
+    assert gate is not None and "W2" in gate[1], gate
+    log.close()
+
+
+def test_ceiling_missing_imported_row_storage(project):
+    """Imported id with no datom row is STORAGE/P1-detection (R75 F4).
+
+    effective_trusts must not silently drop it (portability receipt loop
+    would then crash raw); assert the ceiling path raises or the id is
+    covered -- pinned here at effective_trusts."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import effective_trusts
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.conn.execute(
+        "INSERT INTO imported_datoms (datom_id, imported_at)"
+        " VALUES (?, '2026-01-01T00:00:00.000000Z')",
+        ("sha256:" + "00" * 32,))
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        effective_trusts(log)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_live_conflict_prov_flip_dead_row_storage(project):
+    """Provenance flip on dead conflict row is STORAGE (R75 F5)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, forget
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "value one"},
+                                          {"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "value two"}]}, now=NOW)
+    _x, y = s["accepted"]
+    forget(log, {**_valid_env("f1"), "mode": "expire",
+                 "reason_code": "user_request",
+                 "authorization": {"principal": "user:o", "role": "owner"},
+                 "selectors": {"datom_ids": [y]}}, now=NOW)
+    _forged_prov = {"channel": "user_message", "harness_id": "h2",
+                    "session_id": "s9", "actor": "user:u",
+                    "source_ref": "s9-ref"}
+    _corrupt_vjson(log, "id=?", _json.dumps(_forged_prov),
+                   col="provenance", params=(y,))
+    with pytest.raises(WisdomError) as ei:
+        checkpoint(log, {**_valid_env("c2"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "value three"}]}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()

@@ -639,32 +639,77 @@ def _loads_obj(text, label="stored value"):
     return value
 
 
-def _load_supersedes(log, skip_ids=frozenset(), max_seq=None):
-    """Verified (did, tx_seq, targets) for wisdom.supersedes rows (R70 F3):
-    wrapper parity + full column parity + identity, content-sourced."""
-    out = []
+def _verified_asserts(log, max_seq=None):
+    """Every column-op='assert' row, content-verified (R75 F1).
+
+    Minting scans filter on CONTENT e/a, never on fetch columns: a
+    column flipped away from its content would otherwise evade parity
+    entirely. Full column parity runs per row; rows past max_seq are
+    skipped pre-load (prefix semantics)."""
     for _row in log.conn.execute(
-            "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB), tx_seq,"
+            "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB),"
             " CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB),"
             " CAST(trust AS BLOB), CAST(valid_from AS BLOB),"
-            " CAST(valid_to AS BLOB), CAST(provenance AS BLOB) FROM datom"
-            " WHERE a='wisdom.supersedes' AND op='assert'"
-            + (" AND tx_seq <= ?" if max_seq is not None else "")
-            + " ORDER BY tx_seq", (() if max_seq is None else (max_seq,))):
-        _did, _ctext, _vtext, _seq = _row[0], _row[1], _row[2], _row[3]
-        _cont = log.plain_content(_ctext, _did, _vtext)
-        if _decode_text(_row[4], "entity") != _cont.get("e") \
-                or _decode_text(_row[5], "attribute") != _cont.get("a") \
-                or _decode_text(_row[6], "op") != _cont.get("op") \
-                or _decode_text(_row[7], "trust") != _cont.get("trust") \
-                or _decode_text(_row[8], "valid_from") \
+            " CAST(valid_to AS BLOB), CAST(provenance AS BLOB), tx_seq"
+            " FROM datom WHERE op='assert' ORDER BY tx_seq"):
+        if max_seq is not None and _row[10] > max_seq:
+            continue
+        _yield_ok = True
+        try:
+            _cont = log.plain_content(_row[1], _row[0], _row[2])
+        except WisdomError:
+            # Wrapper-corrupt row: content-only parity still catches
+            # column flips (R72 sweep lesson); the row is never yielded
+            # as evidence (per-target loaders deny it themselves).
+            try:
+                _cont = log.plain_content(_row[1], _row[0])
+            except WisdomError:
+                # Shape-destroyed: yield raw/column identity so mint
+                # consumers can STORAGE on filter match (R75).
+                import json as _json
+                try:
+                    _raw = _json.loads(bytes(_row[1]).decode("utf-8"))
+                    if not isinstance(_raw, dict):
+                        _raw = None
+                except Exception:
+                    _raw = None
+                yield (_row[0], _raw, None, _row[10], True,
+                       _decode_text(_row[3], "entity"),
+                       _decode_text(_row[4], "attribute"))
+                continue
+            _yield_ok = False
+        if _yield_ok:
+            log.verify_datom_identity(
+                _row[0], _cont, _row[2], tx_seq=_row[10])
+        _prov = _loads_obj(_row[9], "provenance")
+        if _decode_text(_row[3], "entity") != _cont.get("e") \
+                or _decode_text(_row[4], "attribute") != _cont.get("a") \
+                or _decode_text(_row[5], "op") != _cont.get("op") \
+                or _decode_text(_row[6], "trust") != _cont.get("trust") \
+                or _decode_text(_row[7], "valid_from") \
                 != _cont.get("valid_from") \
-                or _decode_text(_row[9], "valid_to") \
+                or _decode_text(_row[8], "valid_to") \
                 != _cont.get("valid_to") \
-                or not _prov_equal(_cont.get("provenance"),
-                                   _loads_obj(_row[10], "provenance")):
-            raise WisdomError(STORAGE, "supersedes column/content mismatch")
-        log.verify_datom_identity(_did, _cont, _vtext)
+                or not _prov_equal(_cont.get("provenance"), _prov):
+            raise WisdomError(
+                STORAGE, "assert column/content mismatch")
+        yield (_row[0], _cont, _prov, _row[10], not _yield_ok,
+               _decode_text(_row[3], "entity"),
+               _decode_text(_row[4], "attribute"))
+
+
+def _load_supersedes(log, skip_ids=frozenset(), max_seq=None):
+    """Verified (did, tx_seq, targets) for wisdom.supersedes rows (R70 F3):
+    content-filtered via _verified_asserts (R75 F1), content-sourced."""
+    out = []
+    for _did, _cont, _prov, _seq, _corrupt, _ce2, _ca2 in _verified_asserts(
+            log, max_seq=max_seq):
+        _match_a = _cont.get("a") if _cont is not None else _ca2
+        if _match_a != "wisdom.supersedes":
+            continue
+        if _corrupt:
+            raise WisdomError(
+                STORAGE, "supersedes wrapper corrupt")  # R75 F1-mint
         if _did in skip_ids:
             continue  # verified above, then excluded (R71 F6)
         _sv = _cont.get("v")
@@ -673,7 +718,6 @@ def _load_supersedes(log, skip_ids=frozenset(), max_seq=None):
             raise WisdomError(STORAGE, "corrupt wisdom.supersedes value")
         out.append((_did, _seq, _sv))
     return out
-
 
 def _dead_and_superseded(log):
     """(dead, superseded) datom-id sets from live tombstones (R52 F2/F3)."""
@@ -862,6 +906,9 @@ def effective_trusts(log, as_of_seq=None):
             result[did] = endorse_ceiling(
                 _recorded_t,
                 endorsements.get(did, []))
+        if set(result) != imported:
+            raise WisdomError(
+                STORAGE, "imported datom row missing")
     return result
 
 def _source_checks(log, eff, retracted, superseded, as_of_seq, watermark):
@@ -1651,37 +1698,25 @@ def _corroborated(log, target_id, content, provenance, eff=None):
     if eff is None:
         eff = effective_trusts(log)
     _dead_c, _superseded_c = _dead_and_superseded(log)
-    for did, ctext, trust, ptext, _ce2, _ca2, _cop2, _vj2 in log.conn.execute(
-        "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB), CAST(provenance AS BLOB), CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE e = ? AND a = ? AND op='assert'",
-        (content["e"], content["a"]),
-    ):
-        trust = _decode_text(trust, "trust")
+    _prov_complete(provenance)
+    for did, other, prov, _seq, _corrupt, _ce2, _ca2 in _verified_asserts(log):
         if did == target_id:
             continue
-        other = log.plain_content(ctext, did, _vj2)
-        log.verify_datom_identity(did, other, _vj2)
-        if other.get("e") != content["e"] \
-                or other.get("a") != content["a"] \
-                or other.get("op") != "assert":
+        _me = other.get("e") if other is not None else _ce2
+        _ma = other.get("a") if other is not None else _ca2
+        if _me != content["e"] or _ma != content["a"]:
+            continue  # content-filtered fetch (R75 F1/F3)
+        if _corrupt:
             raise WisdomError(
-                STORAGE, "corroborator content identity mismatch")
-        if other.get("trust") != _decode_text(trust, "trust"):
-            raise WisdomError(
-                STORAGE, "trust column/content mismatch")
-        prov = _loads_obj(ptext, "provenance")
+                STORAGE, "corroborator wrapper corrupt")  # R75 F1-mint
         _prov_complete(prov)
-        _prov_complete(provenance)
         if not _prov_equal(other.get("provenance"), prov):
             raise WisdomError(
                 STORAGE, "provenance column/content mismatch")
         if did in _dead_c or did in _superseded_c \
-                or trust_rank(eff.get(did, trust)) < trust_rank("system"):
+                or trust_rank(eff.get(did, other.get("trust"))) \
+                < trust_rank("system"):
             continue  # verified above, then excluded (R73 F1/R74 F2)
-        if _decode_text(_ce2, "entity") != other.get("e") \
-                or _decode_text(_ca2, "attribute") != other.get("a") \
-                or _decode_text(_cop2, "op") != content.get("op"):
-            raise WisdomError(
-                STORAGE, "corroborator column/content mismatch")
         try:
             _same_v = canonical_bytes(other.get("v")) \
                 == canonical_bytes(content.get("v"))
@@ -1727,32 +1762,16 @@ def _provenance(req, channel, source_ref):
 def _live_conflict(log, content, exclude_id=None):
     """True when another live datom asserts a different value for (e, a)."""
     dead, superseded = _dead_and_superseded(log)
-    for did, ctext, _trust_b, _ce2, _ca2, _cop2, _vj2, _cprov_b in log.conn.execute(
-        "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB), CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(v_json AS BLOB), CAST(provenance AS BLOB) FROM datom WHERE e = ? AND a = ? AND op = 'assert'",
-        (content["e"], content["a"]),
-    ):
+    for did, other, _prov, _seq, _corrupt, _ce2, _ca2 in _verified_asserts(log):
         if did == exclude_id:
             continue
-        other = log.plain_content(ctext, did, _vj2)
-        log.verify_datom_identity(did, other, _vj2)
-        if other.get("e") != content["e"] \
-                or other.get("a") != content["a"] \
-                or other.get("op") != "assert":
+        _me = other.get("e") if other is not None else _ce2
+        _ma = other.get("a") if other is not None else _ca2
+        if _me != content["e"] or _ma != content["a"]:
+            continue  # content-filtered fetch (R75 F1)
+        if _corrupt:
             raise WisdomError(
-                STORAGE, "conflict row identity mismatch")
-        if other.get("trust") != _decode_text(_trust_b, "trust") \
-                or _decode_text(_ce2, "entity") != other.get("e") \
-                or _decode_text(_ca2, "attribute") != other.get("a") \
-                or _decode_text(_cop2, "op") != content.get("op"):
-            raise WisdomError(
-                STORAGE, "conflict row column/content mismatch")
-        if other.get("trust") != _decode_text(_trust_b, "trust"):
-            raise WisdomError(
-                STORAGE, "trust column/content mismatch")
-        if not _prov_equal(other.get("provenance"),
-                           _loads_obj(_cprov_b, "provenance")):
-            raise WisdomError(
-                STORAGE, "conflict row provenance mismatch")
+                STORAGE, "conflict row wrapper corrupt")  # R75 F1-mint
         if did in dead or did in superseded:
             continue  # verified above, then excluded (R73 F1/R74 F2)
         if _canon_bytes(other.get("v")) != _canon_bytes(content.get("v")):
@@ -1797,9 +1816,10 @@ def _wisdom_gates(log, tid, content, trust, eff):
             raise WisdomError(
                 STORAGE, "correction row identity mismatch")
         same = _canon_bytes(c.get("v")) == _canon_bytes(content.get("v"))
-        if ctrust == "user" and not same and correction_tx is None:
+        _eff_trust = eff.get(_cid, ctrust) if eff else ctrust
+        if _eff_trust == "user" and not same and correction_tx is None:
             correction_tx = tseq
-        elif ctrust == "user" and same and correction_tx is not None and tseq > correction_tx:
+        elif _eff_trust == "user" and same and correction_tx is not None and tseq > correction_tx:
             reasserted = True
     if not reasserted:
         return PROMOTION_DENIED, "wisdom requires surviving a correction (W2)"
