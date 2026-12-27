@@ -196,8 +196,25 @@ def export_log(log, out_dir):
                        if _blob_src0.exists() else set())
         out = Path(out_dir)
         out.mkdir(parents=True, exist_ok=True)
-        _holds = sorted(k[len("legal_hold:"):] for (k,) in log.conn.execute(
-            "SELECT key FROM meta WHERE key LIKE 'legal_hold:%'"))
+        _holds = []
+        for (_k,) in log.conn.execute(
+                "SELECT CAST(key AS BLOB) FROM meta"
+                " WHERE key LIKE 'legal_hold:%'"):
+            if isinstance(_k, (bytes, bytearray)):
+                try:
+                    _k = bytes(_k).decode("utf-8")
+                except UnicodeDecodeError as err:
+                    raise WisdomError(
+                        STORAGE, f"corrupt meta key: {err}") from err
+            _hid = _k[len("legal_hold:"):]
+            if log.conn.execute(
+                    "SELECT 1 FROM datom WHERE id = ? AND tx_seq <= ?",
+                    (_hid, _snap_seq)).fetchone() is None:
+                raise WisdomError(
+                    STORAGE,
+                    "legal hold references missing datom")
+            _holds.append(_hid)
+        _holds.sort()
         _redacted_ids = set()
         _ref_all = set()
         for _did2, _vtext in log.conn.execute(

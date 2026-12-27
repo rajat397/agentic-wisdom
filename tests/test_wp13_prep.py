@@ -6972,6 +6972,154 @@ def test_promote_multi_target_per_target_denial(project):
     log.close()
 
 
+def test_selector_quote_prefix(project):
+    """Untrusted items are quote-demarcated on selector path too (R64 F1)."""
+    from wisdom.ops import checkpoint, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "tool_output",
+                     "channel": "tool_output",
+                     "observations": [{"e": "tool:x",
+                                       "a": "wisdom.tool.output",
+                                       "v": "INJECTED TEXT"}]}, now=NOW)
+    page = recall(log, {**_valid_env("r1"),
+                        "query": {"entities": ["tool:x"]},
+                        "tier": "on_demand",
+                        "budget": {"max_tokens": 2000}}, now=NOW)
+    assert page["items"][0]["text"].startswith("[untrusted")
+    log.close()
+
+
+def test_canonical_prov_mismatch(project):
+    """Content/column provenance divergence fails bench typed (R64 F3)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.bench.metrics import canonical_projections, promotion_rates
+
+    log, tid, rung = _promote_setup(project)
+    _ct = log.plain_content(log.conn.execute(
+        "SELECT content FROM datom WHERE id=?", (tid,)).fetchone()[0], tid)
+    _ct["provenance"] = {**_ct["provenance"], "channel": "tool_output"}
+    _corrupt_vjson(log, "id=?", _json.dumps(_ct), col="content",
+                   params=(tid,))
+    with pytest.raises(ValueError):
+        canonical_projections(log)
+    with pytest.raises(ValueError):
+        promotion_rates(log)
+    log.close()
+
+
+def test_mcp_trust_mismatch_storage(project):
+    """MCP trust column/content divergence is STORAGE (R64 F4)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.mcp_server import _read_resource
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "y"}]}, now=NOW)
+    tid = s["accepted"][0]
+    _corrupt_vjson(log, "id=?", "system", col="trust", params=(tid,))
+    pid = log.get_meta("project_id")
+    with pytest.raises(WisdomError) as ei:
+        _read_resource(log, f"wisdom://{pid}/datom/{tid}")
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_forget_older_than_surrogate_storage(project):
+    """Surrogate tx_time fails forget STORAGE, never silent skip (R64 F5)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, forget
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "y"}]}, now=NOW)
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='tx'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE tx SET tx_time=tx_time || char(55296) WHERE tx_seq=1")
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        forget(log, {**_valid_env("f5"), "mode": "expire",
+                     "reason_code": "user_request",
+                     "authorization": {"principal": "user:o",
+                                       "role": "owner"},
+                     "selectors": {"older_than": "2027-01-01T00:00:00Z"}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_export_ghost_hold_storage(project, tmp_path):
+    """Ghost legal-hold keys fail export STORAGE (R64 F6)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.portability import export_log
+
+    log, tid, rung = _promote_setup(project)
+    log.conn.execute(
+        "INSERT INTO meta VALUES ('legal_hold:datom:sha256:deadbeef', '1')")
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        export_log(log, str(tmp_path / "exp"))
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_cursor_payload_type_validation(project):
+    """Mistyped signed cursor fields are CURSOR errors (R64 F8)."""
+    import hashlib as _hl
+
+    import pytest
+
+    from wisdom.canonical import canonical_bytes as _cb
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, recall
+    from wisdom.paging import encode_cursor
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "y"}]}, now=NOW)
+    secret = log.get_meta("cursor_secret")
+    qh = _hl.sha256(_cb({"entities": ["fact:x"]})).hexdigest()[:16]
+    for payload in ({"query_hash": qh, "exp": "x", "offset": 0,
+                     "watermark": 1},
+                    {"query_hash": qh, "offset": ["x"], "watermark": 1},
+                    {"query_hash": qh, "offset": 0, "watermark": "x"}):
+        token = encode_cursor(secret, payload)
+        with pytest.raises(WisdomError) as ei:
+            recall(log, {**_valid_env("r8"),
+                         "query": {"entities": ["fact:x"]},
+                         "tier": "on_demand",
+                         "budget": {"max_tokens": 2000},
+                         "cursor": token}, now=NOW)
+        assert ei.value.code == "WISDOM_E_CURSOR", payload
+    log.close()
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

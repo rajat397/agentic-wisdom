@@ -966,6 +966,16 @@ def recall(log, req, now=None, record_delivery=True):
     watermark = None
     if req.get("cursor"):
         payload = decode_cursor(secret, req["cursor"])
+        _exp = payload.get("exp")
+        if _exp is not None and (isinstance(_exp, bool)
+                                 or not isinstance(_exp, (int, float))):
+            raise WisdomError(CURSOR, "cursor exp malformed")
+        for _of in ("offset", "o", "watermark"):
+            _ov = payload.get(_of)
+            if _ov is not None and (isinstance(_ov, bool)
+                                    or not isinstance(_ov, int)
+                                    or _ov < 0):
+                raise WisdomError(CURSOR, f"cursor {_of} malformed")
         if "query_hash" in payload:  # v2 cursor (10.8)
             if payload.get("query_hash") != query_hash:
                 raise WisdomError(CURSOR, "cursor belongs to a different query")
@@ -1148,7 +1158,7 @@ def recall(log, req, now=None, record_delivery=True):
             "did": did, "content": content, "trust": _trust_d,
             "provenance": _cprov, "tx_seq": tx_seq,
             "score": round(-bm25, 6),
-            "delivered": (QUOTE_PREFIX + raw) if trust == "untrusted" else raw,
+            "delivered": (QUOTE_PREFIX + raw) if _trust_d == "untrusted" else raw,
         })
     _ea_live = {}
     for _c in candidates:
@@ -1521,8 +1531,8 @@ def _provenance(req, channel, source_ref):
 def _live_conflict(log, content, exclude_id=None):
     """True when another live datom asserts a different value for (e, a)."""
     dead, superseded = _dead_and_superseded(log)
-    for did, ctext in log.conn.execute(
-        "SELECT id, CAST(content AS BLOB) FROM datom WHERE e = ? AND a = ? AND op = 'assert'",
+    for did, ctext, _trust_b in log.conn.execute(
+        "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB) FROM datom WHERE e = ? AND a = ? AND op = 'assert'",
         (content["e"], content["a"]),
     ):
         if did == exclude_id or did in dead or did in superseded:
@@ -1533,6 +1543,9 @@ def _live_conflict(log, content, exclude_id=None):
                 or other.get("op") != "assert":
             raise WisdomError(
                 STORAGE, "conflict row identity mismatch")
+        if other.get("trust") != _decode_text(_trust_b, "trust"):
+            raise WisdomError(
+                STORAGE, "trust column/content mismatch")
         if canonical_bytes(other.get("v")) != canonical_bytes(content.get("v")):
             return True
     return False
@@ -2201,7 +2214,7 @@ def forget(log, req, now=None):
         for _did, _tt in log.conn.execute(
                 "SELECT d.id, CAST(t.tx_time AS BLOB) FROM datom d JOIN tx t"
                 " ON t.tx_seq = d.tx_seq WHERE d.op='assert'"):
-            _td = _parse_ts(_tt)
+            _td = _parse_ts(_decode_text(_tt, "tx_time"))
             if _td is not None and _cut is not None and _td < _cut:
                 _add([_did])
     _vr = sel.get("valid_time_range")
@@ -2216,7 +2229,8 @@ def forget(log, req, now=None):
                               "selectors.valid_time_range is reversed")
         for _did, _vfrom, _vto in log.conn.execute(
                 "SELECT id, CAST(valid_from AS BLOB), CAST(valid_to AS BLOB) FROM datom WHERE op='assert'"):
-            _a_dt, _b_dt = _parse_ts(_vfrom), _parse_ts(_vto)
+            _a_dt = _parse_ts(_decode_text(_vfrom, "valid_from"))
+            _b_dt = _parse_ts(_decode_text(_vto, "valid_to"))
             if (_a_dt is None or _a_dt <= _vt_dt) and (_b_dt is None or _b_dt > _vf_dt):
                 _add([_did])  # half-open [valid_from, valid_to) overlap
     _hashes_raw = sel.get("blob_hashes")

@@ -277,9 +277,9 @@ def _read_resource(log, uri):
             except UnicodeDecodeError as err:
                 raise WisdomError(
                     STORAGE, f"corrupt trust: {err}") from err
-            if content.get("trust") != _trust_d:
-                raise WisdomError(
-                    STORAGE, "trust column/content mismatch")
+        if content.get("trust") != _trust_d:
+            raise WisdomError(
+                STORAGE, "trust column/content mismatch")
         doc = {"id": did, "e": content.get("e"), "a": content.get("a"),
                "v": content.get("v"), "trust": _trust_d,
                "provenance": _prov, "tx_seq": row[3],

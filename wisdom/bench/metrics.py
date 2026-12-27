@@ -182,6 +182,14 @@ def _canonical_projections_impl(log):
             except UnicodeEncodeError as err:
                 raise ValueError(
                     "corrupt provenance field source_ref") from err
+        try:
+            _same_prov = canonical_bytes(prov) == canonical_bytes(
+                c.get("provenance"))
+        except (ValueError, TypeError, OverflowError,
+                RecursionError) as err:
+            raise ValueError(f"corrupt provenance: {err}") from err
+        if not _same_prov:
+            raise ValueError("provenance column/content mismatch")
         _trust_d = _decode_text(trust, "trust")
         _vf_d = _decode_text(vf, "valid_from")
         _vt_d = _decode_text(vt, "valid_to")
@@ -424,6 +432,14 @@ def _promotion_rates_impl(log):
             except UnicodeEncodeError as err:
                 raise ValueError(
                     "corrupt provenance field source_ref") from err
+        try:
+            _same_prov_p = canonical_bytes(_pv) == canonical_bytes(
+                _pc.get("provenance"))
+        except (ValueError, TypeError, OverflowError,
+                RecursionError) as err:
+            raise ValueError(f"corrupt provenance: {err}") from err
+        if not _same_prov_p:
+            raise ValueError("provenance column/content mismatch")
         ch = _pv.get("channel")
         if ch == "user_correction" and e in promoted_entities:
             corrective_entities.add(e)

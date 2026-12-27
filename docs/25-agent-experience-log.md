@@ -2289,7 +2289,7 @@ raw on surrogate values. Class fixes, all TDD-first:
 
 ## 2026-12-26 — Round-62 re-review: PARTIAL 0 P1; canonical comparisons + CAST fetches
 
-**What happened.** Sixty-second review of a3d81ec: PARTIAL, 0 P0 /
+**What happened.** Sixty-second review of 47339c1: PARTIAL, 0 P0 /
 0 P1 / 3 P2 / 4 P3 — eighth consecutive P1-free round. Parent
 re-ran all probes verbatim first: corroboration value equality
 was loose Python equality (1 == True minted belief from a
@@ -2367,3 +2367,34 @@ fields silently. Class fixes, all TDD-first:
 - Canonical provenance equality at every compare site
   (column/content cross-checks included).
 654 tests green.
+
+
+## 2026-12-26 — Round-65 re-review: PARTIAL 0 P1; canonical comparisons + CAST completion
+
+**What happened.** Sixty-fifth review of 966fc53: PARTIAL, 0 P0 /
+0 P1 / 4 P2 / 5 P3 — ninth consecutive P1-free round. Parent
+re-ran all probes verbatim first: corroboration value equality
+was loose Python equality (1 == True minted belief same-harness
+from a different-value claim); selector-path recall dropped the
+untrusted quote prefix (CAST bytes compared to str); trust
+column swaps escalated authority silently at recall/promote/MCP;
+corroborator content entity divergence minted belief; bench
+canonical/projections accepted column-only provenance divergence
+and surrogate fields silently. Class fixes, all TDD-first:
+
+- Canonical-bytes equality for corroboration values and all
+  provenance column/content comparisons (1-vs-true caught).
+- Trust/e/a/op column-vs-content cross-checks at recall,
+  _corroborated, _live_conflict, _wisdom_gates, _load_datoms,
+  MCP reads → STORAGE on divergence.
+- CAST AS BLOB sweep completed (corr-map e/a/trust/tx_time,
+  effective_trusts d.content, dedupe digest, bench trust/vf/vt,
+  measure aggregations, cursor secret, cli built_from_head):
+  surrogate bytes reach guarded parsers, never driver decode.
+- Bench/measure provenance copies encode-probe every field;
+  canonical vf/vt/trust cross-checked vs content.
+- Promote incomplete provenance is per-target denied (docstring
+  contract restored); endorse aborts whole-op (documented).
+- Docs ordinals/hashes corrected in place (R62 hash, R63 ninth,
+  R64 tenth by the R55 anchor).
+660 tests green.
