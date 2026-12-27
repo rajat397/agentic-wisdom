@@ -95,6 +95,8 @@ def ingest(log, db_path, *, project_dir, limit=None):
                 except (ValueError, TypeError, RecursionError):
                     continue
                 role = _msg.get("role") if isinstance(_msg, dict) else None
+                if not isinstance(role, str):
+                    continue
                 channel = _ROLE_CHANNEL.get(role)
                 if channel is None:
                     continue

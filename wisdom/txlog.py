@@ -614,15 +614,14 @@ class TxLog:
                     raise WisdomError(
                         INVALID_REQUEST,
                         f"datom {_k} must be a non-empty string")
-            for _k in ("op", "trust"):
-                if _k in _d and (not isinstance(_d[_k], str) or not _d[_k]):
-                    raise WisdomError(
-                        INVALID_REQUEST,
-                        f"datom {_k} must be a non-empty string")
-            if "trust" in _d and _d["trust"] not in (
-                    "untrusted", "assistant", "system", "user"):
+            if not all(k in _d for k in ("op", "trust", "provenance")):
+                raise WisdomError(
+                    INVALID_REQUEST, "datom needs op, trust, provenance")
+            if _d["op"] not in ("assert", "retract", "redact"):
+                raise WisdomError(INVALID_REQUEST, "unknown datom op")
+            if _d["trust"] not in ("untrusted", "assistant", "system", "user"):
                 raise WisdomError(INVALID_REQUEST, "unknown trust class")
-            if "provenance" in _d and not isinstance(_d["provenance"], dict):
+            if not isinstance(_d["provenance"], dict):
                 raise WisdomError(
                     INVALID_REQUEST,
                     "datom provenance must be an object")

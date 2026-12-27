@@ -1724,3 +1724,38 @@ fixes, all TDD-first:
   (schema-tolerant). CLI sqlite falsifier extended to a valid
   project with garbage source db.
 522 tests green.
+
+
+## 2026-12-26 — Round-44 re-review: FAIL 3 P1; secret-scan completion, meta exclusion, injective sessions
+
+**What happened.** Forty-fourth review of 7d155ed: FAIL, 0 P0 / 3 P1 /
+4 P2 / 4 P3. Parent re-ran all probes verbatim first: secrets
+persisted via metadata keys, nested observation values, and
+correct/record_decision assertion values (and were recall-delivered
+in the probe itself); ingest crashed on unhashable message roles;
+new wisdom.evidence datoms were recall-delivered and TTL-sweepable;
+append still crashed post-BEGIN on missing op/trust/provenance and
+bad op; artifact scan recursed unbounded on unfiltered extra keys;
+session sanitization aliased distinct sessions; correct/resolve
+rationale dropped (surrogates silently accepted); summary prefix
+overmatched wisdom.summaryx. Class fixes, all TDD-first:
+
+- Secret scan completed: dict keys scanned; observations,
+  correct assertions, and decision text scanned recursively
+  (_reject_secret_shapes everywhere a value persists).
+- wisdom.evidence + wisdom.rationale added to _META_ATTRS (never
+  deliverable, never swept); correct committed[] excludes both.
+- Rationale persisted as wisdom.rationale datoms on correct +
+  resolve (promote basis / decision datom already carried it);
+  rationale encodability gated at entry for all actions.
+- Session derivation injective: verbatim only for pattern-shaped
+  session:* ids; otherwise percent-encoded + sha256 suffix.
+- Append datoms require op/trust/provenance presence with op in
+  {assert,retract,redact} pre-BEGIN.
+- Artifact scan runs on the filtered persisted dict only
+  (depth/finite-gated first); extra keys ignored by policy.
+- Summary matching exact: wisdom.summary or wisdom.summary.*.
+- Ingest: non-string roles skipped per row.
+- Spec amendment (F10): docs/09 §9.5 records constraints as
+  reserved (type-gated, no brief field yet).
+530 tests green.

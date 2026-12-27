@@ -61,7 +61,8 @@ _TIERS = {"always", "on_demand", "background"}
 _TTL_DAYS = {"observation": 7, "belief": 90}
 # Authority plumbing is never deliverable content (10.7 items are beliefs).
 _META_ATTRS = {"wisdom.rung", "wisdom.promotion.basis", "wisdom.owner",
-               "wisdom.supersedes", "wisdom.trust.endorse", "wisdom.conflict.rule"}
+               "wisdom.supersedes", "wisdom.trust.endorse", "wisdom.conflict.rule",
+               "wisdom.evidence", "wisdom.rationale"}
 # Spec 9.9 envelope reserve (tokens), spent before item budget.
 _RESERVE = {"always": 32, "on_demand": 64, "background": 64}
 
@@ -140,7 +141,8 @@ def _reject_secret_shapes(value):
                 SECRET_BLOCKED,
                 f"a {hit}-shaped secret was blocked at the write boundary")
     elif isinstance(value, dict):
-        for _v in value.values():
+        for _k, _v in value.items():
+            _reject_secret_shapes(_k)
             _reject_secret_shapes(_v)
     elif isinstance(value, list):
         for _v in value:
@@ -318,11 +320,7 @@ def _build_datoms(req):
         _validate_assertion(obs["e"], obs["a"], obs["v"])
         if obs["a"] == "wisdom.rung" and obs["v"] not in ("observation", "belief", "wisdom"):
             raise WisdomError(INVALID_REQUEST, f"invalid rung {obs['v']!r}")
-        secret = find_secret(obs["v"])
-        if secret:
-            raise WisdomError(
-                SECRET_BLOCKED, f"a {secret}-shaped secret was blocked at the write boundary"
-            )
+        _reject_secret_shapes(obs["v"])
         if obs.get("trust") is not None and obs["trust"] != derived:
             raise WisdomError(
                 TRUST_ESCALATION,
@@ -341,11 +339,17 @@ def _build_datoms(req):
     # F1 semantics (spec 9.3): state stored as observations, metadata
     # stored, artifacts stored by hash — same tx, channel trust.
     _sess = req["session_id"]
-    if re.fullmatch(ENTITY_PATTERN, _sess):
+    if re.fullmatch(ENTITY_PATTERN, _sess) \
+            and _sess.startswith("session:"):
         _session_entity = _sess
     else:
-        _san = re.sub(r"[^A-Za-z0-9._-]", "_", _sess)[:48] or "unknown"
-        _session_entity = f"session:{_san}"
+        _enc = "".join(
+            ch if ch.isascii() and (ch.isalnum() or ch in "._-")
+            else "".join(f"%{b:02X}" for b in ch.encode("utf-8"))
+            for ch in _sess)[:40] or "unknown"
+        _suffix = hashlib.sha256(
+            _sess.encode("utf-8")).hexdigest()[:12]
+        _session_entity = f"session:{_enc}-{_suffix}"
 
     def _synthetic(attr, value):
         _validate_assertion(_session_entity, attr, value)
@@ -398,13 +402,15 @@ def _build_datoms(req):
         _reject_secret_shapes(req["metadata"])
         _synthetic("wisdom.checkpoint.metadata", req["metadata"])
     for _art in (req.get("artifacts") or []):
-        _reject_secret_shapes(_art)
+        _art_v = {k: _art[k] for k in
+                  ("uri", "sha256", "media_type", "content_ref")
+                  if k in _art}
+        _reject_nonfinite(_art_v)
+        _reject_secret_shapes(_art_v)
         if not re.fullmatch(r"[0-9a-f]{64}", _art["sha256"]):
             raise WisdomError(INVALID_REQUEST,
                               "artifacts sha256 must be 64 hex characters")
-        _synthetic("wisdom.artifact", {
-            k: _art[k] for k in
-            ("uri", "sha256", "media_type", "content_ref") if k in _art})
+        _synthetic("wisdom.artifact", _art_v)
     return datoms
 
 
@@ -823,7 +829,8 @@ def recall(log, req, now=None, record_delivery=True):
         content = log.plain_content(content_text, did)
         if (_include or {}).get("summaries") is False and (
                 content.get("derived_summary")
-                or str(content.get("a", "")).startswith("wisdom.summary")):
+                or str(content.get("a", "")) == "wisdom.summary"
+                or str(content.get("a", "")).startswith("wisdom.summary.")):
             continue  # derived summaries excluded on request (10.6)
         if did in superseded:
             _sup_by_ea.setdefault((content["e"], content["a"]), []).append(did)
@@ -976,7 +983,8 @@ def recall(log, req, now=None, record_delivery=True):
                             if c["provenance"].get("source_ref") else []),
             "quote_only": effective == "untrusted",
             "derived_summary": bool(
-                str(c["content"].get("a", "")).startswith("wisdom.summary")
+                str(c["content"].get("a", "")) == "wisdom.summary"
+                or str(c["content"].get("a", "")).startswith("wisdom.summary.")
                 or c["content"].get("derived_summary")),
             "score": c.get("final_score", c["score"]),
             "rank_reasons": ["bm25_norm", "rung_weight", "trust_weight",
@@ -1281,6 +1289,7 @@ def commit(log, req, now=None):
     if not isinstance(rationale, str) or not rationale:
         raise WisdomError(INVALID_REQUEST, "rationale is required")
     _reject_secret_shapes(rationale)
+    _require_encodable(rationale, "rationale")
     # Structural typing at commit entry (R20 F1): mistyped owner/targets
     # fail as INVALID_REQUEST, never as sqlite/canonical crashes.
     if req.get("owner") is not None and not isinstance(req.get("owner"), str):
@@ -1310,6 +1319,14 @@ def commit(log, req, now=None):
     def _evidence_datom(entity, tag):
         return {
             "e": entity, "a": "wisdom.evidence", "v": list(_evidence),
+            "valid_from": None, "valid_to": None, "op": "assert",
+            "trust": promoter_trust,
+            "provenance": _provenance(req, channel, tag),
+        }
+
+    def _rationale_datom(entity, tag):
+        return {
+            "e": entity, "a": "wisdom.rationale", "v": rationale,
             "valid_from": None, "valid_to": None, "op": "assert",
             "trust": promoter_trust,
             "provenance": _provenance(req, channel, tag),
@@ -1405,6 +1422,7 @@ def commit(log, req, now=None):
                                    assertion.get("valid_from"),
                                    assertion.get("valid_to"))
             _validate_assertion(assertion["e"], assertion["a"], assertion["v"])
+            _reject_secret_shapes(assertion["v"])
             datoms.append({
                 "e": assertion["e"], "a": assertion["a"], "v": assertion["v"],
                 "valid_from": assertion.get("valid_from"),
@@ -1418,6 +1436,8 @@ def commit(log, req, now=None):
             if _evidence:
                 datoms.append(_evidence_datom(assertion["e"],
                                               "evidence:new"))
+            datoms.append(_rationale_datom(assertion["e"],
+                                           "rationale:new"))
 
     elif action == "resolve_conflict":
         supersedes = req.get("supersedes")
@@ -1455,6 +1475,7 @@ def commit(log, req, now=None):
                 datoms.append(_rule_datom(entity, "conflict-rule:resolve"))
             if _evidence:
                 datoms.append(_evidence_datom(entity, "evidence:resolve"))
+            datoms.append(_rationale_datom(entity, "rationale:resolve"))
             cid = "conflict:" + hashlib.sha256(
                 "".join(sorted(set(loaded) | set(supersedes))).encode()
             ).hexdigest()[:16]
@@ -1471,6 +1492,7 @@ def commit(log, req, now=None):
             e = assertion.get("e") or "decision:recorded"
             v = assertion.get("v", req.get("rationale", ""))
             _reject_nonfinite(v)
+            _reject_secret_shapes(v)
             _validate_assertion(e, "wisdom.decision.text", v)
             text_d = {
                 "e": e, "a": "wisdom.decision.text", "v": v,
@@ -1509,7 +1531,8 @@ def commit(log, req, now=None):
                     "SELECT op, a FROM datom WHERE id = ?",
                     (did,)).fetchone()
                 if _row[0] == "assert" and _row[1] not in (
-                        "wisdom.conflict.rule", "wisdom.evidence"):
+                        "wisdom.conflict.rule", "wisdom.evidence",
+                        "wisdom.rationale"):
                     committed.append(did)
     return {
         "status": "ok" if not denied else ("partial" if committed else "denied"),

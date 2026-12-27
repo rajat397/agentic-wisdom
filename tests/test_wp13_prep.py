@@ -3011,7 +3011,7 @@ def test_checkpoint_session_entity_derivation(project):
     rows = log.conn.execute(
         "SELECT e, a FROM datom WHERE a='wisdom.state.current_task'"
     ).fetchall()
-    assert rows and rows[0][0] == "session:abc123"
+    assert rows and rows[0][0].startswith("session:abc123-")
     log.close()
 
 
@@ -3256,6 +3256,273 @@ def test_nul_and_unknown_state_gates(project, tmp_path):
                          "channel": "user_message", "observations": [],
                          "artifacts": [{"uri": "", "sha256": "a" * 64}]},
                    now=NOW)
+    log.close()
+
+
+def test_secret_scan_keys_and_nested(project):
+    """Dict keys + nested observation/assertion values scanned (R43 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    secret = "sk-ant-" + "a" * 20
+    log = TxLog.open(project)
+    seed = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                            "channel": "user_message",
+                            "observations": [{"e": "fact:port",
+                                              "a": "wisdom.fact.claim",
+                                              "v": "8080"}]}, now=NOW)
+    tid = seed["accepted"][0]
+    probes = [
+        lambda: checkpoint(log, {**_valid_env("k1"), "boundary": "stop",
+                                 "channel": "user_message",
+                                 "observations": [],
+                                 "metadata": {secret: "v"}}, now=NOW),
+        lambda: checkpoint(log, {**_valid_env("n1"), "boundary": "stop",
+                                 "channel": "user_message",
+                                 "observations": [{"e": "fact:x",
+                                                   "a": "wisdom.fact.claim",
+                                                   "v": {"k": secret}}]},
+                           now=NOW),
+        lambda: checkpoint(log, {**_valid_env("n2"), "boundary": "stop",
+                                 "channel": "user_message",
+                                 "observations": [{"e": "fact:x",
+                                                   "a": "wisdom.fact.claim",
+                                                   "v": [secret]}]},
+                           now=NOW),
+        lambda: commit(log, {**_valid_env("c1"), "action": "correct",
+                             "targets": [tid, {"e": "fact:port",
+                                                "a": "wisdom.fact.claim",
+                                                "v": secret}],
+                             "rationale": "r"}, now=NOW),
+        lambda: commit(log, {**_valid_env("c2"), "action": "record_decision",
+                             "targets": [{"e": "decision:x",
+                                          "a": "wisdom.fact.claim",
+                                          "v": secret}],
+                             "rationale": "r"}, now=NOW),
+    ]
+    for fn in probes:
+        with pytest.raises(WisdomError) as ei:
+            fn()
+        assert ei.value.code == "WISDOM_E_SECRET_BLOCKED"
+    log.close()
+
+
+def test_ingest_unhashable_role_and_deep_message(tmp_path):
+    """Non-str roles + deep message JSON skipped per row (R43 F2/F9)."""
+    import json
+    import sqlite3
+
+    from wisdom.ingest import ingest
+    from wisdom.txlog import TxLog
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    dbp = tmp_path / "src.db"
+    c = sqlite3.connect(dbp)
+    c.executescript(
+        "CREATE TABLE session(id TEXT, directory TEXT, time_updated INT);"
+        "CREATE TABLE message(id TEXT, session_id TEXT, time_created INT,"
+        " data TEXT);"
+        "CREATE TABLE part(id TEXT, session_id TEXT, message_id TEXT,"
+        " time_created, data TEXT);")
+    c.execute("INSERT INTO session VALUES ('s1', ?, 1)", (str(proj),))
+    deep = "[" * 10000 + "]" * 10000
+    c.execute("INSERT INTO message VALUES ('m1','s1',1,?)",
+              (json.dumps({"role": ["user"]}),))
+    c.execute("INSERT INTO part VALUES ('p1','s1','m1',1000,?)",
+              (json.dumps({"type": "text", "text": "hello there world"}),))
+    c.execute("INSERT INTO message VALUES ('m2','s1',1,?)", (deep,))
+    c.execute("INSERT INTO part VALUES ('p2','s1','m2',1000,?)",
+              (json.dumps({"type": "text", "text": "second good message"}),))
+    c.execute("INSERT INTO message VALUES ('m3','s1',1,?)",
+              (json.dumps({"role": {"x": 1}}),))
+    c.execute("INSERT INTO part VALUES ('p3','s1','m3',1000,?)",
+              (json.dumps({"type": "text", "text": "third good message"}),))
+    c.execute("INSERT INTO message VALUES ('m4','s1',1,?)",
+              (json.dumps({"role": "user"}),))
+    c.execute("INSERT INTO part VALUES ('p4','s1','m4',1000,?)",
+              (json.dumps({"type": "text",
+                           "text": "fourth good message here"}),))
+    c.commit()
+    c.close()
+    log = TxLog.open(proj)
+    assert ingest(log, dbp, project_dir=proj)["parts"] == 1
+    log.close()
+
+
+def test_evidence_meta_not_delivered(project):
+    """wisdom.evidence/rationale are meta: never recall-delivered (R43 F3)."""
+    from wisdom.ops import checkpoint, commit, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    seed = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                            "channel": "user_message",
+                            "observations": [{"e": "fact:port",
+                                              "a": "wisdom.fact.claim",
+                                              "v": "8080"}]}, now=NOW)
+    tid = seed["accepted"][0]
+    commit(log, {**_valid_env("c1"), "action": "correct",
+                 "targets": [tid, {"e": "fact:port",
+                                   "a": "wisdom.fact.claim", "v": "9090"}],
+                 "rationale": "r", "evidence": ["blob:sha256:abc"]},
+          now=NOW)
+    page = recall(log, {**_valid_env("r1"),
+                        "query": {"entities": ["fact:port"]},
+                        "tier": "on_demand", "budget": {"max_tokens": 4000}},
+                  now=NOW)
+    texts = [i["text"] for i in page["items"]]
+    assert not any("blob:sha256:abc" in t for t in texts)
+    assert log.conn.execute(
+        "SELECT COUNT(*) FROM datom WHERE a='wisdom.evidence'"
+    ).fetchone()[0] == 1
+    log.close()
+
+
+def test_append_presence_gates(project):
+    """append datoms require op/trust/provenance with valid op (R43 F4)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    full = {"e": "fact:x", "a": "wisdom.fact.claim", "v": "y",
+            "op": "assert", "trust": "user", "provenance": {}}
+    probes = [
+        lambda: log.append(op="checkpoint", writer_session_id="s",
+                           datoms=[{"e": "fact:x", "a": "wisdom.fact.claim",
+                                    "v": "y"}], now=NOW),
+        lambda: log.append(op="checkpoint", writer_session_id="s",
+                           datoms=[{k: v for k, v in full.items()
+                                    if k != "trust"}], now=NOW),
+        lambda: log.append(op="checkpoint", writer_session_id="s",
+                           datoms=[{k: v for k, v in full.items()
+                                    if k != "provenance"}], now=NOW),
+        lambda: log.append(op="checkpoint", writer_session_id="s",
+                           datoms=[{**full, "op": "bogus"}], now=NOW),
+        lambda: log.append(op="checkpoint", writer_session_id="s",
+                           datoms=[{**full, "provenance": []}], now=NOW),
+    ]
+    for fn in probes:
+        with pytest.raises(WisdomError) as ei:
+            fn()
+        assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    log.close()
+
+
+def test_artifact_filtered_scan(project):
+    """Only persisted artifact fields are scanned; deep extras ignored (R43 F5/F11)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    deep, cur = [], None
+    cur = deep
+    for _ in range(3000):
+        nxt = []
+        cur.append(nxt)
+        cur = nxt
+    receipt = checkpoint(log, {**_valid_env("a1"), "boundary": "stop",
+                               "channel": "user_message", "observations": [],
+                               "artifacts": [{"uri": "u", "sha256": "a" * 64,
+                                              "x": deep,
+                                              "note": "sk-ant-" + "a" * 20}]},
+                         now=NOW)
+    assert receipt["artifact_refs"] == ["a" * 64]
+    with pytest.raises(WisdomError) as ei:
+        checkpoint(log, {**_valid_env("a2"), "boundary": "stop",
+                         "channel": "user_message", "observations": [],
+                         "artifacts": [{"uri": "sk-ant-" + "a" * 20,
+                                        "sha256": "a" * 64}]}, now=NOW)
+    assert ei.value.code == "WISDOM_E_SECRET_BLOCKED"
+    log.close()
+
+
+def test_session_entity_injective(project):
+    """Distinct raw session ids derive distinct synthetic entities (R43 F6)."""
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    for sid_key, sess in (("i1", "a b"), ("i2", "a_b"), ("i3", "abc"),
+                          ("i4", "session:abc"), ("i5", "x" * 80)):
+        req = {**_valid_env(sid_key), "session_id": sess,
+               "boundary": "stop", "channel": "user_message",
+               "observations": [], "state": {"current_task": "t"}}
+        checkpoint(log, req, now=NOW)
+    ents = sorted(r[0] for r in log.conn.execute(
+        "SELECT DISTINCT e FROM datom WHERE a='wisdom.state.current_task'"))
+    assert len(ents) == 5, ents
+    assert "session:abc" in ents  # verbatim pattern-shaped session stays
+    log.close()
+
+
+def test_rationale_persisted_and_encodable(project):
+    """correct/resolve persist rationale datoms; surrogate rationale typed (R43 F7)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+
+    def seed(key, text):
+        return checkpoint(log, {**_valid_env(key), "boundary": "stop",
+                                "channel": "user_message",
+                                "observations": [{"e": "fact:port",
+                                                  "a": "wisdom.fact.claim",
+                                                  "v": text}]},
+                          now=NOW)["accepted"][0]
+
+    t1 = seed("s1", "8080")
+    t2 = seed("s2", "9090")
+    with pytest.raises(WisdomError):
+        commit(log, {**_valid_env("c1"), "action": "correct",
+                     "targets": [t1, {"e": "fact:port",
+                                      "a": "wisdom.fact.claim", "v": "7070"}],
+                     "rationale": "\ud800"}, now=NOW)
+    receipt = commit(log, {**_valid_env("c2"), "action": "resolve_conflict",
+                           "targets": [t1, t2], "owner": "user:o",
+                           "supersedes": [t2], "rationale": "pick t1",
+                           "evidence": ["blob:sha256:xyz"]}, now=NOW)
+    assert receipt["conflicts_resolved"]
+    rows = log.conn.execute(
+        "SELECT id, v_json FROM datom WHERE a='wisdom.rationale'").fetchall()
+    vals = [log.plain_v(_json.loads(v), i) for i, v in rows]
+    assert "pick t1" in vals
+    erows = log.conn.execute(
+        "SELECT id, v_json FROM datom WHERE a='wisdom.evidence'").fetchall()
+    evals = [log.plain_v(_json.loads(v), i) for i, v in erows]
+    assert ["blob:sha256:xyz"] in evals
+    log.close()
+
+
+def test_summary_prefix_exact(project):
+    """wisdom.summaryx is not a summary; only wisdom.summary[.x] marks (R43 F8)."""
+    from wisdom.ops import checkpoint, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:sx",
+                                       "a": "wisdom.summaryx",
+                                       "v": "not a summary"}]}, now=NOW)
+    page = recall(log, {**_valid_env("r1"),
+                        "query": {"entities": ["fact:sx"]},
+                        "tier": "on_demand", "budget": {"max_tokens": 2000},
+                        "include": {"summaries": False}}, now=NOW)
+    assert page["items"] and page["items"][0]["derived_summary"] is False
     log.close()
 
 

@@ -883,7 +883,7 @@ audit entry is the only side effect. A degraded page MUST say so and why.
 | `child` | object | yes | `{agent_role, context_window_tokens?}` |
 | `task` | string | yes | Imperative statement of the task |
 | `budget` | object | no | `{max_tokens}` default 1500 [assumed] |
-| `include` | object | no | `{decisions?: true, evidence?: true, open_questions?: true, constraints?: true}` |
+| `include` | object | no | `{decisions?: true, evidence?: true, open_questions?: true, constraints?: true}` (`constraints` reserved in this implementation: type-gated, no brief field yet — R44 disposition) |
 | `focus` | array of entity ids | no | What the child will need |
 
 **Outputs:** `handoff_id`, `artifact_ref` (`blob:sha256:...`), `brief` (rendered,
