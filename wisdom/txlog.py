@@ -341,7 +341,13 @@ class TxLog:
 
     def plain_content(self, content_text, did):
         """Stored datom content with its value decrypted."""
-        content = json.loads(content_text)
+        try:
+            content = json.loads(content_text)
+        except Exception as err:
+            raise WisdomError(
+                STORAGE, f"corrupt datom content: {err}") from err
+        if not isinstance(content, dict):
+            raise WisdomError(STORAGE, "corrupt datom content: not an object")
         content["v"] = self.plain_v(content.get("v"), did)
         return content
 

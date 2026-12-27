@@ -107,10 +107,9 @@ def _dead_sets(log):
             v = log.plain_v(json.loads(vtext), did)
         except Exception as err:
             raise ValueError(f"corrupt tombstone: {err}") from err
-        if not isinstance(v, str):
+        if not isinstance(v, str) or not v:
             raise ValueError("corrupt retract tombstone target")
-        if v:
-            retracted.add(v)
+        retracted.add(v)
     for did, vtext in log.conn.execute(
             "SELECT id, v_json FROM datom WHERE op='redact'"):
         try:
@@ -125,6 +124,8 @@ def _dead_sets(log):
     for did, vtext in log.conn.execute(
             "SELECT id, v_json FROM datom WHERE a='wisdom.supersedes'"
             " AND op='assert'"):
+        if did in retracted:
+            continue
         try:
             v = log.plain_v(json.loads(vtext), did)
         except Exception as err:
@@ -141,11 +142,12 @@ def canonical_projections(log):
     dead, superseded = _dead_sets(log)
     rungs = {}
     for did, ctext in log.conn.execute(
-            "SELECT id, content FROM datom WHERE a='wisdom.rung' ORDER BY tx_seq"):
+            "SELECT id, content FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"):
         if did in dead:
             continue
         c = log.plain_content(ctext, did)
-        rungs[c["e"]] = c["v"]
+        if c["v"] in ("observation", "belief", "wisdom"):
+            rungs[c["e"]] = c["v"]
     rows = []
     for did, ctext, trust, ptext, vf, vt in log.conn.execute(
             "SELECT id, content, trust, provenance, valid_from, valid_to"
@@ -316,9 +318,11 @@ def promotion_rates(log):
     prev_rung = {}
     promoted_entities, demoted_entities = set(), set()
     for did, ctext in log.conn.execute(
-            "SELECT id, content FROM datom WHERE a='wisdom.rung' ORDER BY tx_seq"):
+            "SELECT id, content FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"):
         c = log.plain_content(ctext, did)
         v, e = c.get("v"), c.get("e")
+        if v not in ("observation", "belief", "wisdom"):
+            continue
         if v in ("belief", "wisdom"):
             promotions += 1
             promoted_entities.add(e)
@@ -354,9 +358,12 @@ def promotion_rates(log):
         e = entity_of.get(v) if v else None
         if e in promoted_entities:
             corrective_entities.add(e)
+    _dead_pr, _superseded_pr = _dead_sets(log)
     for did, vtext in log.conn.execute(
             "SELECT id, v_json FROM datom WHERE a='wisdom.supersedes'"
             " AND op='assert'"):
+        if did in _dead_pr:
+            continue
         try:
             v = log.plain_v(json.loads(vtext), did)
         except Exception as err:

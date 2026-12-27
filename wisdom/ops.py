@@ -447,7 +447,12 @@ def _build_datoms(req):
 
 
 def checkpoint(log, req, now=None):
-    """Validate, derive trust, append one transaction, return the receipt."""
+    """Validate, derive trust, append one transaction, return the receipt.
+
+    Preflights run before append, so an idempotent retry after later
+    corruption revalidates and may raise STORAGE instead of returning
+    the stored receipt (pinned R51 F8).
+    """
     _validate_envelope(req)
     _check_project(log, req)
     now = _normalize_now(now)
@@ -457,11 +462,24 @@ def checkpoint(log, req, now=None):
     if not isinstance(boundary, str) or boundary not in _BOUNDARIES:
         raise WisdomError(INVALID_REQUEST, f"unknown boundary {_safe_repr(boundary)}")
     datoms = _build_datoms(req)  # validation first: a failed write must not poison meta
-    # Preflight demote-conflict scan (R50 F4): corrupt tombstones fail
-    # STORAGE before any write commits, never after.
+    # Preflight demote-conflict scan (R50 F4/R51 F3): corrupt tombstones
+    # and rung values fail STORAGE before any write commits, never after.
     for _d in datoms:
         if _d["op"] == "assert":
             _live_conflict(log, _d, exclude_id=datom_id(_d))
+            _rrow = log.conn.execute(
+                "SELECT id, v_json FROM datom WHERE e = ?"
+                " AND a = 'wisdom.rung' ORDER BY tx_seq DESC LIMIT 1",
+                (_d["e"],)).fetchone()
+            if _rrow:
+                try:
+                    log.plain_v(json.loads(_rrow[1]), _rrow[0])
+                except WisdomError:
+                    raise
+                except Exception as err:
+                    raise WisdomError(
+                        STORAGE,
+                        f"corrupt rung value: {err}") from err
     if not log.get_meta("project_id"):
         log.set_meta("project_id", req["project_id"])
     result = log.append(
@@ -495,7 +513,16 @@ def _demote_contradicted(log, req, new_datoms, now, lease_token=None):
             "SELECT id, v_json FROM datom WHERE e = ? AND a = 'wisdom.rung'"
             " ORDER BY tx_seq DESC LIMIT 1", (d["e"],),
         ).fetchone()
-        if not row or log.plain_v(json.loads(row[1]), row[0]) not in ("belief", "wisdom"):
+        if not row:
+            continue
+        try:
+            _rv = log.plain_v(json.loads(row[1]), row[0])
+        except WisdomError:
+            raise
+        except Exception as err:
+            raise WisdomError(
+                STORAGE, f"corrupt rung value: {err}") from err
+        if _rv not in ("belief", "wisdom"):
             continue
         demoted.add(d["e"])
         log.append(
@@ -848,12 +875,15 @@ def recall(log, req, now=None, record_delivery=True):
             retracted.add(_t)
     rungs = {}
     for _rid, ctext, rung_seq in log.conn.execute(
-        "SELECT id, content, tx_seq FROM datom WHERE a='wisdom.rung' ORDER BY tx_seq"
+        "SELECT id, content, tx_seq FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"
     ):
         if as_of_seq is not None and rung_seq > as_of_seq:
             continue
+        if _rid in retracted:
+            continue
         c = log.plain_content(ctext, _rid)
-        rungs[c["e"]] = c["v"]  # latest rung datom wins (promotion or demotion)
+        if c["v"] in ("observation", "belief", "wisdom"):
+            rungs[c["e"]] = c["v"]  # latest live rung datom wins
     superseded = set()
     for _did, vtext, sup_seq in log.conn.execute(
         "SELECT id, v_json, tx_seq FROM datom WHERE a='wisdom.supersedes' AND op='assert'"
@@ -974,12 +1004,15 @@ def recall(log, req, now=None, record_delivery=True):
             tx_times[_seq] = _tt
     rules = {}
     for _rid, ctext, rule_seq in log.conn.execute(
-        "SELECT id, content, tx_seq FROM datom WHERE a='wisdom.conflict.rule' ORDER BY tx_seq"
+        "SELECT id, content, tx_seq FROM datom WHERE a='wisdom.conflict.rule' AND op='assert' ORDER BY tx_seq"
     ):
         if as_of_seq is not None and rule_seq > as_of_seq:
             continue
+        if _rid in retracted:
+            continue
         rc = log.plain_content(ctext, _rid)
-        rules[rc["e"]] = rc["v"]  # latest rule wins
+        if rc["v"] in ("owner-wins", "manual", "merge-additive"):
+            rules[rc["e"]] = rc["v"]  # latest live rule wins
     groups = {}
     for c in candidates:
         groups.setdefault((c["content"]["e"], c["content"]["a"]), []).append(c)
@@ -1823,11 +1856,12 @@ def ttl_sweep(log, now=None):
             dead.add(_t)
     rungs = {}
     for rid, ctext, rseq in log.conn.execute(
-            "SELECT id, content, tx_seq FROM datom WHERE a='wisdom.rung' ORDER BY tx_seq"):
+            "SELECT id, content, tx_seq FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"):
         if rid in dead:
             continue
         c = log.plain_content(ctext, rid)
-        rungs[c["e"]] = c["v"]
+        if c["v"] in ("observation", "belief", "wisdom"):
+            rungs[c["e"]] = c["v"]
     datoms, swept = [], []
     for did, e, a, vt, ttime in log.conn.execute(
             "SELECT d.id, d.e, d.a, d.valid_to, t.tx_time FROM datom d"

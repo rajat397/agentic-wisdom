@@ -66,11 +66,19 @@ def _secret_shape_hit(value):
     return False
 
 
-def _validate_datom(d):
+def _validate_datom(d, redact_refs=None):
     # Return an error string, or None when the datom is schema-valid (spec
     # 7.5 entity/attribute patterns, 16 KiB inline cap, provenance complete).
+    # Scrubbed-shape exemptions require a backing redact tombstone when
+    # redact_refs is supplied (verify/import paths); None (direct calls)
+    # keeps the shape-only exemption.
     if not isinstance(d, dict):
         return "datom is not an object"
+    _scrubbed_exempt = (_is_scrubbed_original(d)
+                        and (redact_refs is None
+                             or (isinstance(d.get("v"), dict)
+                                 and d["v"].get("original_id") == d.get("id")
+                                 and d.get("id") in redact_refs)))
     for field in _REQUIRED:
         if field not in d:
             return f"datom missing {field}"
@@ -101,11 +109,11 @@ def _validate_datom(d):
     if _secret_shape_hit(d["e"]) or _secret_shape_hit(d["a"]):
         return "secret-shaped content"
     if (d["a"] == "wisdom.rung" and d["op"] == "assert"
-            and not _is_scrubbed_original(d)
+            and not _scrubbed_exempt
             and d["v"] not in ("observation", "belief", "wisdom")):
         return "invalid rung value"
     if (d["a"] == "wisdom.supersedes" and d["op"] == "assert"
-            and not _is_scrubbed_original(d)
+            and not _scrubbed_exempt
             and (not isinstance(d["v"], list)
                  or not all(isinstance(x, str) for x in d["v"]))):
         return "invalid supersedes value"
@@ -192,6 +200,22 @@ def export_log(log, out_dir):
             "SELECT key FROM meta WHERE key LIKE 'legal_hold:%'"))
         _redacted_ids = set()
         _ref_all = set()
+        for _did2, _vtext in log.conn.execute(
+                "SELECT id, v_json FROM datom WHERE op='retract'"
+                " AND tx_seq <= ?", (_snap_seq,)):
+            try:
+                _rv = log.plain_v(json.loads(_vtext), _did2)
+            except WisdomError:
+                raise
+            except Exception as err:
+                raise WisdomError(
+                    STORAGE,
+                    f"corrupt tombstone in export scan: {err}") from err
+            if not isinstance(_rv, str) or not _rv:
+                raise WisdomError(
+                    STORAGE,
+                    "corrupt tombstone in export scan: "
+                    "retract target malformed")
         for _did9, _vtext in log.conn.execute(
                 "SELECT id, v_json FROM datom WHERE op='redact' AND tx_seq <= ?",
                 (_snap_seq,)):
@@ -437,7 +461,7 @@ def verify_export(out_dir):
                     "reason": "envelope idempotency_key malformed",
                     "txs": index}
         _ptx = line.get("parent_tx")
-        if _ptx is not None:
+        if "parent_tx" in line:
             _ptx_bad = not isinstance(_ptx, dict) \
                 or set(_ptx) != {"project_id", "tx_seq", "tx_digest",
                                   "tx_time"} \
@@ -478,7 +502,7 @@ def verify_export(out_dir):
             return {"ok": False, "bad_tx": index,
                     "reason": "malformed: datoms is not a list", "txs": index}
         for d in line.get("datoms", []):
-            problem = _validate_datom(d)
+            problem = _validate_datom(d, _redact_refs)
             if problem:
                 return {"ok": False, "bad_tx": index, "reason": problem, "txs": index}
             _scrubbed = (_is_scrubbed_original(d)
@@ -563,19 +587,36 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
     # malformed export leaves the destination untouched. Appends are per-tx
     # atomic: a mid-loop failure can leave earlier txs imported, but the
     # destination is bound to the manifest project only on full success.
+    _log_text = (out / "log.jsonl").read_text(encoding="utf-8")
+    _redact_refs = set()
+    for _raw in _log_text.splitlines():
+        try:
+            _obj = _loads_strict(_raw)
+        except Exception:
+            continue
+        if not isinstance(_obj, dict):
+            continue
+        for _d in _obj.get("datoms", []) \
+                if isinstance(_obj.get("datoms", []), list) else []:
+            if isinstance(_d, dict) and _d.get("op") == "redact" \
+                    and isinstance(_d.get("v"), dict):
+                _oid = _d["v"].get("original_id")
+                if isinstance(_oid, str) and _oid:
+                    _redact_refs.add(_oid)
     parsed = []
-    for raw in (out / "log.jsonl").read_text(encoding="utf-8").splitlines():
+    for raw in _log_text.splitlines():
         if not raw.strip():
             continue
         line = _loads_strict(raw)
-        _raw_datoms = [{k: v for k, v in d.items() if k != "id"} for d in line["datoms"]]
+        _raw_datoms = line["datoms"]
         for d in _raw_datoms:
-            problem = _validate_datom(d)
+            problem = _validate_datom(d, _redact_refs)
             if problem:
                 raise WisdomError(INVALID_REQUEST, f"invalid datom in export: {problem}")
         # Scrubbed originals are not live asserts: skip (their redact
         # tombstone still imports and is what purge logic keys on).
-        datoms = [d for d in _raw_datoms if not _is_scrubbed_original(d)]
+        datoms = [{k: v for k, v in d.items() if k != "id"}
+                  for d in _raw_datoms if not _is_scrubbed_original(d)]
         parsed.append((line, datoms, len(_raw_datoms)))
 
     # One log binds one project (C-905): refuse mismatch up front; bind

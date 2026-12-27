@@ -1973,3 +1973,38 @@ TDD-first:
   legal_holds must be a list, idempotency_key required,
   blob_refs present-null rejected at append + verify.
 571 tests green.
+
+
+## 2026-12-26 — Round-52 re-review: FAIL 3 P1; rung/supersedes mirrors closed
+
+**What happened.** Fifty-second review of ed593a3: FAIL, 0 P0 / 3 P1 /
+2 P2 / 2 P3. Parent re-ran all probes verbatim first: redact-rung
+recall crashed raw TypeError (dict marker as rung), expire-rung
+leaked the tombstone id as the item rung; bench ignored
+retracted/redacted supersedes asserts (diverging from recall);
+checkpoint committed then crashed raw on corrupt rung v_json
+(demote read outside preflight); corrupt content column crashed
+raw at checkpoint preflight; scrubbed supersedes without a backing
+redact verified ok; present-null parent_tx verified ok. Class
+fixes, all TDD-first:
+
+- Rung readers (recall/ttl/bench/measure + conflict-rule) are
+  op='assert'-filtered, dead-skipped, and enum-guarded; dead
+  rungs fall back to observation.
+- Bench supersedes reads skip dead asserts (mirror of recall),
+  so retracted/redacted supersessions no longer diverge.
+- Checkpoint preflight extended to demote rung reads: corrupt
+  rung values fail STORAGE before any commit (demote read also
+  wrapped as belt-and-braces); plain_content parse failures are
+  STORAGE in txlog itself.
+- Scrubbed-shape exemptions unified: id-aware + redact-backed
+  predicate shared by verify and import (import two-pass refs).
+- parent_tx present-null rejected ("parent_tx" in line gate).
+- Per-op tombstone policy threaded everywhere (bench empty
+  retract strict; export scans retract rows too; legacy scalar
+  redact handling consistent per-op).
+- Forget preflights assert integrity before erasure commits;
+  post-append blob scans STORAGE-wrapped.
+- Idempotent-retry revalidation semantics pinned + documented
+  in checkpoint docstring.
+578 tests green.

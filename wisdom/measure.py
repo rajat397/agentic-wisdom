@@ -44,7 +44,7 @@ def measure(log, since=None):
     rungs = Counter(
         _rung_of(did, vtext)
         for did, vtext in conn.execute(
-            "SELECT id, v_json FROM datom WHERE a='wisdom.rung'")
+            "SELECT id, v_json FROM datom WHERE a='wisdom.rung' AND op='assert'")
     )
     redactions = conn.execute("SELECT count(*) FROM datom WHERE op='redact'").fetchone()[0]
     deliveries = conn.execute("SELECT count(*) FROM delivery_audit").fetchone()[0]
