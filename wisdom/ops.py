@@ -659,23 +659,49 @@ def _verified_asserts(log, max_seq=None):
             continue
         _ce2 = _decode_text(_row[3], "entity")
         _ca2 = _decode_text(_row[4], "attribute")
-        try:
-            _cont = _loads_obj(_row[1], "datom content")
-        except WisdomError:
-            yield (_row[0], None, None, _row[10], True, _ce2, _ca2,
-                   _row[1], _row[2])
-            continue
-        # Provenance parity against the stored canonical column bytes
-        # (append always writes canonical_bytes(prov)): one canonical
-        # encoding per row instead of parse+re-encode (R75 perf).
-        _prov = _cont.get("provenance")
-        try:
-            _prov_canon = canonical_bytes(_prov).decode("utf-8")
-        except (ValueError, TypeError, OverflowError,
-                RecursionError) as err:
-            raise WisdomError(
-                STORAGE,
-                f"corrupt provenance in assert scan: {err}") from err
+        _ckey = (_row[0], hashlib.sha256(bytes(_row[1])).hexdigest(),
+                 hashlib.sha256(bytes(_row[9])).hexdigest())
+        _pcache = getattr(log, "_parse_cache", None)
+        if _pcache is None:
+            _pcache = log._parse_cache = {}
+        _hit = _pcache.get(_ckey)
+        if _hit is not None:
+            _cont, _prov, _prov_ok = _hit
+        else:
+            try:
+                _cont = _loads_obj(_row[1], "datom content")
+            except WisdomError:
+                yield (_row[0], None, None, _row[10], True, _ce2, _ca2,
+                       _row[1], _row[2])
+                continue
+            _prov_col = _loads_obj(_row[9], "provenance")
+            _prov = _cont.get("provenance")
+            # Canonical equality, fast path: dict equality suffices unless
+            # bool/int/float values hide a canonical type difference.
+            if _prov != _prov_col:
+                _prov_ok = False
+            else:
+                _stack = [_prov]
+                _suspicious = False
+                while _stack and not _suspicious:
+                    _cur = _stack.pop()
+                    if isinstance(_cur, (bool, int, float)):
+                        _suspicious = True
+                    elif isinstance(_cur, dict):
+                        _stack += list(_cur.keys()) + list(_cur.values())
+                    elif isinstance(_cur, list):
+                        _stack += _cur
+                try:
+                    _prov_ok = (not _suspicious or canonical_bytes(_prov)
+                                == canonical_bytes(_prov_col))
+                except (ValueError, TypeError, OverflowError,
+                        RecursionError) as err:
+                    raise WisdomError(
+                        STORAGE,
+                        f"corrupt provenance in assert scan: {err}") from err
+            if len(_pcache) > 10000:
+                _pcache.clear()
+            _pcache[_ckey] = (_cont, _prov, _prov_ok)
         if _ce2 != _cont.get("e") \
                 or _ca2 != _cont.get("a") \
                 or _decode_text(_row[5], "op") != _cont.get("op") \
@@ -684,31 +710,18 @@ def _verified_asserts(log, max_seq=None):
                 != _cont.get("valid_from") \
                 or _decode_text(_row[8], "valid_to") \
                 != _cont.get("valid_to") \
-                or _decode_text(_row[9], "provenance") != _prov_canon:
+                or not _prov_ok:
             raise WisdomError(
                 STORAGE, "assert column/content mismatch")
         yield (_row[0], _cont, _prov, _row[10], False, _ce2, _ca2,
                _row[1], _row[2])
-
-def _asserts_snapshot(log, max_seq=None):
-    """Head-keyed memo of _verified_asserts rows (R75 perf): rescans are
-    O(log) decrypts; within one head the verified rows are immutable.
-    Consumers must not mutate the shared content dicts (read-only)."""
-    _head = log.head()
-    _cache = getattr(log, "_asserts_cache", None)
-    if _cache is not None and _cache[0] == _head and _cache[1] == max_seq:
-        return _cache[2]
-    _rows = list(_verified_asserts(log, max_seq=max_seq))
-    log._asserts_cache = (_head, max_seq, _rows)
-    return _rows
-
 
 def _load_supersedes(log, skip_ids=frozenset(), max_seq=None):
     """Verified (did, tx_seq, targets) for wisdom.supersedes rows (R70 F3):
     content-filtered via _verified_asserts (R75 F1), content-sourced."""
     out = []
     for _did, _cont, _prov, _seq, _corrupt, _ce2, _ca2, _ctext, _vtext \
-            in _asserts_snapshot(log, max_seq=max_seq):
+            in _verified_asserts(log, max_seq=max_seq):
         _match_a = _cont.get("a") if _cont is not None else _ca2
         if _match_a != "wisdom.supersedes":
             continue
@@ -729,12 +742,7 @@ def _load_supersedes(log, skip_ids=frozenset(), max_seq=None):
 def _dead_and_superseded(log):
     """(dead, superseded) datom-id sets from live tombstones (R52 F2/F3).
 
-    Head-keyed memo (R75 perf): repeated scans within one head reuse the
-    verified sets; appends move the head and invalidate."""
-    _head = log.head()
-    _cache = getattr(log, "_dead_cache", None)
-    if _cache is not None and _cache[0] == _head:
-        return set(_cache[1]), set(_cache[2])
+    """
     dead = set()
     for _op in ("retract", "redact"):
         for _did, _vtext, _cbody in log.conn.execute(
@@ -761,7 +769,6 @@ def _dead_and_superseded(log):
         if _cont.get("op") != "assert":
             raise WisdomError(
                 STORAGE, "assert column/content op mismatch")
-    log._dead_cache = (_head, frozenset(dead), frozenset(superseded))
     return dead, superseded
 
 
@@ -1709,7 +1716,7 @@ def _corroborated(log, target_id, content, provenance, eff=None):
     _dead_c, _superseded_c = _dead_and_superseded(log)
     _prov_complete(provenance)
     for did, other, prov, _seq, _corrupt, _ce2, _ca2, _ctext, _vtext \
-            in _asserts_snapshot(log):
+            in _verified_asserts(log):
         if did == target_id:
             continue
         _me = other.get("e") if other is not None else _ce2
@@ -1775,7 +1782,7 @@ def _live_conflict(log, content, exclude_id=None):
     """True when another live datom asserts a different value for (e, a)."""
     dead, superseded = _dead_and_superseded(log)
     for did, other, _prov, _seq, _corrupt, _ce2, _ca2, _ctext, _vtext \
-            in _asserts_snapshot(log):
+            in _verified_asserts(log):
         if did == exclude_id:
             continue
         _me = other.get("e") if other is not None else _ce2
