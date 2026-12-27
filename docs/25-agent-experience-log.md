@@ -1759,3 +1759,33 @@ overmatched wisdom.summaryx. Class fixes, all TDD-first:
 - Spec amendment (F10): docs/09 §9.5 records constraints as
   reserved (type-gated, no brief field yet).
 530 tests green.
+
+
+## 2026-12-26 — Round-45 re-review: FAIL 2 P1; secret scan everywhere, unforgeable sessions
+
+**What happened.** Forty-fifth review of f158f34: FAIL, 0 P0 / 2 P1 /
+2 P2 / 2 P3. Parent re-ran all probes verbatim first: secret-shaped
+actor/e/owner/supersedes persisted unscanned; crafted verbatim
+session id aliased another session's derived entity (single entity
+for both probes); import provenance, handoff text, and ingest
+session ids unscanned (secret present in db after ingest); append
+container valid_from crashed post-BEGIN; record_decision falsy
+wrong-typed e aliased to the default entity; deep wrong-typed
+values crashed error formatting via repr. Class fixes, all
+TDD-first:
+
+- Secret scan at every persistence surface: _validate_assertion
+  scans e/a; checkpoint + commit provenance values scanned;
+  commit owner + supersedes entries scanned; handoff rendered
+  fields scanned before blob write; import _validate_datom scans
+  e/a/provenance (iterative, stack-safe); ingest skips rows whose
+  session/part ids are secret-shaped.
+- Session derivation unforgeable: verbatim branch removed — every
+  session id is percent-encoded + sha256-suffixed, so no raw id
+  can equal another session's derived entity.
+- Append: valid_from/valid_to must be str|None pre-BEGIN.
+- record_decision: present non-string e is INVALID_REQUEST
+  (default only for absent/empty).
+- Error formatting: _safe_repr at every !r site in ops (10 sites)
+  + record_decision deny path; deep values fail typed.
+537 tests green.

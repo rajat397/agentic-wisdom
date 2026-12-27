@@ -104,6 +104,8 @@ def ingest(log, db_path, *, project_dir, limit=None):
                     _valid_from = _iso(p["time_created"])
                 except (TypeError, ValueError, OverflowError, OSError):
                     continue
+                if find_secret(sid) or find_secret(str(p["part_id"])):
+                    continue
                 parts += 1
                 datoms.append({
                     "e": f"session:{sid}",

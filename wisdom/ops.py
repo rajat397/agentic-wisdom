@@ -78,6 +78,15 @@ def _epoch_seconds(ts):
     return int(dt.timestamp())
 
 
+def _safe_repr(value):
+    """Repr for error messages over untrusted values (R44 F6): deep or
+    hostile containers must never crash error formatting itself."""
+    try:
+        return repr(value)[:80]
+    except Exception:  # noqa: BLE001 - repr itself is the failure mode
+        return f"<{type(value).__name__}>"
+
+
 def _validate_envelope(req):
     if not isinstance(req, dict):
         raise WisdomError(INVALID_REQUEST, "request must be a JSON object")
@@ -86,7 +95,7 @@ def _validate_envelope(req):
             raise WisdomError(INVALID_REQUEST, f"missing {field}")
     version = req["protocol_version"]
     if version != "0.1":
-        raise WisdomError(PROTOCOL_VERSION, f"unknown protocol version {version!r}")
+        raise WisdomError(PROTOCOL_VERSION, f"unknown protocol version {_safe_repr(version)}")
     key = req["idempotency_key"]
     if (not isinstance(key, str) or not 8 <= len(key) <= 128
             or not re.fullmatch(IDEM_KEY_PATTERN, key)):
@@ -113,14 +122,16 @@ def _check_project(log, req):
     bound = log.get_meta("project_id")
     if bound and req.get("project_id") != bound:
         raise WisdomError(PROJECT_NOT_FOUND,
-                          f"project {req.get('project_id')!r} is not bound to this log")
+                          f"project {_safe_repr(req.get('project_id'))} is not bound to this log")
 
 
 def _validate_assertion(e, a, v):
     if not isinstance(e, str) or not re.fullmatch(ENTITY_PATTERN, e):
-        raise WisdomError(INVALID_REQUEST, f"invalid entity id {e!r}")
+        raise WisdomError(INVALID_REQUEST, f"invalid entity id {_safe_repr(e)}")
     if not isinstance(a, str) or not re.fullmatch(ATTRIBUTE_PATTERN, a):
-        raise WisdomError(INVALID_REQUEST, f"invalid attribute {a!r}")
+        raise WisdomError(INVALID_REQUEST, f"invalid attribute {_safe_repr(a)}")
+    _reject_secret_shapes(e)
+    _reject_secret_shapes(a)
     try:
         _enc = canonical_bytes(v)
     except (ValueError, TypeError, OverflowError, RecursionError) as err:
@@ -279,6 +290,8 @@ def _build_datoms(req):
         "actor": _actor_of(req),
         "source_ref": req.get("source_ref"),
     }
+    for _pv in provenance.values():
+        _reject_secret_shapes(_pv)
     datoms = []
     _observations = req.get("observations", [])
     if not isinstance(_observations, list) or not all(
@@ -319,7 +332,7 @@ def _build_datoms(req):
                                obs.get("valid_to"))
         _validate_assertion(obs["e"], obs["a"], obs["v"])
         if obs["a"] == "wisdom.rung" and obs["v"] not in ("observation", "belief", "wisdom"):
-            raise WisdomError(INVALID_REQUEST, f"invalid rung {obs['v']!r}")
+            raise WisdomError(INVALID_REQUEST, f"invalid rung {_safe_repr(obs['v'])}")
         _reject_secret_shapes(obs["v"])
         if obs.get("trust") is not None and obs["trust"] != derived:
             raise WisdomError(
@@ -339,17 +352,15 @@ def _build_datoms(req):
     # F1 semantics (spec 9.3): state stored as observations, metadata
     # stored, artifacts stored by hash — same tx, channel trust.
     _sess = req["session_id"]
-    if re.fullmatch(ENTITY_PATTERN, _sess) \
-            and _sess.startswith("session:"):
-        _session_entity = _sess
-    else:
-        _enc = "".join(
-            ch if ch.isascii() and (ch.isalnum() or ch in "._-")
-            else "".join(f"%{b:02X}" for b in ch.encode("utf-8"))
-            for ch in _sess)[:40] or "unknown"
-        _suffix = hashlib.sha256(
-            _sess.encode("utf-8")).hexdigest()[:12]
-        _session_entity = f"session:{_enc}-{_suffix}"
+    # No verbatim branch (R44 F2): every session id is encoded+hashed, so
+    # a crafted pattern-shaped id can never forge another session's entity.
+    _enc = "".join(
+        ch if ch.isascii() and (ch.isalnum() or ch in "._-")
+        else "".join(f"%{b:02X}" for b in ch.encode("utf-8"))
+        for ch in _sess)[:40] or "unknown"
+    _suffix = hashlib.sha256(
+        _sess.encode("utf-8")).hexdigest()[:12]
+    _session_entity = f"session:{_enc}-{_suffix}"
 
     def _synthetic(attr, value):
         _validate_assertion(_session_entity, attr, value)
@@ -423,7 +434,7 @@ def checkpoint(log, req, now=None):
     if boundary is None:
         raise WisdomError(INVALID_REQUEST, "boundary is required")
     if not isinstance(boundary, str) or boundary not in _BOUNDARIES:
-        raise WisdomError(INVALID_REQUEST, f"unknown boundary {boundary!r}")
+        raise WisdomError(INVALID_REQUEST, f"unknown boundary {_safe_repr(boundary)}")
     datoms = _build_datoms(req)  # validation first: a failed write must not poison meta
     if not log.get_meta("project_id"):
         log.set_meta("project_id", req["project_id"])
@@ -663,7 +674,7 @@ def recall(log, req, now=None, record_delivery=True):
         raise WisdomError(INVALID_REQUEST, "tier is required")
     tier = req["tier"]
     if not isinstance(tier, str) or tier not in _TIERS:
-        raise WisdomError(INVALID_REQUEST, f"unknown tier {tier!r}")
+        raise WisdomError(INVALID_REQUEST, f"unknown tier {_safe_repr(tier)}")
     if not isinstance(req.get("budget"), dict):
         raise WisdomError(INVALID_REQUEST, "budget is required")
     max_tokens = _validate_budget(req["budget"], 2000)
@@ -691,7 +702,7 @@ def recall(log, req, now=None, record_delivery=True):
                           "budget.max_tokens must exceed the tier envelope reserve")
     _trust_min = req.get("trust_min")
     if _trust_min is not None and _trust_min not in TRUST_ORDER:
-        raise WisdomError(INVALID_REQUEST, f"unknown trust_min {_trust_min!r}")
+        raise WisdomError(INVALID_REQUEST, f"unknown trust_min {_safe_repr(_trust_min)}")
     if not isinstance(max_items, int) or isinstance(max_items, bool) or max_items < 1:
         raise WisdomError(INVALID_BUDGET, "budget.max_items must be an integer >= 1")
     now = now or utc_now()
@@ -1177,6 +1188,8 @@ def _provenance(req, channel, source_ref):
     for _k, _v in prov.items():
         if isinstance(_v, str):
             _require_encodable(_v, f"provenance {_k}")
+    for _v in prov.values():
+        _reject_secret_shapes(_v)
     return prov
 
 
@@ -1276,9 +1289,10 @@ def commit(log, req, now=None):
     if _sup_any is not None:
         for _s in _sup_any:
             _require_encodable(_s, "supersedes entry")
+            _reject_secret_shapes(_s)
     action = req.get("action")
     if action not in ("promote", "correct", "resolve_conflict", "record_decision"):
-        raise WisdomError(INVALID_REQUEST, f"unknown commit action {action!r}")
+        raise WisdomError(INVALID_REQUEST, f"unknown commit action {_safe_repr(action)}")
     _raw_targets = req.get("targets")
     if _raw_targets is not None and not isinstance(_raw_targets, list):
         raise WisdomError(INVALID_REQUEST, "targets must be a list")
@@ -1296,6 +1310,7 @@ def commit(log, req, now=None):
         raise WisdomError(INVALID_REQUEST, "owner must be a string")
     if isinstance(req.get("owner"), str):
         _require_encodable(req["owner"], "owner")
+        _reject_secret_shapes(req["owner"])
     if req.get("actor") is not None:
         _actor_of(req)  # entry gate: mistyped actor fails before any loads
     if action in ("promote", "resolve_conflict"):
@@ -1485,11 +1500,19 @@ def commit(log, req, now=None):
     elif action == "record_decision":
         for assertion in targets:
             if not isinstance(assertion, dict):
-                denied.append({"target": str(assertion),
+                denied.append({"target": _safe_repr(assertion),
                                "code": INVALID_REQUEST,
                                "reason": "record_decision targets must be assertions"})
                 continue
-            e = assertion.get("e") or "decision:recorded"
+            _e_raw = assertion.get("e")
+            if _e_raw is None or _e_raw == "":
+                e = "decision:recorded"
+            elif not isinstance(_e_raw, str):
+                raise WisdomError(
+                    INVALID_REQUEST,
+                    "decision entity must be a string")
+            else:
+                e = _e_raw
             v = assertion.get("v", req.get("rationale", ""))
             _reject_nonfinite(v)
             _reject_secret_shapes(v)
@@ -1619,6 +1642,8 @@ def handoff(log, req, now=None):
         "next_move": {"text": _render(req.get("next_move")), "authority": "rely"},
         "open_questions": {"text": _fld("open_questions", req.get("open_questions")), "authority": "caution"},
     }
+    for _f in fields.values():
+        _reject_secret_shapes(_f["text"])
     brief = canonical_bytes({k: v["text"] for k, v in fields.items()}).decode("utf-8")
     used = estimate_tokens(brief) + 64  # envelope estimate
     if used > max_tokens:
@@ -2220,7 +2245,7 @@ def endorse(log, req, now=None):
         raise WisdomError(UNAUTHORIZED, "endorsement requires the owner role")
     cls = req.get("class", True)
     if cls is not True and cls not in TRUST_ORDER:
-        raise WisdomError(INVALID_REQUEST, f"invalid endorsement class: {cls!r}")
+        raise WisdomError(INVALID_REQUEST, f"invalid endorsement class: {_safe_repr(cls)}")
     targets = req.get("targets") or []
     if not targets:
         raise WisdomError(INVALID_REQUEST, "targets is empty")

@@ -625,6 +625,12 @@ class TxLog:
                 raise WisdomError(
                     INVALID_REQUEST,
                     "datom provenance must be an object")
+            for _k in ("valid_from", "valid_to"):
+                if _k in _d and _d[_k] is not None \
+                        and not isinstance(_d[_k], str):
+                    raise WisdomError(
+                        INVALID_REQUEST,
+                        f"datom {_k} must be a string or null")
             try:
                 canonical_bytes(_d)
             except (ValueError, TypeError, OverflowError,

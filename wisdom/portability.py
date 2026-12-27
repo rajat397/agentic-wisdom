@@ -43,6 +43,22 @@ def _is_scrubbed_original(d):
             and d["v"].get("redacted") is True
             and isinstance(d["v"].get("original_id"), str))
 
+def _secret_shape_hit(value):
+    """Iterative secret scan over keys+values+nested containers (R44 F3):
+    stack-based so hostile nesting cannot exhaust the call stack."""
+    stack = [value]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, str):
+            if find_secret(cur):
+                return True
+        elif isinstance(cur, dict):
+            stack += list(cur.keys()) + list(cur.values())
+        elif isinstance(cur, list):
+            stack += cur
+    return False
+
+
 def _validate_datom(d):
     # Return an error string, or None when the datom is schema-valid (spec
     # 7.5 entity/attribute patterns, 16 KiB inline cap, provenance complete).
@@ -61,6 +77,8 @@ def _validate_datom(d):
     if not isinstance(d["a"], str) or not re.fullmatch(
             r"^[a-z][a-z0-9]*(\.[a-z0-9_-]+)+$", d["a"]):
         return "invalid attribute"
+    if _secret_shape_hit(d["e"]) or _secret_shape_hit(d["a"]):
+        return "secret-shaped content"
     if (d["a"] == "wisdom.rung" and d["op"] == "assert"
             and not _is_scrubbed_original(d)
             and d["v"] not in ("observation", "belief", "wisdom")):
@@ -96,6 +114,8 @@ def _validate_datom(d):
             prov["source_ref"].encode("utf-8")
         except UnicodeEncodeError:
             return "provenance source_ref is not UTF-8 encodable"
+    if _secret_shape_hit(prov):
+        return "secret-shaped content"
     try:
         text = d["v"] if isinstance(d["v"], str) else _vbytes.decode("utf-8")
     except (ValueError, TypeError, UnicodeDecodeError):
