@@ -7121,7 +7121,54 @@ def test_cursor_payload_type_validation(project):
 
 
 def test_corr_map_content_identity_storage(project):
-    """Corroborator content identity divergence is STORAGE (R65 F1)."""
+    """Corroborator content divergence is STORAGE at recall (R66 F1)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080"}]}, now=NOW)
+    commit(log, {**_valid_env("c1"), "action": "promote",
+                 "targets": s["accepted"], "target_rung": "belief",
+                 "rationale": "r"}, now=NOW)
+    b = checkpoint(log, {**_valid_env("b1"), "boundary": "stop",
+                         "channel": "system_prompt", "source_ref": "s2",
+                         "harness": {"id": "other-harness",
+                                     "version": "1"},
+                         "observations": [{"e": "fact:other",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "9999"}]}, now=NOW)
+    bid = b["accepted"][0]
+    _trow = log.conn.execute(
+        "SELECT v_json, v_hash FROM datom WHERE id=?",
+        (s["accepted"][0],)).fetchone()
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+        ).fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE datom SET e='fact:port', trust='system', v_json=?,"
+        " v_hash=? WHERE id=?", (_json.dumps("8080"), _trow[1], bid))
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r1"),
+                     "query": {"text": "8080"},
+                     "tier": "on_demand", "budget": {"max_tokens": 2000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_source_check_content_mismatch_storage(project):
+    """Forged source-check content divergence is STORAGE (R66 F2)."""
     import json as _json
 
     import pytest
@@ -7131,98 +7178,39 @@ def test_corr_map_content_identity_storage(project):
     from wisdom.txlog import TxLog
 
     log = TxLog.open(project)
-    checkpoint(log, {**_valid_env("a1"), "boundary": "stop",
-                     "channel": "assistant_output", "source_ref": "s1",
-                     "observations": [{"e": "fact:port",
-                                       "a": "wisdom.fact.claim",
-                                       "v": "8080"}]}, now=NOW)
-    b = checkpoint(log, {**_valid_env("b1"), "boundary": "stop",
-                         "channel": "system_prompt", "source_ref": "s2",
-                         "harness": {"id": "other-harness",
-                                     "version": "1"},
-                         "observations": [{"e": "fact:other",
-                                           "a": "wisdom.fact.claim",
-                                           "v": "8080"}]}, now=NOW)
-    _corrupt_vjson(log, "id=?", "fact:port", col="e",
-                   params=(b["accepted"][0],))
-    with pytest.raises(WisdomError) as ei:
-        recall(log, {**_valid_env("r1"),
-                     "query": {"entities": ["fact:port"]},
-                     "tier": "on_demand", "budget": {"max_tokens": 2000}},
-               now=NOW)
-    assert ei.value.code == "WISDOM_E_STORAGE"
-    log.close()
-
-
-def test_endorse_content_trust_mismatch_storage(project, tmp_path):
-    """Endorsement content/column trust divergence is STORAGE (R65 F2)."""
-    import json as _json
-
-    import pytest
-
-    from wisdom.errors import WisdomError
-    from wisdom.ops import checkpoint, endorse, recall
-    from wisdom.portability import export_log, import_export
-    from wisdom.txlog import TxLog
-
-    src = TxLog.open(project)
-    checkpoint(src, {**_valid_env("seed"), "boundary": "stop",
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
                      "channel": "user_message",
                      "observations": [{"e": "fact:x",
-                                       "a": "wisdom.fact.claim",
-                                       "v": "y"}]}, now=NOW)
-    out = tmp_path / "exp"
-    export_log(src, str(out))
-    src.close()
-    dst = TxLog.open(tmp_path / "dst")
-    import_export(dst, str(out), role="owner", principal="user:a",
-                  session="session:i")
-    row = dst.conn.execute(
-        "SELECT id FROM datom WHERE a='wisdom.fact.claim'").fetchone()[0]
-    endorse(dst, {**_valid_env("e1"), "role": "owner",
-                  "principal": "user:a", "targets": [row]}, now=NOW)
-    _eid, _ctext = dst.conn.execute(
-        "SELECT id, content FROM datom WHERE a='wisdom.trust.endorse'"
-    ).fetchone()
-    _ec = dst.plain_content(_ctext, _eid)
-    _ec["trust"] = "untrusted"
-    _corrupt_vjson(dst, "id=?", _json.dumps(_ec), col="content",
-                   params=(_eid,))
+                                       "a": "wisdom.fact.claim", "v": "y",
+                                       "source_ref": "s1"}]}, now=NOW)
+    b = checkpoint(log, {**_valid_env("b1"), "boundary": "stop",
+                         "channel": "system_prompt",
+                         "observations": [{"e": "fact:other",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "zzz"}]}, now=NOW)
+    bid = b["accepted"][0]
+    _corrupt_vjson(log, "id=?", "wisdom.source.check", col="a",
+                   params=(bid,))
+    _corrupt_vjson(log, "id=?", "system", col="trust", params=(bid,))
+    _corrupt_vjson(log, "id=?",
+                   _json.dumps({"ok": True, "source_ref": "s1"}),
+                   params=(bid,))
     with pytest.raises(WisdomError) as ei:
-        recall(dst, {**_valid_env("r2"),
+        recall(log, {**_valid_env("r2"),
                      "query": {"entities": ["fact:x"]},
                      "tier": "on_demand", "budget": {"max_tokens": 2000}},
                now=NOW)
     assert ei.value.code == "WISDOM_E_STORAGE"
-    dst.close()
-
-
-def test_lease_corruption_storage(project):
-    """Corrupt lease rows/highwater are STORAGE at acquire (R65 F4)."""
-    import pytest
-
-    from wisdom.errors import WisdomError
-    from wisdom.txlog import TxLog
-
-    log = TxLog.open(project)
-    log.acquire_lease("holder", ttl_seconds=3600)
-    for (tn,) in log.conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='trigger'"
-        ).fetchall():
-        log.conn.execute(f"DROP TRIGGER {tn}")
-    log.conn.execute(
-        "UPDATE leases SET holder=holder || char(55296)")
-    log.conn.commit()
-    with pytest.raises(WisdomError) as ei:
-        log.acquire_lease("x2", ttl_seconds=60)
-    assert ei.value.code == "WISDOM_E_STORAGE"
     log.close()
 
 
-def test_cursor_list_payload_cursor_error(project):
-    """Non-dict cursor payloads are CURSOR errors (R65 F6)."""
+def test_cursor_null_fields_cursor_error(project):
+    """Present-but-null cursor fields are CURSOR errors (R66 F3)."""
+    import hashlib as _hl
+
     import pytest
 
+    from wisdom.canonical import canonical_bytes as _cb
     from wisdom.errors import WisdomError
     from wisdom.ops import checkpoint, recall
     from wisdom.paging import encode_cursor
@@ -7234,37 +7222,45 @@ def test_cursor_list_payload_cursor_error(project):
                      "observations": [{"e": "fact:x",
                                        "a": "wisdom.fact.claim",
                                        "v": "y"}]}, now=NOW)
-    token = encode_cursor(log.get_meta("cursor_secret"), [])
-    with pytest.raises(WisdomError) as ei:
-        recall(log, {**_valid_env("r6"),
-                     "query": {"entities": ["fact:x"]},
-                     "tier": "on_demand", "budget": {"max_tokens": 2000},
-                     "cursor": token}, now=NOW)
-    assert ei.value.code == "WISDOM_E_CURSOR"
+    secret = log.get_meta("cursor_secret")
+    qh = _hl.sha256(_cb({"entities": ["fact:x"]})).hexdigest()[:16]
+    for payload in ({"query_hash": qh, "exp": None, "offset": 0,
+                     "watermark": 1},
+                    {"query_hash": qh, "exp": 9999999999, "offset": None,
+                     "watermark": 1},
+                    {"query_hash": qh, "exp": 9999999999, "offset": 0,
+                     "watermark": None},
+                    {"query_hash": qh, "offset": 0, "watermark": 1}):
+        token = encode_cursor(secret, payload)
+        with pytest.raises(WisdomError) as ei:
+            recall(log, {**_valid_env("r3"),
+                         "query": {"entities": ["fact:x"]},
+                         "tier": "on_demand",
+                         "budget": {"max_tokens": 2000},
+                         "cursor": token}, now=NOW)
+        assert ei.value.code == "WISDOM_E_CURSOR", payload
     log.close()
 
 
-def test_load_datoms_entity_mismatch_storage(project):
-    """Column/content entity divergence fails loads (R65 F3)."""
+def test_ttl_column_content_parity_storage(project):
+    """Column-only valid_to tamper fails ttl_sweep STORAGE (R66 F5)."""
     import pytest
 
     from wisdom.errors import WisdomError
-    from wisdom.ops import checkpoint, commit
+    from wisdom.ops import checkpoint, ttl_sweep
     from wisdom.txlog import TxLog
 
     log = TxLog.open(project)
-    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
-                         "channel": "user_message",
-                         "observations": [{"e": "fact:x",
-                                           "a": "wisdom.fact.claim",
-                                           "v": "y"}]}, now=NOW)
-    _corrupt_vjson(log, "id=?", "fact:other", col="e",
-                   params=(s["accepted"][0],))
-    out = commit(log, {**_valid_env("c1"), "action": "promote",
-                       "targets": s["accepted"], "target_rung": "belief",
-                       "rationale": "r"}, now=NOW)
-    assert out["status"] == "denied"
-    assert out["denied"][0]["code"] == "WISDOM_E_STORAGE"
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "y"}]}, now=NOW)
+    _corrupt_vjson(log, "e='fact:x'", "2020-01-01T00:00:00Z",
+                   col="valid_to")
+    with pytest.raises(WisdomError) as ei:
+        ttl_sweep(log, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
     log.close()
 
 

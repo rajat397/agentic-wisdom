@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import re
 from pathlib import Path
 
@@ -778,9 +779,11 @@ def effective_trusts(log, as_of_seq=None):
 def _source_checks(log, eff, retracted, superseded, as_of_seq, watermark):
     _sys_rank = trust_rank("system")
     _checks = {}
-    for _cid, _vtext3, _ctrust, _tt3, _cseq in log.conn.execute(
+    for _cid, _vtext3, _ctrust, _tt3, _cseq, _ccont_b, _ce2, _ca2, _cop2, _cprov2 in log.conn.execute(
             "SELECT d.id, CAST(d.v_json AS BLOB), CAST(d.trust AS BLOB),"
-            " CAST(t.tx_time AS BLOB), d.tx_seq FROM datom d"
+            " CAST(t.tx_time AS BLOB), d.tx_seq, CAST(d.content AS BLOB),"
+            " CAST(d.e AS BLOB), CAST(d.a AS BLOB), CAST(d.op AS BLOB),"
+            " CAST(d.provenance AS BLOB) FROM datom d"
             " JOIN tx t ON t.tx_seq = d.tx_seq"
             " WHERE d.a='wisdom.source.check' AND d.op='assert'"):
         if _cid in retracted or _cid in superseded:
@@ -793,10 +796,19 @@ def _source_checks(log, eff, retracted, superseded, as_of_seq, watermark):
         _tt3 = _decode_text(_tt3, "tx_time")
         if trust_rank(eff.get(_cid, _ctrust)) < _sys_rank:
             continue  # below-system check datoms mint nothing (8.10 exclusions)
-        try:
-            _cv = log.plain_v(_loads_stored(_vtext3), _cid)
-        except Exception:
-            continue
+        _ccont = log.plain_content(_ccont_b, _cid)
+        _cprov = _loads_obj(_cprov2, "provenance")
+        if _ccont.get("e") != _decode_text(_ce2, "entity") \
+                or _ccont.get("a") != _decode_text(_ca2, "attribute") \
+                or _ccont.get("a") != "wisdom.source.check" \
+                or _ccont.get("op") != "assert" \
+                or _ccont.get("op") != _decode_text(_cop2, "op") \
+                or _ccont.get("trust") != _ctrust \
+                or not _prov_equal(_ccont.get("provenance"), _cprov):
+            raise WisdomError(
+                STORAGE, "source-check column/content mismatch")
+        _prov_complete(_cprov)
+        _cv = log.plain_v(_loads_stored(_vtext3), _cid)
         if (isinstance(_cv, dict) and _cv.get("ok") is True
                 and isinstance(_cv.get("source_ref"), str)):
             _ref = _cv["source_ref"]
@@ -872,11 +884,27 @@ def _corroboration_map(log, candidates, eff, retracted, superseded,
                 if _crow is None:
                     raise WisdomError(
                         STORAGE, "corrupt corroborator row missing")
-                if not _prov_equal(
-                        log.plain_content(_crow[0], _did2).get("provenance"),
-                        _prov2):
+                _ccont = log.plain_content(_crow[0], _did2)
+                if not _prov_equal(_ccont.get("provenance"), _prov2):
                     raise WisdomError(
                         STORAGE, "provenance column/content mismatch")
+                if _ccont.get("e") != _e2 or _ccont.get("a") != _ga2 \
+                        or _ccont.get("op") != "assert" \
+                        or _ccont.get("trust") != _trust2:
+                    raise WisdomError(
+                        STORAGE, "corroborator column/content mismatch")
+                try:
+                    _same_v2 = canonical_bytes(_ccont.get("v")) \
+                        == canonical_bytes(
+                            log.plain_v(_loads_stored(_vtext2), _did2))
+                except (ValueError, TypeError, OverflowError,
+                        RecursionError) as err:
+                    raise WisdomError(
+                        STORAGE,
+                        f"corrupt corroborator value: {err}") from err
+                if not _same_v2:
+                    raise WisdomError(
+                        STORAGE, "corroborator column/content mismatch")
                 _tt_dt = _parse_ts(_tt2)
                 if _tt_dt is None or (_best_dt is not None and _tt_dt <= _best_dt):
                     continue
@@ -980,7 +1008,9 @@ def recall(log, req, now=None, record_delivery=True):
         payload = decode_cursor(secret, req["cursor"])
         _exp = payload.get("exp")
         if _exp is not None and (isinstance(_exp, bool)
-                                 or not isinstance(_exp, (int, float))):
+                                 or not isinstance(_exp, (int, float))
+                                 or (isinstance(_exp, float)
+                                     and not math.isfinite(_exp))):
             raise WisdomError(CURSOR, "cursor exp malformed")
         for _of in ("offset", "o", "watermark"):
             _ov = payload.get(_of)
@@ -988,6 +1018,12 @@ def recall(log, req, now=None, record_delivery=True):
                                     or not isinstance(_ov, int)
                                     or _ov < 0):
                 raise WisdomError(CURSOR, f"cursor {_of} malformed")
+        if "query_hash" in payload and (
+                payload.get("exp") is None or payload.get("offset") is None
+                or payload.get("watermark") is None):
+            raise WisdomError(CURSOR, "cursor payload malformed")
+        if "query_hash" not in payload and payload.get("o") is None:
+            raise WisdomError(CURSOR, "cursor payload malformed")
         if "query_hash" in payload:  # v2 cursor (10.8)
             if any(_k not in payload
                    for _k in ("exp", "offset", "watermark")):
@@ -1755,8 +1791,8 @@ def commit(log, req, now=None):
                 denied.append({"target": tid, "code": err.code, "reason": str(err)})
                 continue
             _op_row = log.conn.execute(
-                "SELECT op FROM datom WHERE id = ?", (tid,)).fetchone()
-            if not _op_row or _op_row[0] != "assert" \
+                "SELECT CAST(op AS BLOB) FROM datom WHERE id = ?", (tid,)).fetchone()
+            if not _op_row or _decode_text(_op_row[0], "op") != "assert" \
                     or tid in _dead_p or tid in _superseded_p:
                 denied.append({"target": tid, "code": TARGET_NOT_FOUND,
                                "reason": "target is not a live assert"})
@@ -2145,13 +2181,18 @@ def ttl_sweep(log, now=None):
         if c["v"] in ("observation", "belief", "wisdom"):
             rungs[c["e"]] = c["v"]
     datoms, swept = [], []
-    for did, e, a, vt, ttime in log.conn.execute(
-            "SELECT d.id, CAST(d.e AS BLOB), CAST(d.a AS BLOB), CAST(d.valid_to AS BLOB), CAST(t.tx_time AS BLOB) FROM datom d"
+    for did, e, a, vt, ttime, _tcont_b in log.conn.execute(
+            "SELECT d.id, CAST(d.e AS BLOB), CAST(d.a AS BLOB), CAST(d.valid_to AS BLOB), CAST(t.tx_time AS BLOB), CAST(d.content AS BLOB) FROM datom d"
             " JOIN tx t ON t.tx_seq = d.tx_seq WHERE d.op='assert' ORDER BY d.tx_seq"):
         e = _decode_text(e, "entity")
         a = _decode_text(a, "attribute")
         vt = _decode_text(vt, "valid_to")
         ttime = _decode_text(ttime, "tx_time")
+        _tcont = log.plain_content(_tcont_b, did)
+        if _tcont.get("e") != e or _tcont.get("a") != a \
+                or _tcont.get("valid_to") != vt:
+            raise WisdomError(
+                STORAGE, "ttl column/content mismatch")
         if did in dead or a in _META_ATTRS:
             continue
         if log.get_meta(f"legal_hold:{did}") == "1":

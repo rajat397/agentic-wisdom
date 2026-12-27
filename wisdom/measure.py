@@ -34,12 +34,12 @@ def measure(log, since=None):
         txs = conn.execute("SELECT count(*) FROM tx").fetchone()[0]
     try:
         datoms = conn.execute(
-            "SELECT d.trust, json_extract(CAST(d.provenance AS BLOB), '$.channel') FROM datom d"
+            "SELECT CAST(d.trust AS BLOB), json_extract(CAST(d.provenance AS BLOB), '$.channel') FROM datom d"
         ).fetchall()
     except sqlite3.Error as err:
         raise WisdomError(
             STORAGE, f"corrupt provenance: {err}") from err
-    by_trust = Counter(t for t, _ in datoms)
+    by_trust = Counter(_decode_text(t, "trust") for t, _ in datoms)
     by_channel = Counter(c or "unknown" for _, c in datoms)
     for _mid, _mc, _me2, _ma2, _mop2, _mtr2, _mvf2, _mvt2, ptext in conn.execute(
             "SELECT id, CAST(content AS BLOB), CAST(e AS BLOB),"

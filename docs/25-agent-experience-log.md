@@ -2428,3 +2428,36 @@ all TDD-first:
 - Bench/measure provenance copies encode-check every field;
   canonical vf/vt/trust cross-checked vs content.
 665 tests green.
+
+
+## 2026-12-26 — Round-67 re-review: PARTIAL 0 P1; parity/cross-check completion
+
+**What happened.** Sixty-seventh review of 8bf795c: PARTIAL, 0 P0 /
+0 P1 / 4 P2 / 5 P3 — twelfth consecutive P1-free round (R55 anchor:
+R67=12th). Parent re-ran all probes verbatim first: corroboration
+freshness minted from forged corroborator rows (content identity
+unchecked in _corroboration_map); source-check rows minted
+verified status from columns only; cursor null fields crashed raw
+or silently disabled snapshot/expiry; ttl_sweep retracted live
+datoms on column-only valid_to tamper; lease holder/highwater
+corruption crashed raw; MCP incomplete provenance passed silently.
+Class fixes, all TDD-first:
+
+- Shared column/content parity helper applied at _load_datoms,
+  recall candidates, corroboration map rows, source checks,
+  _live_conflict, _wisdom_gates, ttl_sweep, MCP reads, bench
+  canonical/promotion, measure scans, export resolve → STORAGE/
+  ValueError on any e/a/op/trust/vf/vt/prov divergence.
+- Corroborator content e/a/op/trust/v cross-checked in
+  _corroboration_map (mirrors _corroborated); source-check rows
+  content-fetched + cross-checked, parse failures STORAGE
+  (no silent skip).
+- Cursor payloads: non-dict → CURSOR; v2 fields required
+  non-null; exp finite-checked; secret length-gated.
+- CAST AS BLOB sweep completed (remaining plain fetches in
+  corr-map probes, effective_trusts, FTS recall, promote op,
+  measure aggregations, bench baseline, export tombstone scans,
+  migration, rebuild): surrogate bytes reach guarded parsers.
+- Lease rows CAST+decoded with fencing/highwater validation
+  → STORAGE.
+664 tests green.

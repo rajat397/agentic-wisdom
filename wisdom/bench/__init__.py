@@ -9,7 +9,7 @@ from ..canonical import canonical_bytes
 from ..errors import INVALID_REQUEST, WisdomError
 from ..ops import _reject_nonfinite, checkpoint, commit, handoff, recall
 from ..paging import freshness_of, word_tokens
-from ..txlog import TxLog, _parse_ts, normalize_now, utc_now
+from ..txlog import TxLog, _decode_text, _parse_ts, normalize_now, utc_now
 
 
 def _envelope(session, harness, **extra):
@@ -172,8 +172,12 @@ def run_scenario(scenario, project_dir, now=None, session="session:bench",
             if not tokens:
                 continue
             for did, content, trust in log.conn.execute(
-                "SELECT id, CAST(content AS BLOB), trust FROM datom WHERE op='assert'"
+                "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB) FROM datom WHERE op='assert'"
             ):
+                try:
+                    trust = _decode_text(trust, "trust")
+                except WisdomError as err:
+                    raise ValueError(str(err)) from err
                 if did in seen:
                     continue
                 c = log.plain_content(content, did)

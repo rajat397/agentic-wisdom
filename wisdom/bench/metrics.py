@@ -402,8 +402,8 @@ def _promotion_rates_impl(log):
     entity_of = {}
     claim_entities = set()
     corrective_entities = set()
-    for did, ctext, ptext, attr in log.conn.execute(
-            "SELECT id, CAST(content AS BLOB), CAST(provenance AS BLOB), a FROM datom WHERE op='assert'"):
+    for did, ctext, ptext in log.conn.execute(
+            "SELECT id, CAST(content AS BLOB), CAST(provenance AS BLOB) FROM datom WHERE op='assert'"):
         _pc = log.plain_content(ctext, did)
         if _pc.get("op") != "assert":
             raise ValueError("corrupt promotion row op")
