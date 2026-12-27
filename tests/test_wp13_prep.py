@@ -5976,6 +5976,142 @@ def test_idempotency_receipt_shape(project):
         project.mkdir(parents=True, exist_ok=True)
 
 
+def test_corroborator_incomplete_provenance(project):
+    """Incomplete corroborator provenance aborts promote (R59 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    a = checkpoint(log, {**_valid_env("a1"), "boundary": "stop",
+                         "channel": "assistant_output", "source_ref": "s1",
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080"}]}, now=NOW)
+    b = checkpoint(log, {**_valid_env("b1"), "boundary": "stop",
+                         "channel": "system_prompt", "source_ref": "s2",
+                         "harness": {"id": "other-harness",
+                                     "version": "1"},
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080"}]}, now=NOW)
+    _corrupt_vjson(log, "id=?", '{"harness_id":"other-harness"}',
+                   col="provenance", params=(b["accepted"][0],))
+    with pytest.raises(WisdomError) as ei:
+        commit(log, {**_valid_env("c1"), "action": "promote",
+                     "targets": a["accepted"], "target_rung": "belief",
+                     "rationale": "r"}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_export_parity_gate(project, tmp_path):
+    """Export refuses artifacts verify would reject (R59 F2)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.portability import export_log
+
+    log, tid, rung = _promote_setup(project)
+    _corrupt_vjson(log, "e='fact:port'",
+                   '{"e":"fact:port","a":"wisdom.fact.claim","v":"tampered"}',
+                   col="content")
+    with pytest.raises(WisdomError) as ei:
+        export_log(log, str(tmp_path / "e1"))
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+    import shutil as _sh
+
+    _sh.rmtree(project, ignore_errors=True)
+    project.mkdir(parents=True, exist_ok=True)
+    log, tid, rung = _promote_setup(project)
+    from wisdom.txlog import tx_digest as _txd
+
+    _env1 = _json.loads(log.conn.execute(
+        "SELECT envelope FROM tx WHERE tx_seq=1").fetchone()[0])
+    _env1["note"] = "hi"
+    _dig = _txd(_env1)
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='tx'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE tx SET envelope=?, tx_digest=? WHERE tx_seq=1",
+        (_json.dumps(_env1), _dig))
+    log.conn.commit()
+    with pytest.raises(WisdomError):
+        export_log(log, str(tmp_path / "e2"))
+    log.close()
+
+
+def test_idempotency_receipt_binding(project):
+    """Forged well-formed receipts fail binding to tx row (R59 F3)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    req = {**_valid_env("seed"), "boundary": "stop",
+           "channel": "user_message",
+           "observations": [{"e": "fact:x", "a": "wisdom.fact.claim",
+                             "v": "y"}]}
+    checkpoint(log, req, now=NOW)
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+        ).fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    forged = ('{"tx_seq":999,"tx_digest":"sha256:' + "0" * 64
+              + '","datom_ids":["bogus"]}')
+    log.conn.execute(
+        "UPDATE idempotency SET response_json=?", (forged,))
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        checkpoint(log, req, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_verify_chain_surrogate_envelope(project):
+    """Surrogate envelope bytes are a bad seq, never a crash (R59 F4)."""
+    from wisdom.txlog import TxLog
+
+    log, tid, rung = _promote_setup(project)
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='tx'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE tx SET envelope=envelope || char(55296) WHERE tx_seq=1")
+    log.conn.commit()
+    assert log.verify_chain() == 1
+    log.close()
+
+
+def test_migration_surrogate_value_storage(project):
+    """Surrogate legacy values fail migration STORAGE (R59 F5)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+
+    log, tid, rung = _promote_setup(project)
+    _corrupt_vjson(log, "e='fact:port'",
+                   '{"e":"fact:port","a":"wisdom.fact.claim",'
+                   '"v":"\\ud800x"}', col="content")
+    _corrupt_vjson(log, "e='fact:port'", '"\\ud800x"')
+    log.conn.execute("DELETE FROM meta WHERE key='enc_version'")
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        log._migrate_encrypt()
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

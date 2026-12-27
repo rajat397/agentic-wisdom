@@ -475,6 +475,7 @@ class TxLog:
                     raise WisdomError(
                         STORAGE,
                         "corrupt legacy content: not an object")
+                _assert_no_surrogates(content, "legacy content")
                 v = content.get("v")
                 if isinstance(v, dict) and set(v) == {"enc"}:
                     _pv = self.plain_v(v, did)
@@ -777,6 +778,31 @@ class TxLog:
                                 STORAGE,
                                 "corrupt idempotency response: "
                                 "datom id malformed") from err
+                    _txrow = self.conn.execute(
+                        "SELECT tx_digest, envelope FROM tx"
+                        " WHERE tx_seq = ?",
+                        (_stored["tx_seq"],)).fetchone()
+                    if _txrow is None \
+                            or _txrow[0] != _stored["tx_digest"]:
+                        raise WisdomError(
+                            STORAGE,
+                            "corrupt idempotency response: "
+                            "tx binding mismatch")
+                    try:
+                        _env = json.loads(
+                            _txrow[1],
+                            parse_constant=reject_nonfinite_constant,
+                            parse_float=strict_float)
+                    except Exception as err:
+                        raise WisdomError(
+                            STORAGE,
+                            f"corrupt tx envelope: {err}") from err
+                    if not isinstance(_env, dict) \
+                            or _env.get("datoms") != _stored["datom_ids"]:
+                        raise WisdomError(
+                            STORAGE,
+                            "corrupt idempotency response: "
+                            "datom_ids mismatch")
                     self.conn.rollback()
                     return _stored
             # A datom id already in the log makes the append a no-op: identity is
@@ -989,17 +1015,32 @@ class TxLog:
         """Return the first bad tx_seq, or None when the chain verifies."""
         prev = GENESIS
         expected_seq = 1
-        for tx_seq, prev_tx, digest, envelope in self.conn.execute(
-            "SELECT tx_seq, prev_tx, tx_digest, envelope FROM tx ORDER BY tx_seq"
-        ):
+        _rows = iter(self.conn.execute(
+            "SELECT tx_seq, prev_tx, tx_digest, CAST(envelope AS BLOB)"
+            " FROM tx ORDER BY tx_seq"))
+        while True:
+            try:
+                tx_seq, prev_tx, digest, envelope = next(_rows)
+            except StopIteration:
+                break
+            except sqlite3.Error:
+                return expected_seq
             if tx_seq != expected_seq or prev_tx != prev:
                 return tx_seq
             # Hash the stored bytes exactly: a non-canonical edit must not be
             # normalized away by re-encoding.
-            if not isinstance(envelope, str) \
-                    or not isinstance(digest, str):
+            if not isinstance(digest, str):
                 return tx_seq
-            if _digest_bytes(envelope.encode("utf-8")) != digest:
+            if isinstance(envelope, (bytes, bytearray)):
+                _enc = bytes(envelope)
+            elif isinstance(envelope, str):
+                try:
+                    _enc = envelope.encode("utf-8")
+                except UnicodeEncodeError:
+                    return tx_seq
+            else:
+                return tx_seq
+            if _digest_bytes(_enc) != digest:
                 return tx_seq
             prev, expected_seq = digest, expected_seq + 1
         return None

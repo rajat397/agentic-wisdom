@@ -225,7 +225,8 @@ def test_corroboration_defeats_ttl_stale(project):
                         "v": "port corroborated fact"},
             "provenance": {"source_ref": "src:candidate",
                            "harness_id": "opencode",
-                           "channel": "user_message"},
+                           "channel": "user_message", "session_id": "session:test",
+                           "actor": "agent:test"},
             "tx_seq": cand_seq}
     corr, _ = _corroboration_map(log, [cand], effective_trusts(log),
                                  set(), set(), None, None, {cand_seq: cand_tt})
@@ -573,7 +574,8 @@ def test_imported_corroborator_does_not_defeat_stale(tmp_path):
             "content": {"e": "fact:imp", "a": "wisdom.fact.claim",
                         "v": "port imported fact"},
             "provenance": {"source_ref": None, "harness_id": "opencode",
-                           "channel": "user_message"},
+                           "channel": "user_message", "session_id": "session:test",
+                           "actor": "agent:test"},
             "tx_seq": cand_seq}
     corr, _ = _corroboration_map(dst, [cand], effective_trusts(dst),
                                  set(), set(), None, None, {cand_seq: cand_tt})
@@ -619,7 +621,8 @@ def test_retracted_and_future_corroborators_ignored(project):
                         "v": "port retracted corr"},
             "provenance": {"source_ref": "src:candidate",
                            "harness_id": "opencode",
-                           "channel": "user_message"},
+                           "channel": "user_message", "session_id": "session:test",
+                           "actor": "agent:test"},
             "tx_seq": cand_seq}
     _txmap = {cand_seq: cand_tt}
     # Future corroborator (tx after pinned as_of) does not count.

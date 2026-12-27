@@ -557,6 +557,28 @@ def _prov_independent(prov_a, prov_b):
             or _ha != _hb)
 
 
+def _prov_complete(prov):
+    """Complete-provenance guard (R59 F1): channel/harness/session/actor
+    non-empty encodable strings, source_ref present str-or-None.
+    Incomplete/corrupt provenance is STORAGE, never corroboration."""
+    if not isinstance(prov, dict):
+        raise WisdomError(STORAGE, "corrupt provenance: not an object")
+    if set(prov) < {"channel", "harness_id", "session_id", "actor",
+                    "source_ref"}:
+        raise WisdomError(STORAGE, "corrupt provenance: missing fields")
+    for _f in ("channel", "harness_id", "session_id", "actor"):
+        _v = prov.get(_f)
+        if not isinstance(_v, str) or not _v:
+            raise WisdomError(STORAGE, f"corrupt provenance field {_f}")
+        try:
+            _v.encode("utf-8")
+        except UnicodeEncodeError as err:
+            raise WisdomError(
+                STORAGE, f"corrupt provenance field {_f}") from err
+    _prov_source_ref(prov)
+    return prov
+
+
 def _prov_harness_id(prov):
     """Provenance harness_id as a non-empty string (R56 F1): corrupt
     values are STORAGE, never an independence-check alias."""
@@ -789,6 +811,7 @@ def _corroboration_map(log, candidates, eff, retracted, superseded,
             _best_dt = _parse_ts(_best)
             _ce, _ca = _c["content"]["e"], _c["content"]["a"]
             _cvtext = canonical_bytes(_c["content"].get("v")).decode("utf-8")
+            _prov_complete(_c["provenance"])
             _csr = _prov_source_ref(_c["provenance"])
             _groups = [(_ca, _g) for _g in _by_ea.get((_ce, _ca), [])]
             for _ga in ("wisdom.rung", "wisdom.owner"):
@@ -800,8 +823,7 @@ def _corroboration_map(log, candidates, eff, retracted, superseded,
                     continue  # corroboration is a pure function of the prefix
                 if watermark is not None and _seq2 > watermark:
                     continue
-                _prov_source_ref(_prov2)
-                _prov_harness_id(_prov2)
+                _prov_complete(_prov2)
                 _tt_dt = _parse_ts(_tt2)
                 if _tt_dt is None or (_best_dt is not None and _tt_dt <= _best_dt):
                     continue
@@ -1376,6 +1398,8 @@ def _corroborated(log, target_id, content, provenance, eff=None):
         if other.get("v") != content.get("v"):
             continue
         prov = _loads_obj(ptext, "provenance")
+        _prov_complete(prov)
+        _prov_complete(provenance)
         if _prov_independent(prov, provenance):
             return True
     return False

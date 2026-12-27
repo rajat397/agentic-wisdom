@@ -316,6 +316,90 @@ def export_log(log, out_dir):
                     STORAGE,
                     "corrupt tx envelope in export: "
                     "datom completeness mismatch")
+            # Parity with verify_export envelope schema (R59 F2).
+            if set(envelope) - {"schema_version", "tx_seq", "tx_time",
+                                "prev_tx", "op", "writer",
+                                "idempotency_key", "datoms", "parent_tx"}:
+                raise WisdomError(
+                    STORAGE,
+                    "corrupt tx envelope in export: unknown keys")
+            if any(k not in envelope for k in (
+                    "schema_version", "tx_seq", "tx_time", "prev_tx",
+                    "op", "writer", "datoms", "idempotency_key")):
+                raise WisdomError(
+                    STORAGE,
+                    "corrupt tx envelope in export: missing field")
+            _writer = envelope.get("writer")
+            if not isinstance(_writer, dict) \
+                    or set(_writer) - {"session_id", "lease_token"} \
+                    or not isinstance(_writer.get("session_id"), str) \
+                    or not _writer["session_id"] \
+                    or "lease_token" not in _writer \
+                    or (_writer["lease_token"] is not None
+                        and (isinstance(_writer["lease_token"], bool)
+                             or not isinstance(_writer["lease_token"], int)
+                             or not (1 <= _writer["lease_token"]
+                                     <= 9223372036854775807))):
+                raise WisdomError(
+                    STORAGE,
+                    "corrupt tx envelope in export: writer malformed")
+            try:
+                _writer["session_id"].encode("utf-8")
+            except UnicodeEncodeError as err:
+                raise WisdomError(
+                    STORAGE,
+                    "corrupt tx envelope in export: writer malformed") from err
+            if envelope.get("op") not in ("checkpoint", "commit",
+                                          "endorse", "forget", "import",
+                                          "ttl_tick"):
+                raise WisdomError(
+                    STORAGE,
+                    "corrupt tx envelope in export: op malformed")
+            _idem = envelope.get("idempotency_key")
+            if _idem is not None and (not isinstance(_idem, str)
+                                      or not _idem):
+                raise WisdomError(
+                    STORAGE,
+                    "corrupt tx envelope in export: "
+                    "idempotency_key malformed")
+            if "parent_tx" in envelope:
+                _ptx = envelope["parent_tx"]
+                _ptx_bad = not isinstance(_ptx, dict) \
+                    or set(_ptx) != {"project_id", "tx_seq", "tx_digest",
+                                     "tx_time"} \
+                    or _secret_shape_hit(_ptx)
+                if not _ptx_bad:
+                    if not isinstance(_ptx["project_id"], str) \
+                            or not _ptx["project_id"]:
+                        _ptx_bad = True
+                    elif isinstance(_ptx["tx_seq"], bool) \
+                            or not isinstance(_ptx["tx_seq"], int) \
+                            or _ptx["tx_seq"] < 1:
+                        _ptx_bad = True
+                    elif not isinstance(_ptx["tx_digest"], str) \
+                            or not _ptx["tx_digest"]:
+                        _ptx_bad = True
+                    elif not isinstance(_ptx["tx_time"], str) \
+                            or _parse_ts(_ptx["tx_time"]) is None:
+                        _ptx_bad = True
+                    else:
+                        try:
+                            canonical_bytes(_ptx)
+                        except (ValueError, TypeError, OverflowError,
+                                RecursionError):
+                            _ptx_bad = True
+                if _ptx_bad:
+                    raise WisdomError(
+                        STORAGE,
+                        "corrupt tx envelope in export: "
+                        "parent_tx malformed")
+            if _secret_shape_hit(envelope.get("op")) \
+                    or _secret_shape_hit(_writer) \
+                    or _secret_shape_hit(_idem):
+                raise WisdomError(
+                    STORAGE,
+                    "corrupt tx envelope in export: "
+                    "secret-shaped envelope field")
             full = []
             for did in _edat:
                 _row = log.conn.execute(
@@ -345,6 +429,16 @@ def export_log(log, out_dir):
                     # redact/shred; ciphertext never exported as plaintext).
                     content = {**content,
                                "v": {"redacted": True, "original_id": did}}
+                _problem = _validate_datom(content, _redacted_ids)
+                if _problem:
+                    raise WisdomError(
+                        STORAGE,
+                        f"export datom invalid: {_problem}")
+                if did not in _redacted_ids \
+                        and datom_id(content) != did:
+                    raise WisdomError(
+                        STORAGE,
+                        "export datom id mismatch")
                 full.append(content)
             line = {**envelope, "datoms": full, "tx_digest": digest}
             try:
