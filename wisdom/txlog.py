@@ -632,6 +632,18 @@ class TxLog:
                 raise WisdomError(
                     INVALID_REQUEST,
                     "datom provenance must be an object")
+            if _d["op"] in ("redact", "retract"):
+                _v = _d.get("v")
+                if isinstance(_v, dict):
+                    if "original_id" in _v \
+                            and not isinstance(_v["original_id"], str):
+                        raise WisdomError(
+                            INVALID_REQUEST,
+                            "erasure target must be a string")
+                elif _v is not None and not isinstance(_v, str):
+                    raise WisdomError(
+                        INVALID_REQUEST,
+                        "erasure target must be a string")
             for _k in ("valid_from", "valid_to"):
                 if _k in _d and _d[_k] is not None \
                         and not isinstance(_d[_k], str):

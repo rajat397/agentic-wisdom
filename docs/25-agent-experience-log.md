@@ -1850,3 +1850,31 @@ DatabaseError. Class fixes, all TDD-first:
 - Session injectivity claim qualified in the R45 entry (48-bit
   hash-prefix collision residual, F11).
 549 tests green.
+
+
+## 2026-12-26 — Round-48 re-review: FAIL 2 P1; verify envelope/manifest schema closed
+
+**What happened.** Forty-eighth review of 4d5d11d: FAIL, 0 P0 / 2 P1 /
+4 P2 / 1 P3. Parent re-ran all probes verbatim first (digest-valid
+crafted exports with real writer shape): writer-as-string,
+writer-absent, op-absent/int, extra envelope keys, and parent_tx
+secrets all verified ok; manifest surrogate project_id verified ok
+then crashed import raw; tx_seq true/1.0 aliased int 1; manifest
+schema_versions/tokenizer/extra keys unchecked; malformed redact
+v crashed append FTS bind raw (export guard unreachable — gate moved
+to append); blobs/sha256-as-file crashed verify raw. Class fixes,
+all TDD-first (session resumed after crash mid-batch; no edits lost):
+
+- Verify envelope schema: key allowlist + required fields, writer
+  dict shape (session_id non-empty encodable str, lease_token
+  int|None, no extra keys, whole-writer secret scan), op typed,
+  idempotency_key typed, parent_tx validated + scanned.
+- Manifest gates: key allowlist (real exporter shape), project_id
+  encodability, schema_versions list-of-strings + tokenizer
+  required, secret-scanned, encodable.
+- tx_seq strict int (bool/float rejected).
+- Append: redact/retract targets must be strings pre-BEGIN;
+  export tombstone post-processing type-guarded → STORAGE.
+- Verify blob listing/reads wrapped → ok:false (never-raises
+  contract restored).
+555 tests green.

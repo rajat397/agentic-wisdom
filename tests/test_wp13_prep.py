@@ -3732,8 +3732,8 @@ def _craft_export(tmp_path, mutate_line):
     (d / "blobs" / "sha256").mkdir(parents=True, exist_ok=True)
     line = {"schema_version": "1", "tx_seq": 1, "prev_tx": "GENESIS",
             "tx_time": NOW, "op": "checkpoint",
-            "writer_session_id": "session:s", "idempotency_key": None,
-            "datoms": [_valid_datom()]}
+            "writer": {"session_id": "session:s", "lease_token": None},
+            "idempotency_key": None, "datoms": [_valid_datom()]}
     line = mutate_line(line)
     from wisdom.txlog import datom_id as _datom_id
 
@@ -3751,9 +3751,9 @@ def _craft_export(tmp_path, mutate_line):
     line["tx_digest"] = dig
     (d / "log.jsonl").write_text(_json.dumps(line) + "\n")
     (d / "manifest.json").write_text(_json.dumps({
-        "schema_version": 1, "project_id": "project:bench", "tx_count": 1,
-        "log_head": dig, "blobs": [], "legal_holds": [],
-        "exported_at": NOW}))
+        "project_id": "project:bench", "tx_count": 1,
+        "schema_versions": ["1"], "tokenizer": "approx:chars/4",
+        "log_head": dig, "blobs": [], "legal_holds": []}))
     return d
 
 
@@ -4044,6 +4044,135 @@ def test_ingest_direct_garbage_storage(project, tmp_path):
         ingest(log, garbage, project_dir=project)
     assert ei.value.code == "WISDOM_E_STORAGE"
     log.close()
+
+
+def test_verify_envelope_schema(tmp_path):
+    """Envelope allowlist + writer/op/parent_tx gates in verify (R47 F1)."""
+    from wisdom.portability import verify_export
+
+    secret = "sk-ant-" + "a" * 20
+    variants = [
+        lambda e: {**e, "writer": secret},
+        lambda e: {**e, "writer": {"session_id": "session:s",
+                                   "lease_token": secret}},
+        lambda e: {k: v for k, v in e.items() if k != "writer"},
+        lambda e: {k: v for k, v in e.items() if k != "op"},
+        lambda e: {**e, "op": 123},
+        lambda e: {**e, "note": secret},
+        lambda e: {**e, "parent_tx": {"project_id": secret}},
+        lambda e: {**e, "idempotency_key": ["x"]},
+        lambda e: {**e, "writer": {"session_id": "",
+                                   "lease_token": None}},
+    ]
+    for mut in variants:
+        d = _craft_export(tmp_path, mut)
+        assert verify_export(str(d))["ok"] is False, mut
+    clean = _craft_export(tmp_path, lambda e: e)
+    assert verify_export(str(clean))["ok"] is True
+
+
+def test_verify_manifest_strict(tmp_path):
+    """Manifest allowlist + field gates + project encodability (R47 F2/F4)."""
+    import json as _json
+
+    from wisdom.portability import verify_export
+
+    secret = "sk-ant-" + "a" * 20
+
+    def craft_manifest(mut):
+        d = _craft_export(tmp_path, lambda e: e)
+        man = _json.loads((d / "manifest.json").read_text())
+        (d / "manifest.json").write_text(_json.dumps(mut(man)))
+        return d
+
+    assert verify_export(str(craft_manifest(
+        lambda m: {**m, "schema_versions": [secret]})))["ok"] is False
+    assert verify_export(str(craft_manifest(
+        lambda m: {**m, "tokenizer": secret})))["ok"] is False
+    assert verify_export(str(craft_manifest(
+        lambda m: {**m, "exported_at": NOW})))["ok"] is False
+    assert verify_export(str(craft_manifest(
+        lambda m: {**m, "project_id": "\ud800"})))["ok"] is False
+    assert verify_export(str(craft_manifest(
+        lambda m: {k: v for k, v in m.items()
+                   if k != "schema_versions"})))["ok"] is False
+    assert verify_export(str(craft_manifest(lambda m: m)))["ok"] is True
+
+
+def test_verify_tx_seq_strict(tmp_path):
+    """tx_seq bool/float aliasing rejected in verify (R47 F3)."""
+    from wisdom.portability import verify_export
+
+    for bad in (True, 1.0):
+        d = _craft_export(tmp_path, lambda e, bad=bad: {**e, "tx_seq": bad})
+        assert verify_export(str(d))["ok"] is False, bad
+
+
+def test_verify_writer_split_probes(tmp_path):
+    """Writer-secret and idem-secret scans falsified independently (R47 F7)."""
+    from wisdom.portability import verify_export
+
+    secret = "sk-ant-" + "a" * 20
+    d1 = _craft_export(tmp_path, lambda e: {
+        **e, "writer": {"session_id": secret, "lease_token": None}})
+    assert verify_export(str(d1))["ok"] is False
+    d2 = _craft_export(tmp_path, lambda e: {**e, "idempotency_key": secret})
+    assert verify_export(str(d2))["ok"] is False
+
+
+def test_export_malformed_tombstone_shape(project, tmp_path):
+    """Parseable-but-malformed redact v exports as STORAGE (R47 F5)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    with pytest.raises(WisdomError) as ei:
+        log.append(op="forget", writer_session_id="s",
+                   datoms=[{"e": "fact:x", "a": "wisdom.fact.claim",
+                            "v": {"original_id": ["x"], "blob_refs": 5},
+                            "op": "redact", "trust": "user",
+                            "provenance": {"channel": "user_message",
+                                           "harness_id": "h",
+                                           "session_id": "s", "actor": "a",
+                                           "source_ref": None}}], now=NOW)
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    # Corrupt-DB route: parseable-but-malformed tombstone -> STORAGE.
+    log.append(op="forget", writer_session_id="s",
+               datoms=[{"e": "fact:x", "a": "wisdom.fact.claim",
+                        "v": {"original_id": "fact:x", "blob_refs": []},
+                        "op": "redact", "trust": "user",
+                        "provenance": {"channel": "user_message",
+                                       "harness_id": "h",
+                                       "session_id": "s", "actor": "a",
+                                       "source_ref": None}}], now=NOW)
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE datom SET v_json=? WHERE op='redact'",
+        ('{"original_id": ["x"], "blob_refs": 5}',))
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        export_log(log, str(tmp_path / "exp"))
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_verify_blobs_as_file(tmp_path):
+    """blobs/sha256 as a regular file fails verify typed (R47 F6)."""
+    import shutil
+
+    from wisdom.portability import verify_export
+
+    d = _craft_export(tmp_path, lambda e: e)
+    shutil.rmtree(d / "blobs" / "sha256")
+    (d / "blobs" / "sha256").write_text("x")
+    verdict = verify_export(str(d))
+    assert verdict["ok"] is False
 
 
 def test_verify_missing_docs_and_bad_utf8(tmp_path):

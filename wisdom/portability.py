@@ -186,11 +186,21 @@ def export_log(log, out_dir):
             except Exception as _err:
                 raise WisdomError(STORAGE,
                                   f"corrupt tombstone in export scan: {_err}") from _err
-            _oid = _pv9.get("original_id") if isinstance(_pv9, dict) else None
             if isinstance(_pv9, dict):
-                _ref_all.update(_pv9.get("blob_refs") or [])
-            if _oid:
-                _redacted_ids.add(_oid)
+                _refs = _pv9.get("blob_refs")
+                if _refs is not None and (not isinstance(_refs, list)
+                        or not all(isinstance(r, str) for r in _refs)):
+                    raise WisdomError(
+                        STORAGE,
+                        "corrupt tombstone in export scan: blob_refs malformed")
+                _ref_all.update(_refs or [])
+                _oid = _pv9.get("original_id")
+                if _oid is not None and not isinstance(_oid, str):
+                    raise WisdomError(
+                        STORAGE,
+                        "corrupt tombstone in export scan: original_id malformed")
+                if _oid:
+                    _redacted_ids.add(_oid)
         lines = []
         _last_digest = "GENESIS"
         for (tx_seq, envelope_text, digest) in log.conn.execute(
@@ -284,6 +294,34 @@ def verify_export(out_dir):
         return {"ok": False, "bad_tx": None, "reason": "manifest missing project_id", "txs": 0}
     if _secret_shape_hit(manifest["project_id"]):
         return {"ok": False, "bad_tx": None, "reason": "secret-shaped project_id", "txs": 0}
+    if set(manifest) - {"project_id", "log_head", "tx_count",
+                        "schema_versions", "tokenizer", "blobs",
+                        "legal_holds"}:
+        return {"ok": False, "bad_tx": None,
+                "reason": "manifest has unknown keys", "txs": 0}
+    try:
+        manifest["project_id"].encode("utf-8")
+    except UnicodeEncodeError:
+        return {"ok": False, "bad_tx": None,
+                "reason": "manifest project_id is not UTF-8 encodable",
+                "txs": 0}
+    _sv = manifest.get("schema_versions")
+    if not isinstance(_sv, list) or not _sv \
+            or not all(isinstance(x, str) and x for x in _sv) \
+            or _secret_shape_hit(_sv):
+        return {"ok": False, "bad_tx": None,
+                "reason": "manifest schema_versions malformed", "txs": 0}
+    _tok = manifest.get("tokenizer")
+    if not isinstance(_tok, str) or not _tok or _secret_shape_hit(_tok):
+        return {"ok": False, "bad_tx": None,
+                "reason": "manifest tokenizer malformed", "txs": 0}
+    try:
+        _tok.encode("utf-8")
+        for _x in _sv:
+            _x.encode("utf-8")
+    except UnicodeEncodeError:
+        return {"ok": False, "bad_tx": None,
+                "reason": "manifest field is not UTF-8 encodable", "txs": 0}
     _lh = manifest.get("legal_holds")
     if _lh is not None and (not isinstance(_lh, list)
                             or not all(isinstance(x, str) for x in _lh)):
@@ -323,7 +361,9 @@ def verify_export(out_dir):
         if not isinstance(line, dict):
             return {"ok": False, "bad_tx": index,
                     "reason": "malformed: line is not an object", "txs": index}
-        if line.get("tx_seq") != index:
+        if not isinstance(line.get("tx_seq"), int) \
+                or isinstance(line.get("tx_seq"), bool) \
+                or line.get("tx_seq") != index:
             return {"ok": False, "bad_tx": index, "reason": "tx_seq not contiguous", "txs": index}
         if line.get("schema_version") != "1":
             return {"ok": False, "bad_tx": index, "reason": "unknown schema_version", "txs": index}
@@ -335,12 +375,69 @@ def verify_export(out_dir):
                 or _secret_shape_hit(_tt):
             return {"ok": False, "bad_tx": index,
                     "reason": "malformed: tx_time", "txs": index}
+        if set(line) - {"schema_version", "tx_seq", "tx_time", "prev_tx",
+                        "op", "writer", "idempotency_key", "datoms",
+                        "tx_digest", "parent_tx"}:
+            return {"ok": False, "bad_tx": index,
+                    "reason": "envelope has unknown keys", "txs": index}
+        if any(k not in line for k in ("schema_version", "tx_seq", "tx_time",
+                                       "prev_tx", "op", "writer", "datoms",
+                                       "tx_digest")):
+            return {"ok": False, "bad_tx": index,
+                    "reason": "envelope missing required field", "txs": index}
         _writer = line.get("writer")
-        _writer_sess = (_writer.get("session_id")
-                        if isinstance(_writer, dict)
-                        else line.get("writer_session_id"))
+        if not isinstance(_writer, dict) \
+                or set(_writer) - {"session_id", "lease_token"} \
+                or not isinstance(_writer.get("session_id"), str) \
+                or not _writer["session_id"] \
+                or ("lease_token" in _writer
+                    and _writer["lease_token"] is not None
+                    and (isinstance(_writer["lease_token"], bool)
+                         or not isinstance(_writer["lease_token"], int))):
+            return {"ok": False, "bad_tx": index,
+                    "reason": "envelope writer malformed", "txs": index}
+        try:
+            _writer["session_id"].encode("utf-8")
+        except UnicodeEncodeError:
+            return {"ok": False, "bad_tx": index,
+                    "reason": "envelope writer malformed", "txs": index}
+        if not isinstance(line.get("op"), str) or not line["op"]:
+            return {"ok": False, "bad_tx": index,
+                    "reason": "envelope op malformed", "txs": index}
+        _idem = line.get("idempotency_key")
+        if _idem is not None and not isinstance(_idem, str):
+            return {"ok": False, "bad_tx": index,
+                    "reason": "envelope idempotency_key malformed",
+                    "txs": index}
+        _ptx = line.get("parent_tx")
+        if _ptx is not None:
+            _ptx_bad = False
+            if isinstance(_ptx, dict):
+                if not all(isinstance(k, str) for k in _ptx) \
+                        or _secret_shape_hit(_ptx):
+                    _ptx_bad = True
+                else:
+                    try:
+                        canonical_bytes(_ptx)
+                    except (ValueError, TypeError, OverflowError,
+                            RecursionError):
+                        _ptx_bad = True
+            elif isinstance(_ptx, bool) \
+                    or not isinstance(_ptx, (int, str)):
+                _ptx_bad = True
+            elif isinstance(_ptx, int):
+                try:
+                    str(_ptx)
+                except ValueError:
+                    _ptx_bad = True
+            elif _secret_shape_hit(_ptx):
+                _ptx_bad = True
+            if _ptx_bad:
+                return {"ok": False, "bad_tx": index,
+                        "reason": "envelope parent_tx malformed",
+                        "txs": index}
         if _secret_shape_hit(line.get("op")) \
-                or _secret_shape_hit(_writer_sess) \
+                or _secret_shape_hit(_writer) \
                 or _secret_shape_hit(line.get("idempotency_key")):
             return {"ok": False, "bad_tx": index,
                     "reason": "secret-shaped tx envelope field", "txs": index}
@@ -382,14 +479,23 @@ def verify_export(out_dir):
                 "reason": "legal_holds references unknown datom", "txs": len(lines)}
     if manifest.get("log_head") != prev:
         return {"ok": False, "bad_tx": None, "reason": "manifest log_head mismatch", "txs": len(lines)}
-    on_disk = _blob_names(out)
+    try:
+        on_disk = _blob_names(out)
+    except OSError as err:
+        return {"ok": False, "bad_tx": None,
+                "reason": f"blobs unreadable: {err}", "txs": len(lines)}
     _blobs = manifest.get("blobs", [])
     if not isinstance(_blobs, list) or not all(isinstance(x, str) for x in _blobs):
         return {"ok": False, "bad_tx": None, "reason": "manifest blobs malformed", "txs": len(lines)}
     if sorted(_blobs) != on_disk:
         return {"ok": False, "bad_tx": None, "reason": "blob list mismatch", "txs": len(lines)}
     for name in on_disk:
-        actual = hashlib.sha256((out / "blobs" / "sha256" / name).read_bytes()).hexdigest()
+        try:
+            actual = hashlib.sha256(
+                (out / "blobs" / "sha256" / name).read_bytes()).hexdigest()
+        except OSError as err:
+            return {"ok": False, "bad_tx": None,
+                    "reason": f"blobs unreadable: {err}", "txs": len(lines)}
         if actual != name:
             return {"ok": False, "bad_tx": None, "reason": f"blob {name} hash mismatch", "txs": len(lines)}
     return {"ok": True, "bad_tx": None, "txs": len(lines), "head": prev}
