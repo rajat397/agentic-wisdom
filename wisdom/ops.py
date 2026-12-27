@@ -530,6 +530,15 @@ def _loads_stored(text, label="stored value"):
         raise WisdomError(STORAGE, f"corrupt {label}: {err}") from err
 
 
+def _prov_harness_id(prov):
+    """Provenance harness_id as a non-empty string (R56 F1): corrupt
+    values are STORAGE, never an independence-check alias."""
+    _h = prov.get("harness_id") if isinstance(prov, dict) else None
+    if not isinstance(_h, str) or not _h:
+        raise WisdomError(STORAGE, "corrupt provenance harness_id")
+    return _h
+
+
 def _prov_source_ref(prov):
     """Provenance source_ref as a hashable string or None (R54 F4):
     non-string stored values are STORAGE, never raw unhashable crashes."""
@@ -771,8 +780,8 @@ def _corroboration_map(log, candidates, eff, retracted, superseded,
                 if (_vtext2 == _cvtext
                         and trust_rank(eff.get(_did2, _trust2)) >= _sys_rank
                         and (_prov_source_ref(_prov2) != _csr
-                             or _prov2.get("harness_id")
-                             != _c["provenance"].get("harness_id"))):
+                             or _prov_harness_id(_prov2)
+                             != _prov_harness_id(_c["provenance"]))):
                     _qual = True  # (a) mirrors _corroborated: effective >= system
                 if (_ga2 in ("wisdom.rung", "wisdom.owner")
                         and eff.get(_did2, _trust2) == "user"
@@ -1341,7 +1350,7 @@ def _corroborated(log, target_id, content, provenance, eff=None):
             continue
         prov = _loads_obj(ptext, "provenance")
         if (_prov_source_ref(prov) != _prov_source_ref(provenance)
-                or prov.get("harness_id") != provenance.get("harness_id")):
+                or _prov_harness_id(prov) != _prov_harness_id(provenance)):
             return True
     return False
 

@@ -4,6 +4,7 @@ import json
 import sqlite3
 from collections import Counter
 
+from .canonical import reject_nonfinite_constant, strict_float
 from .errors import INVALID_REQUEST, STORAGE, WisdomError
 from .txlog import _parse_ts
 
@@ -38,18 +39,29 @@ def measure(log, since=None):
     by_channel = Counter(c or "unknown" for _, c in datoms)
     for (ptext,) in conn.execute("SELECT provenance FROM datom"):
         try:
-            _pv = json.loads(ptext)
+            _pv = json.loads(ptext,
+                             parse_constant=reject_nonfinite_constant,
+                             parse_float=strict_float)
         except Exception as err:
             raise WisdomError(
                 STORAGE, f"corrupt provenance: {err}") from err
         if not isinstance(_pv, dict):
             raise WisdomError(STORAGE,
                               "corrupt provenance: not an object")
+        for _fld in ("channel", "harness_id", "session_id", "actor",
+                     "source_ref"):
+            _fv = _pv.get(_fld)
+            if _fv is not None and not isinstance(_fv, str):
+                raise WisdomError(
+                    STORAGE, f"corrupt provenance field {_fld}")
     def _rung_key(v):
         return v if isinstance(v, str) else "shredded"
     def _rung_of(did, vtext):
         try:
-            return _rung_key(log.plain_v(json.loads(vtext), did))
+            return _rung_key(log.plain_v(
+                json.loads(vtext,
+                           parse_constant=reject_nonfinite_constant,
+                           parse_float=strict_float), did))
         except WisdomError:
             raise
         except Exception as err:

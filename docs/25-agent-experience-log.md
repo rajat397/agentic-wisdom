@@ -2134,3 +2134,32 @@ all TDD-first:
   plain_content + _loads_stored.
 - load_scenario_jsonl ground_truth must be an object.
 606 tests green.
+
+
+## 2026-12-26 — Round-57 re-review: PARTIAL 0 P1; adjacent-shape guards completed
+
+**What happened.** Fifty-seventh review of 7df0fd3: PARTIAL, 0 P0 /
+0 P1 / 3 P2 / 4 P3 — third consecutive P1-free round. Parent
+re-ran all probes verbatim first: corrupt harness_id minted
+corroboration credit (independence short-circuit); idempotency
+stored responses '{}'/NaN leaked raw KeyError/NaN receipts;
+export envelope 1e999 crashed raw at canonicalization; cross-tx
+and duplicate envelope datom ids exported unverifiable logs;
+falsy endorse provenance slipped the guard; measure/promotion
+accepted non-object provenance silently. Class fixes, all
+TDD-first:
+
+- _prov_harness_id guard both sides of independence compares
+  (_corroboration_map clause (a) + _corroborated); (b) rung/owner
+  branch minting is by-design user confirmation, source_ref
+  independence N/A there (recorded disposition).
+- Idempotency stored responses strict-parsed + receipt-shape
+  validated (tx_seq int ≥1, tx_digest non-empty str, datom_ids
+  list-of-str) → STORAGE.
+- Export strict-parses envelopes, digest must be str, datoms
+  must resolve within the same tx and be unique, canonical
+  emission wrapped → STORAGE.
+- Falsy non-dict endorse provenance → STORAGE (None-only leniency).
+- Measure/promotion provenance field-type checks (typed errors);
+  bench/MCP stored-JSON strict hooks propagated.
+610 tests green.

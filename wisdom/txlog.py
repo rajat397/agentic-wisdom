@@ -712,15 +712,26 @@ class TxLog:
                             "the same key was reused with a different payload",
                         )
                     try:
-                        _stored = json.loads(row[1])
+                        _stored = json.loads(
+                            row[1],
+                            parse_constant=reject_nonfinite_constant,
+                            parse_float=strict_float)
                     except Exception as err:
                         raise WisdomError(
                             STORAGE,
                             f"corrupt idempotency response: {err}") from err
-                    if not isinstance(_stored, dict):
+                    if not isinstance(_stored, dict) \
+                            or not isinstance(_stored.get("tx_seq"), int) \
+                            or isinstance(_stored.get("tx_seq"), bool) \
+                            or _stored.get("tx_seq", 0) < 1 \
+                            or not isinstance(_stored.get("tx_digest"), str) \
+                            or not _stored.get("tx_digest") \
+                            or not isinstance(_stored.get("datom_ids"), list) \
+                            or not all(isinstance(x, str)
+                                       for x in _stored.get("datom_ids", [])):
                         raise WisdomError(
                             STORAGE,
-                            "corrupt idempotency response: not an object")
+                            "corrupt idempotency response: invalid shape")
                     self.conn.rollback()
                     return _stored
             # A datom id already in the log makes the append a no-op: identity is

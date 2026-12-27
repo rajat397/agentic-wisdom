@@ -257,7 +257,9 @@ def _read_resource(log, uri):
             raise WisdomError(TARGET_NOT_FOUND, did)
         content = log.plain_content(row[0], did)
         try:
-            _prov = json.loads(row[2])
+            _prov = json.loads(row[2],
+                                 parse_constant=reject_nonfinite_constant,
+                                 parse_float=strict_float)
         except Exception as err:
             raise WisdomError(
                 STORAGE, f"corrupt provenance: {err}") from err

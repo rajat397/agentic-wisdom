@@ -105,7 +105,7 @@ def _dead_sets(log):
     for did, vtext in log.conn.execute(
             "SELECT id, v_json FROM datom WHERE op='retract'"):
         try:
-            v = log.plain_v(json.loads(vtext), did)
+            v = log.plain_v(json.loads(vtext, parse_constant=reject_nonfinite_constant, parse_float=strict_float), did)
         except Exception as err:
             raise ValueError(f"corrupt tombstone: {err}") from err
         if not isinstance(v, str) or not v:
@@ -114,7 +114,7 @@ def _dead_sets(log):
     for did, vtext in log.conn.execute(
             "SELECT id, v_json FROM datom WHERE op='redact'"):
         try:
-            v = log.plain_v(json.loads(vtext), did)
+            v = log.plain_v(json.loads(vtext, parse_constant=reject_nonfinite_constant, parse_float=strict_float), did)
         except Exception as err:
             raise ValueError(f"corrupt tombstone: {err}") from err
         if not isinstance(v, dict) \
@@ -128,7 +128,7 @@ def _dead_sets(log):
         if did in retracted:
             continue
         try:
-            v = log.plain_v(json.loads(vtext), did)
+            v = log.plain_v(json.loads(vtext, parse_constant=reject_nonfinite_constant, parse_float=strict_float), did)
         except Exception as err:
             raise ValueError(f"corrupt supersedes value: {err}") from err
         if not isinstance(v, list) \
@@ -157,11 +157,16 @@ def _canonical_projections_impl(log):
             continue
         c = log.plain_content(ctext, did)
         try:
-            prov = json.loads(ptext)
+            prov = json.loads(ptext, parse_constant=reject_nonfinite_constant, parse_float=strict_float)
         except Exception as err:
             raise ValueError(f"corrupt provenance: {err}") from err
         if not isinstance(prov, dict):
             raise ValueError("corrupt provenance: not an object")
+        for _fld in ("channel", "harness_id", "session_id", "actor",
+                     "source_ref"):
+            _fv = prov.get(_fld)
+            if _fv is not None and not isinstance(_fv, str):
+                raise ValueError(f"corrupt provenance field {_fld}")
         rows.append({
             "id": did, "e": c.get("e"), "a": c.get("a"), "v": c.get("v"),
             "valid_from": vf, "valid_to": vt, "trust": trust,
@@ -372,7 +377,7 @@ def _promotion_rates_impl(log):
         if attr == "wisdom.fact.claim":
             claim_entities.add(e)
         try:
-            _pv = json.loads(ptext)
+            _pv = json.loads(ptext, parse_constant=reject_nonfinite_constant, parse_float=strict_float)
         except Exception as err:
             raise ValueError(f"corrupt provenance: {err}") from err
         if not isinstance(_pv, dict):
@@ -380,13 +385,16 @@ def _promotion_rates_impl(log):
         ch = _pv.get("channel")
         if ch is not None and not isinstance(ch, str):
             raise ValueError("corrupt provenance: channel malformed")
+        _sr = _pv.get("source_ref")
+        if _sr is not None and not isinstance(_sr, str):
+            raise ValueError("corrupt provenance: source_ref malformed")
         if ch == "user_correction" and e in promoted_entities:
             corrective_entities.add(e)
     for did, vtext in log.conn.execute(
             "SELECT id, v_json FROM datom WHERE op='retract'"):
         # Retract payload carries the target datom id (see _dead_sets).
         try:
-            v = log.plain_v(json.loads(vtext), did)
+            v = log.plain_v(json.loads(vtext, parse_constant=reject_nonfinite_constant, parse_float=strict_float), did)
         except Exception as err:
             raise ValueError(f"corrupt tombstone: {err}") from err
         if not isinstance(v, str):
@@ -401,7 +409,7 @@ def _promotion_rates_impl(log):
         if did in _dead_pr:
             continue
         try:
-            v = log.plain_v(json.loads(vtext), did)
+            v = log.plain_v(json.loads(vtext, parse_constant=reject_nonfinite_constant, parse_float=strict_float), did)
         except Exception as err:
             raise ValueError(f"corrupt supersedes value: {err}") from err
         if not isinstance(v, list) \

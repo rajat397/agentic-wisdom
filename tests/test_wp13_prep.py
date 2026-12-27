@@ -5336,7 +5336,7 @@ def test_trust_for_channel_nonstr():
 
 
 def test_export_envelope_datoms_guard(project, tmp_path):
-    """Corrupt tx envelopes fail export STORAGE, never raw (R55 F1)."""
+    """Corrupt tx envelopes fail export STORAGE, never raw (R56 F1)."""
     import pytest
 
     from wisdom.errors import WisdomError
@@ -5363,7 +5363,7 @@ def test_export_envelope_datoms_guard(project, tmp_path):
 
 
 def test_corroborator_source_ref_guarded(project):
-    """Corrupt corroborator source_ref aborts promote STORAGE (R55 F2)."""
+    """Corrupt corroborator source_ref aborts promote STORAGE (R56 F2)."""
     import pytest
 
     from wisdom.errors import WisdomError
@@ -5399,7 +5399,7 @@ def test_corroborator_source_ref_guarded(project):
 
 
 def test_effective_trusts_falsy_prov_storage(project, tmp_path):
-    """Falsy non-dict endorse provenance is STORAGE (R55 F3)."""
+    """Falsy non-dict endorse provenance is STORAGE (R56 F3)."""
     import pytest
 
     from wisdom.errors import WisdomError
@@ -5437,7 +5437,7 @@ def test_effective_trusts_falsy_prov_storage(project, tmp_path):
 
 
 def test_measure_promotion_prov_object(project):
-    """Non-object provenance is typed at measure + promotion_rates (R55 F4)."""
+    """Non-object provenance is typed at measure + promotion_rates (R56 F4)."""
     import pytest
 
     from wisdom.bench.metrics import canonical_projections, promotion_rates
@@ -5457,7 +5457,7 @@ def test_measure_promotion_prov_object(project):
 
 
 def test_idempotency_response_garbage_storage(project):
-    """Corrupt stored idempotency response is STORAGE on retry (R55 F5)."""
+    """Corrupt stored idempotency response is STORAGE on retry (R56 F5)."""
     import pytest
 
     from wisdom.errors import WisdomError
@@ -5483,7 +5483,7 @@ def test_idempotency_response_garbage_storage(project):
 
 
 def test_content_nan_storage(project):
-    """NaN literals in stored content are STORAGE at recall (R55 F6)."""
+    """NaN literals in stored content are STORAGE at recall (R56 F6)."""
     import pytest
 
     from wisdom.errors import WisdomError
@@ -5503,7 +5503,7 @@ def test_content_nan_storage(project):
 
 
 def test_scenario_ground_truth_type(tmp_path):
-    """ground_truth must be an object (R55 F7)."""
+    """ground_truth must be an object (R56 F7)."""
     import pytest
 
     from wisdom.bench.metrics import load_scenario_jsonl
@@ -5515,6 +5515,144 @@ def test_scenario_ground_truth_type(tmp_path):
     bad.write_text('{"ground_truth": "ab"}\n')
     with pytest.raises(ValueError):
         load_scenario_jsonl(bad)
+
+
+def test_corroborator_harness_guarded(project):
+    """Corrupt harness_id aborts promote STORAGE (R56 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    a = checkpoint(log, {**_valid_env("a1"), "boundary": "stop",
+                         "channel": "assistant_output", "source_ref": "s1",
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080",
+                                           "source_ref": "s1"}]}, now=NOW)
+    b = checkpoint(log, {**_valid_env("b1"), "boundary": "stop",
+                         "channel": "system_prompt", "source_ref": "s1",
+                         "harness": {"id": "other-harness",
+                                     "version": "1"},
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080",
+                                           "source_ref": "s1"}]}, now=NOW)
+    _corrupt_vjson(
+        log, "id=?",
+        '{"channel":"system_prompt","harness_id":["x"],'
+        '"session_id":"session:test","actor":"a","source_ref":"s1"}',
+        col="provenance", params=(b["accepted"][0],))
+    with pytest.raises(WisdomError) as ei:
+        commit(log, {**_valid_env("c1"), "action": "promote",
+                     "targets": a["accepted"], "target_rung": "belief",
+                     "rationale": "r"}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_idempotency_response_shape(project):
+    """Stored idempotency responses are shape-validated (R56 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    for resp in ('{}', '{"tx_seq":NaN,"tx_digest":"x","datom_ids":[]}',
+                 '{"tx_seq":"1","tx_digest":"x","datom_ids":[]}',
+                 '{"tx_seq":1,"tx_digest":"x","datom_ids":"abc"}'):
+        log = TxLog.open(project)
+        req = {**_valid_env("seed"), "boundary": "stop",
+               "channel": "user_message",
+               "observations": [{"e": "fact:x", "a": "wisdom.fact.claim",
+                                 "v": "y"}]}
+        checkpoint(log, req, now=NOW)
+        for (tn,) in log.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger'"
+            ).fetchall():
+            log.conn.execute(f"DROP TRIGGER {tn}")
+        log.conn.execute(
+            "UPDATE idempotency SET response_json=?", (resp,))
+        log.conn.commit()
+        with pytest.raises(WisdomError) as ei:
+            checkpoint(log, req, now=NOW)
+        assert ei.value.code == "WISDOM_E_STORAGE", resp
+        log.close()
+        import shutil as _sh
+
+        _sh.rmtree(project, ignore_errors=True)
+        project.mkdir(parents=True, exist_ok=True)
+
+
+def test_export_envelope_strict(project, tmp_path):
+    """Non-finite/cross-tx/duplicate envelope datoms fail STORAGE (R56 F3/F5)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    def corrupt_tx(log, where, val):
+        for (tn,) in log.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger'"
+                " AND tbl_name='tx'").fetchall():
+            log.conn.execute(f"DROP TRIGGER {tn}")
+        log.conn.execute(f"UPDATE tx SET envelope=? WHERE {where}", (val,))
+        log.conn.commit()
+
+    log, tid, rung = _promote_setup(project)
+    corrupt_tx(log, "tx_seq=1", '{"datoms":[],"tx_seq":1e999}')
+    with pytest.raises(WisdomError) as ei:
+        export_log(log, str(tmp_path / "e1"))
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+    import shutil as _sh
+
+    _sh.rmtree(project, ignore_errors=True)
+    project.mkdir(parents=True, exist_ok=True)
+    log, tid, rung = _promote_setup(project)
+    s2 = checkpoint(log, {**_valid_env("s2"), "boundary": "stop",
+                          "channel": "user_message",
+                          "observations": [{"e": "fact:y",
+                                            "a": "wisdom.fact.claim",
+                                            "v": "z"}]}, now=NOW)
+    import json as _json
+
+    corrupt_tx(log, "tx_seq=1", _json.dumps({"datoms": [s2["accepted"][0]]}))
+    with pytest.raises(WisdomError):
+        export_log(log, str(tmp_path / "e2"))
+    log.close()
+    _sh.rmtree(project, ignore_errors=True)
+    project.mkdir(parents=True, exist_ok=True)
+    log, tid, rung = _promote_setup(project)
+    corrupt_tx(log, "tx_seq=1", _json.dumps({"datoms": [tid, tid]}))
+    with pytest.raises(WisdomError):
+        export_log(log, str(tmp_path / "e3"))
+    log.close()
+
+
+def test_prov_field_types_typed(project):
+    """Non-string provenance fields are typed at measure/promotion (R56 F4)."""
+    import pytest
+
+    from wisdom.bench.metrics import promotion_rates
+    from wisdom.errors import WisdomError
+    from wisdom.measure import measure
+
+    log, tid, rung = _promote_setup(project)
+    _corrupt_vjson(
+        log, "e='fact:port'",
+        '{"channel":"user_message","harness_id":"h","session_id":"s",'
+        '"actor":"a","source_ref":["x"]}', col="provenance")
+    with pytest.raises(WisdomError):
+        measure(log)
+    with pytest.raises(ValueError):
+        promotion_rates(log)
+    log.close()
 
 
 def test_verify_missing_docs_and_bad_utf8(tmp_path):

@@ -251,8 +251,12 @@ def export_log(log, out_dir):
             (_snap_seq,)
         ):
             _last_digest = digest
+            if not isinstance(digest, str):
+                raise WisdomError(
+                    STORAGE,
+                    "corrupt tx envelope in export: digest malformed")
             try:
-                envelope = json.loads(envelope_text)
+                envelope = _loads_strict(envelope_text)
             except Exception as err:
                 raise WisdomError(
                     STORAGE,
@@ -267,16 +271,21 @@ def export_log(log, out_dir):
                 raise WisdomError(
                     STORAGE,
                     "corrupt tx envelope in export: datoms malformed")
+            if len(set(_edat)) != len(_edat):
+                raise WisdomError(
+                    STORAGE,
+                    "corrupt tx envelope in export: duplicate datom id")
             full = []
             for did in _edat:
                 _row = log.conn.execute(
-                    "SELECT content FROM datom WHERE id = ?", (did,)
-                ).fetchone()
-                if _row is None:
+                    "SELECT content, tx_seq FROM datom WHERE id = ?",
+                    (did,)).fetchone()
+                if _row is None or _row[1] != tx_seq:
                     raise WisdomError(
                         STORAGE,
-                        "corrupt tx envelope in export: datom missing")
-                (ctext,) = _row
+                        "corrupt tx envelope in export: "
+                        "datom missing or cross-tx")
+                (ctext,) = (_row[0],)
                 content = log.plain_content(ctext, did)
                 _stack = [content.get("v")]
                 while _stack:
@@ -297,7 +306,13 @@ def export_log(log, out_dir):
                                "v": {"redacted": True, "original_id": did}}
                 full.append(content)
             line = {**envelope, "datoms": full, "tx_digest": digest}
-            lines.append(canonical_bytes(line).decode("utf-8"))
+            try:
+                lines.append(canonical_bytes(line).decode("utf-8"))
+            except (ValueError, TypeError, OverflowError,
+                    RecursionError) as err:
+                raise WisdomError(
+                    STORAGE,
+                    f"corrupt tx envelope in export: {err}") from err
         (out / "log.jsonl").write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
         _keep_blobs = set()
         for _ln in lines:
