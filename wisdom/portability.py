@@ -24,7 +24,7 @@ from .channel import TRUST_ORDER, trust_rank
 from .datom import datom_id
 from .errors import INVALID_REQUEST, PROJECT_NOT_FOUND, STORAGE, UNAUTHORIZED, WisdomError
 from .scope import find_secret
-from .txlog import GENESIS, _parse_ts, normalize_now, tx_digest, utc_now
+from .txlog import GENESIS, _decode_text, _parse_ts, normalize_now, tx_digest, utc_now
 
 
 def _loads_strict(text):
@@ -458,7 +458,10 @@ def export_log(log, out_dir):
             full = []
             for did in _edat:
                 _row = log.conn.execute(
-                    "SELECT CAST(content AS BLOB), tx_seq FROM datom WHERE id = ?",
+                    "SELECT CAST(content AS BLOB), tx_seq,"
+                    " CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB),"
+                    " CAST(trust AS BLOB), CAST(valid_from AS BLOB),"
+                    " CAST(valid_to AS BLOB) FROM datom WHERE id = ?",
                     (did,)).fetchone()
                 if _row is None or _row[1] != tx_seq:
                     raise WisdomError(
@@ -467,6 +470,21 @@ def export_log(log, out_dir):
                         "datom missing or cross-tx")
                 (ctext,) = (_row[0],)
                 content = log.plain_content(ctext, did)
+                if _decode_text(_row[2], "entity") != content.get("e") \
+                        or _decode_text(_row[3], "attribute") \
+                        != content.get("a") \
+                        or _decode_text(_row[4], "op") \
+                        != content.get("op") \
+                        or _decode_text(_row[5], "trust") \
+                        != content.get("trust") \
+                        or _decode_text(_row[6], "valid_from") \
+                        != content.get("valid_from") \
+                        or _decode_text(_row[7], "valid_to") \
+                        != content.get("valid_to"):
+                    raise WisdomError(
+                        STORAGE,
+                        "corrupt tx envelope in export: "
+                        "column/content mismatch")
                 _stack = [content.get("v")]
                 while _stack:
                     _o = _stack.pop()

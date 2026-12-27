@@ -7120,6 +7120,154 @@ def test_cursor_payload_type_validation(project):
     log.close()
 
 
+def test_corr_map_content_identity_storage(project):
+    """Corroborator content identity divergence is STORAGE (R65 F1)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("a1"), "boundary": "stop",
+                     "channel": "assistant_output", "source_ref": "s1",
+                     "observations": [{"e": "fact:port",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "8080"}]}, now=NOW)
+    b = checkpoint(log, {**_valid_env("b1"), "boundary": "stop",
+                         "channel": "system_prompt", "source_ref": "s2",
+                         "harness": {"id": "other-harness",
+                                     "version": "1"},
+                         "observations": [{"e": "fact:other",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080"}]}, now=NOW)
+    _corrupt_vjson(log, "id=?", "fact:port", col="e",
+                   params=(b["accepted"][0],))
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r1"),
+                     "query": {"entities": ["fact:port"]},
+                     "tier": "on_demand", "budget": {"max_tokens": 2000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_endorse_content_trust_mismatch_storage(project, tmp_path):
+    """Endorsement content/column trust divergence is STORAGE (R65 F2)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, endorse, recall
+    from wisdom.portability import export_log, import_export
+    from wisdom.txlog import TxLog
+
+    src = TxLog.open(project)
+    checkpoint(src, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "y"}]}, now=NOW)
+    out = tmp_path / "exp"
+    export_log(src, str(out))
+    src.close()
+    dst = TxLog.open(tmp_path / "dst")
+    import_export(dst, str(out), role="owner", principal="user:a",
+                  session="session:i")
+    row = dst.conn.execute(
+        "SELECT id FROM datom WHERE a='wisdom.fact.claim'").fetchone()[0]
+    endorse(dst, {**_valid_env("e1"), "role": "owner",
+                  "principal": "user:a", "targets": [row]}, now=NOW)
+    _eid, _ctext = dst.conn.execute(
+        "SELECT id, content FROM datom WHERE a='wisdom.trust.endorse'"
+    ).fetchone()
+    _ec = dst.plain_content(_ctext, _eid)
+    _ec["trust"] = "untrusted"
+    _corrupt_vjson(dst, "id=?", _json.dumps(_ec), col="content",
+                   params=(_eid,))
+    with pytest.raises(WisdomError) as ei:
+        recall(dst, {**_valid_env("r2"),
+                     "query": {"entities": ["fact:x"]},
+                     "tier": "on_demand", "budget": {"max_tokens": 2000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    dst.close()
+
+
+def test_lease_corruption_storage(project):
+    """Corrupt lease rows/highwater are STORAGE at acquire (R65 F4)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.acquire_lease("holder", ttl_seconds=3600)
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+        ).fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE leases SET holder=holder || char(55296)")
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        log.acquire_lease("x2", ttl_seconds=60)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_cursor_list_payload_cursor_error(project):
+    """Non-dict cursor payloads are CURSOR errors (R65 F6)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, recall
+    from wisdom.paging import encode_cursor
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "y"}]}, now=NOW)
+    token = encode_cursor(log.get_meta("cursor_secret"), [])
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r6"),
+                     "query": {"entities": ["fact:x"]},
+                     "tier": "on_demand", "budget": {"max_tokens": 2000},
+                     "cursor": token}, now=NOW)
+    assert ei.value.code == "WISDOM_E_CURSOR"
+    log.close()
+
+
+def test_load_datoms_entity_mismatch_storage(project):
+    """Column/content entity divergence fails loads (R65 F3)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "y"}]}, now=NOW)
+    _corrupt_vjson(log, "id=?", "fact:other", col="e",
+                   params=(s["accepted"][0],))
+    out = commit(log, {**_valid_env("c1"), "action": "promote",
+                       "targets": s["accepted"], "target_rung": "belief",
+                       "rationale": "r"}, now=NOW)
+    assert out["status"] == "denied"
+    assert out["denied"][0]["code"] == "WISDOM_E_STORAGE"
+    log.close()
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

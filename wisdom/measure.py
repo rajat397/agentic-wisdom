@@ -41,7 +41,22 @@ def measure(log, since=None):
             STORAGE, f"corrupt provenance: {err}") from err
     by_trust = Counter(t for t, _ in datoms)
     by_channel = Counter(c or "unknown" for _, c in datoms)
-    for (ptext,) in conn.execute("SELECT CAST(provenance AS BLOB) FROM datom"):
+    for _mid, _mc, _me2, _ma2, _mop2, _mtr2, _mvf2, _mvt2, ptext in conn.execute(
+            "SELECT id, CAST(content AS BLOB), CAST(e AS BLOB),"
+            " CAST(a AS BLOB), CAST(op AS BLOB), CAST(trust AS BLOB),"
+            " CAST(valid_from AS BLOB), CAST(valid_to AS BLOB),"
+            " CAST(provenance AS BLOB) FROM datom"):
+        _mcontent = log.plain_content(_mc, _mid)
+        if _decode_text(_me2, "entity") != _mcontent.get("e") \
+                or _decode_text(_ma2, "attribute") != _mcontent.get("a") \
+                or _decode_text(_mop2, "op") != _mcontent.get("op") \
+                or _decode_text(_mtr2, "trust") != _mcontent.get("trust") \
+                or _decode_text(_mvf2, "valid_from") \
+                != _mcontent.get("valid_from") \
+                or _decode_text(_mvt2, "valid_to") \
+                != _mcontent.get("valid_to"):
+            raise WisdomError(STORAGE,
+                              "column/content mismatch in measure scan")
         try:
             _pv = json.loads(ptext,
                              parse_constant=reject_nonfinite_constant,

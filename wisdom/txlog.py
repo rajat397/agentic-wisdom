@@ -527,9 +527,18 @@ class TxLog:
         self.conn.execute("VACUUM")
 
     def _lease_row(self):
-        return self.conn.execute(
-            "SELECT lease_id, holder, expires_at, fencing_token"
+        row = self.conn.execute(
+            "SELECT CAST(lease_id AS BLOB), CAST(holder AS BLOB),"
+            " CAST(expires_at AS BLOB), fencing_token"
             " FROM leases WHERE id = 1").fetchone()
+        if row is None:
+            return None
+        _lid = _decode_text(row[0], "lease_id")
+        _holder = _decode_text(row[1], "lease holder")
+        _exp = _decode_text(row[2], "lease expiry")
+        if isinstance(row[3], bool) or not isinstance(row[3], int):
+            raise WisdomError(STORAGE, "corrupt lease fencing token")
+        return (_lid, _holder, _exp, row[3])
 
     def acquire_lease(self, holder, ttl_seconds=30, lease=None):
         """Take the singleton writer lease (12.3). Token increases
@@ -571,8 +580,16 @@ class TxLog:
                 self.conn.commit()
                 return {"lease_id": row[0], "holder": row[1],
                         "expires_at": expires_at, "fencing_token": row[3]}
-            _hw = int(self.get_meta("lease_token_highwater", "0") or 0)
+            try:
+                _hw = int(self.get_meta("lease_token_highwater", "0") or 0)
+            except (TypeError, ValueError) as err:
+                raise WisdomError(
+                    STORAGE,
+                    f"corrupt lease highwater: {err}") from err
             token = max(_hw, row[3] if row else 0) + 1
+            if token > 9223372036854775807:
+                raise WisdomError(
+                    STORAGE, "corrupt lease highwater: token overflow")
             expires_at = _expiry_iso(now, ttl_seconds)
             lease_id = uuid.uuid4().hex
             self.conn.execute(

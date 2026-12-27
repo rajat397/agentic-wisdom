@@ -150,8 +150,8 @@ def _canonical_projections_impl(log):
         if c["v"] in ("observation", "belief", "wisdom"):
             rungs[c["e"]] = c["v"]
     rows = []
-    for did, ctext, trust, ptext, vf, vt in log.conn.execute(
-            "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB), CAST(provenance AS BLOB), CAST(valid_from AS BLOB), CAST(valid_to AS BLOB)"
+    for did, ctext, trust, ptext, vf, vt, _ce2, _ca2, _cop2 in log.conn.execute(
+            "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB), CAST(provenance AS BLOB), CAST(valid_from AS BLOB), CAST(valid_to AS BLOB), CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB)"
             " FROM datom WHERE op='assert'"):
         if did in dead or did in superseded:
             continue
@@ -194,7 +194,10 @@ def _canonical_projections_impl(log):
         _vf_d = _decode_text(vf, "valid_from")
         _vt_d = _decode_text(vt, "valid_to")
         if _trust_d != c.get("trust") or _vf_d != c.get("valid_from") \
-                or _vt_d != c.get("valid_to"):
+                or _vt_d != c.get("valid_to") \
+                or _decode_text(_ce2, "entity") != c.get("e") \
+                or _decode_text(_ca2, "attribute") != c.get("a") \
+                or _decode_text(_cop2, "op") != "assert":
             raise ValueError("column/content mismatch in canonical rows")
         rows.append({
             "id": did, "e": c.get("e"), "a": c.get("a"), "v": c.get("v"),
@@ -402,6 +405,8 @@ def _promotion_rates_impl(log):
     for did, ctext, ptext, attr in log.conn.execute(
             "SELECT id, CAST(content AS BLOB), CAST(provenance AS BLOB), a FROM datom WHERE op='assert'"):
         _pc = log.plain_content(ctext, did)
+        if _pc.get("op") != "assert":
+            raise ValueError("corrupt promotion row op")
         e = _pc.get("e")
         entity_of[did] = e
         if _pc.get("a") == "wisdom.fact.claim":

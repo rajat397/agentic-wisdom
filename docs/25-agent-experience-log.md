@@ -2366,7 +2366,7 @@ fields silently. Class fixes, all TDD-first:
   driver decode crashes; dedupe digest fetch guarded likewise.
 - Canonical provenance equality at every compare site
   (column/content cross-checks included).
-654 tests green.
+665 tests green.
 
 
 ## 2026-12-26 — Round-65 re-review: PARTIAL 0 P1; canonical comparisons + CAST completion
@@ -2398,3 +2398,33 @@ and surrogate fields silently. Class fixes, all TDD-first:
 - Docs ordinals/hashes corrected in place (R62 hash, R63 ninth,
   R64 tenth by the R55 anchor).
 660 tests green.
+
+
+## 2026-12-26 — Round-66 re-review: PARTIAL 0 P1; column/content parity completed
+
+**What happened.** Sixty-sixth review of 7b10684: PARTIAL, 0 P0 /
+0 P1 / 4 P2 / 5 P3 — tenth consecutive P1-free round (R55 anchor:
+R65=9th, R66=10th). Parent re-ran all probes verbatim first:
+promote minted belief from 1-vs-true corroboration (loose
+equality), selector-path untrusted text lost its quote prefix,
+trust column swaps escalated authority at recall/promote/MCP,
+corroborator entity divergence minted belief, surrogate bytes
+crashed raw at every remaining plain TEXT fetch. Class fixes,
+all TDD-first:
+
+- Canonical-bytes equality for corroboration values and all
+  provenance column/content comparisons (1-vs-true caught).
+- Trust/e/a/op/vf/vt column-vs-content cross-checks at
+  _load_datoms, recall candidates, _corroborated, _live_conflict,
+  _wisdom_gates, endorsement scan, MCP reads → STORAGE.
+- Promote incomplete provenance is per-target denied (docstring
+  contract restored); endorse aborts whole-op (documented).
+- Lease rows CAST+decoded with fencing/highwater validation
+  → STORAGE; cursor payloads type-validated → CURSOR errors.
+- CAST AS BLOB sweep completed across datom fetches (ops/
+  portability/txlog/mcp/measure/bench/ingest): surrogate bytes
+  reach guarded parsers → STORAGE/ValueError, never raw driver
+  decode crashes; tx_time fetches decode-guarded.
+- Bench/measure provenance copies encode-check every field;
+  canonical vf/vt/trust cross-checked vs content.
+665 tests green.

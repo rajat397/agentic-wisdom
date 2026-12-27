@@ -251,7 +251,7 @@ def _read_resource(log, uri):
         except UnicodeEncodeError as err:
             raise WisdomError(TARGET_NOT_FOUND, "bad datom id") from err
         row = log.conn.execute(
-            "SELECT CAST(content AS BLOB), CAST(trust AS BLOB), CAST(provenance AS BLOB), tx_seq FROM datom WHERE id = ?",
+            "SELECT CAST(content AS BLOB), CAST(trust AS BLOB), CAST(provenance AS BLOB), tx_seq, CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(valid_from AS BLOB), CAST(valid_to AS BLOB) FROM datom WHERE id = ?",
             (did,)).fetchone()
         if row is None:
             raise WisdomError(TARGET_NOT_FOUND, did)
@@ -280,6 +280,17 @@ def _read_resource(log, uri):
         if content.get("trust") != _trust_d:
             raise WisdomError(
                 STORAGE, "trust column/content mismatch")
+        if _ops._decode_text(row[4], "entity") != content.get("e") \
+                or _ops._decode_text(row[5], "attribute") \
+                != content.get("a") \
+                or _ops._decode_text(row[6], "op") \
+                != content.get("op") \
+                or _ops._decode_text(row[7], "valid_from") \
+                != content.get("valid_from") \
+                or _ops._decode_text(row[8], "valid_to") \
+                != content.get("valid_to"):
+            raise WisdomError(
+                STORAGE, "column/content mismatch")
         doc = {"id": did, "e": content.get("e"), "a": content.get("a"),
                "v": content.get("v"), "trust": _trust_d,
                "provenance": _prov, "tx_seq": row[3],

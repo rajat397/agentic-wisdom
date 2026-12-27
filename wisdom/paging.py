@@ -12,7 +12,7 @@ import json
 import re
 from datetime import datetime, timezone
 
-from .canonical import canonical_bytes
+from .canonical import canonical_bytes, reject_nonfinite_constant, strict_float
 from .errors import CURSOR, WisdomError
 from .txlog import _parse_ts  # noqa: F401 - single shared ts parser (R34 F4)
 
@@ -233,6 +233,11 @@ def decode_cursor(secret, token):
         if not hmac.compare_digest(mac, expected):
             raise ValueError("bad mac")
         padded = body + "=" * (-len(body) % 4)
-        return json.loads(base64.urlsafe_b64decode(padded))
+        _payload = json.loads(base64.urlsafe_b64decode(padded),
+                              parse_constant=reject_nonfinite_constant,
+                              parse_float=strict_float)
+        if not isinstance(_payload, dict):
+            raise ValueError("cursor payload malformed")
+        return _payload
     except Exception as err:
         raise WisdomError(CURSOR, "invalid cursor") from err
