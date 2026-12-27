@@ -162,6 +162,9 @@ def _canonical_projections_impl(log):
             raise ValueError(f"corrupt provenance: {err}") from err
         if not isinstance(prov, dict):
             raise ValueError("corrupt provenance: not an object")
+        if set(prov) < {"channel", "harness_id", "session_id", "actor",
+                        "source_ref"}:
+            raise ValueError("corrupt provenance: missing fields")
         for _fld in ("channel", "harness_id", "session_id", "actor",
                      "source_ref"):
             _fv = prov.get(_fld)
@@ -382,6 +385,9 @@ def _promotion_rates_impl(log):
             raise ValueError(f"corrupt provenance: {err}") from err
         if not isinstance(_pv, dict):
             raise ValueError("corrupt provenance: not an object")
+        if set(_pv) < {"channel", "harness_id", "session_id", "actor",
+                        "source_ref"}:
+            raise ValueError("corrupt provenance: missing fields")
         for _fld in ("channel", "harness_id", "session_id", "actor",
                      "source_ref"):
             _fv = _pv.get(_fld)

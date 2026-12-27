@@ -5518,7 +5518,7 @@ def test_scenario_ground_truth_type(tmp_path):
 
 
 def test_corroborator_harness_guarded(project):
-    """Corrupt harness_id aborts promote STORAGE (R56 F1)."""
+    """Corrupt harness_id aborts promote STORAGE (R57 F1)."""
     import pytest
 
     from wisdom.errors import WisdomError
@@ -5554,7 +5554,7 @@ def test_corroborator_harness_guarded(project):
 
 
 def test_idempotency_response_shape(project):
-    """Stored idempotency responses are shape-validated (R56 F2)."""
+    """Stored idempotency responses are shape-validated (R57 F2)."""
     import pytest
 
     from wisdom.errors import WisdomError
@@ -5588,7 +5588,7 @@ def test_idempotency_response_shape(project):
 
 
 def test_export_envelope_strict(project, tmp_path):
-    """Non-finite/cross-tx/duplicate envelope datoms fail STORAGE (R56 F3/F5)."""
+    """Non-finite/cross-tx/duplicate envelope datoms fail STORAGE (R57 F3/F5)."""
     import pytest
 
     from wisdom.errors import WisdomError
@@ -5636,7 +5636,7 @@ def test_export_envelope_strict(project, tmp_path):
 
 
 def test_prov_field_types_typed(project):
-    """Non-string provenance fields are typed at measure/promotion (R56 F4)."""
+    """Non-string provenance fields are typed at measure/promotion (R57 F4)."""
     import pytest
 
     from wisdom.bench.metrics import promotion_rates
@@ -5662,7 +5662,7 @@ def test_corroboration_none_source_not_independent(project):
 
     log = TxLog.open(project)
     a = checkpoint(log, {**_valid_env("a1"), "boundary": "stop",
-                         "channel": "assistant_output",
+                         "channel": "assistant_output", "source_ref": "",
                          "observations": [{"e": "fact:port",
                                            "a": "wisdom.fact.claim",
                                            "v": "8080"}]}, now=NOW)
@@ -5799,6 +5799,181 @@ def test_promotion_prov_all_fields(project):
     with pytest.raises(ValueError):
         promotion_rates(log)
     log.close()
+
+
+def test_corroboration_empty_source_not_independent(project):
+    """Empty-string source_ref is absent, not sourced (R58 F1)."""
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    a = checkpoint(log, {**_valid_env("a1"), "boundary": "stop",
+                         "channel": "assistant_output", "source_ref": "",
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080"}]}, now=NOW)
+    checkpoint(log, {**_valid_env("b1"), "boundary": "stop",
+                     "channel": "system_prompt", "source_ref": "src:real",
+                     "observations": [{"e": "fact:port",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "8080"}]}, now=NOW)
+    out = commit(log, {**_valid_env("c1"), "action": "promote",
+                       "targets": a["accepted"], "target_rung": "belief",
+                       "rationale": "r"}, now=NOW)
+    assert out["status"] == "denied"
+    log.close()
+
+
+def test_surrogate_stored_values_storage(project):
+    """Lone surrogates in stored content/plaintext are STORAGE (R58 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.keys import encrypt_value
+    from wisdom.ops import checkpoint, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    seed = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                            "channel": "user_message",
+                            "observations": [{"e": "fact:x",
+                                              "a": "wisdom.fact.claim",
+                                              "v": "y"}]}, now=NOW)
+    tid = seed["accepted"][0]
+    _corrupt_vjson(log, "e='fact:x'",
+                   '{"e":"fact:x","a":"wisdom.fact.claim","v":"\\ud800x"}',
+                   col="content")
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r1"),
+                     "query": {"entities": ["fact:x"]},
+                     "tier": "on_demand", "budget": {"max_tokens": 2000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_export_integrity_guards(project, tmp_path):
+    """Wrong digest / subset datoms / broken chain fail export (R58 F3)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.portability import export_log
+
+    def corrupt_tx(log, where, val, col="tx_digest"):
+        for (tn,) in log.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger'"
+                " AND tbl_name='tx'").fetchall():
+            log.conn.execute(f"DROP TRIGGER {tn}")
+        log.conn.execute(f"UPDATE tx SET {col}=? WHERE {where}", (val,))
+        log.conn.commit()
+
+    log, tid, rung = _promote_setup(project)
+    corrupt_tx(log, "tx_seq=1", "sha256:evil")
+    with pytest.raises(WisdomError) as ei:
+        export_log(log, str(tmp_path / "e1"))
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+    import shutil as _sh
+
+    _sh.rmtree(project, ignore_errors=True)
+    project.mkdir(parents=True, exist_ok=True)
+    log, tid, rung = _promote_setup(project)
+    from wisdom.ops import checkpoint as _ckpt
+
+    _two = _ckpt(log, {**_valid_env("two"), "boundary": "stop",
+                       "channel": "user_message",
+                       "observations": [{"e": "fact:a",
+                                         "a": "wisdom.fact.claim",
+                                         "v": "1"},
+                                        {"e": "fact:b",
+                                         "a": "wisdom.fact.claim",
+                                         "v": "2"}]}, now=NOW)
+    _last = log.conn.execute(
+        "SELECT MAX(tx_seq) FROM tx").fetchone()[0]
+    _env1 = _json.loads(log.conn.execute(
+        "SELECT envelope FROM tx WHERE tx_seq=?", (_last,)).fetchone()[0])
+    _env1["datoms"] = _env1["datoms"][:1]
+    corrupt_tx(log, f"tx_seq={_last}", _json.dumps(_env1), col="envelope")
+    with pytest.raises(WisdomError):
+        export_log(log, str(tmp_path / "e2"))
+    log.close()
+
+
+def test_claus_b_harness_guard(project):
+    """Clause-(b) corroborators get provenance guards too (R58 F4)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit, recall
+
+    log, tid, rung = _promote_setup(project)
+    _corrupt_vjson(
+        log, "a='wisdom.rung'",
+        '{"channel":"user_message","harness_id":["x"],'
+        '"session_id":"s","actor":"a","source_ref":null}',
+        col="provenance")
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r4"),
+                     "query": {"entities": ["fact:port"]},
+                     "tier": "on_demand", "budget": {"max_tokens": 4000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_prov_presence_required(project):
+    """Missing provenance fields are typed at measure/promotion (R58 F6)."""
+    import pytest
+
+    from wisdom.bench.metrics import canonical_projections, promotion_rates
+    from wisdom.errors import WisdomError
+    from wisdom.measure import measure
+
+    log, tid, rung = _promote_setup(project)
+    _corrupt_vjson(log, "e='fact:port'", '{"channel":"user_message"}',
+                   col="provenance")
+    with pytest.raises(WisdomError):
+        measure(log)
+    with pytest.raises(ValueError):
+        promotion_rates(log)
+    with pytest.raises(ValueError):
+        canonical_projections(log)
+    log.close()
+
+
+def test_idempotency_receipt_shape(project):
+    """Stored receipts must match the exact receipt shape (R58 F7)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    for resp in ('{"tx_seq":999,"tx_digest":"evil","datom_ids":[""],"extra":1}',
+                 '{"tx_seq":1,"tx_digest":"sha256:abc","datom_ids":[]}'):
+        log = TxLog.open(project)
+        req = {**_valid_env("seed"), "boundary": "stop",
+               "channel": "user_message",
+               "observations": [{"e": "fact:x", "a": "wisdom.fact.claim",
+                                 "v": "y"}]}
+        checkpoint(log, req, now=NOW)
+        for (tn,) in log.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger'"
+            ).fetchall():
+            log.conn.execute(f"DROP TRIGGER {tn}")
+        log.conn.execute(
+            "UPDATE idempotency SET response_json=?", (resp,))
+        log.conn.commit()
+        with pytest.raises(WisdomError) as ei:
+            checkpoint(log, req, now=NOW)
+        assert ei.value.code == "WISDOM_E_STORAGE", resp
+        log.close()
+        import shutil as _sh
+
+        _sh.rmtree(project, ignore_errors=True)
+        project.mkdir(parents=True, exist_ok=True)
 
 
 def test_verify_missing_docs_and_bad_utf8(tmp_path):

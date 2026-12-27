@@ -246,6 +246,7 @@ def export_log(log, out_dir):
             _redacted_ids.add(_oid)
         lines = []
         _last_digest = "GENESIS"
+        _prev_expected = "GENESIS"
         for (tx_seq, envelope_text, digest) in log.conn.execute(
             "SELECT tx_seq, envelope, tx_digest FROM tx WHERE tx_seq <= ? ORDER BY tx_seq",
             (_snap_seq,)
@@ -289,6 +290,32 @@ def export_log(log, out_dir):
                 raise WisdomError(
                     STORAGE,
                     "corrupt tx envelope in export: duplicate datom id")
+            if envelope.get("prev_tx") != _prev_expected:
+                raise WisdomError(
+                    STORAGE,
+                    "corrupt tx envelope in export: chain broken")
+            _env_d = {k: v for k, v in envelope.items()
+                      if k != "tx_digest"}
+            _env_d["datoms"] = _edat
+            try:
+                _recomputed = tx_digest(_env_d)
+            except (ValueError, TypeError, OverflowError,
+                    RecursionError) as err:
+                raise WisdomError(
+                    STORAGE,
+                    f"corrupt tx envelope in export: {err}") from err
+            if _recomputed != digest:
+                raise WisdomError(
+                    STORAGE,
+                    "corrupt tx envelope in export: digest mismatch")
+            _cnt = log.conn.execute(
+                "SELECT COUNT(*) FROM datom WHERE tx_seq = ?",
+                (tx_seq,)).fetchone()[0]
+            if _cnt != len(_edat):
+                raise WisdomError(
+                    STORAGE,
+                    "corrupt tx envelope in export: "
+                    "datom completeness mismatch")
             full = []
             for did in _edat:
                 _row = log.conn.execute(
@@ -327,6 +354,7 @@ def export_log(log, out_dir):
                 raise WisdomError(
                     STORAGE,
                     f"corrupt tx envelope in export: {err}") from err
+            _prev_expected = digest
         (out / "log.jsonl").write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
         _keep_blobs = set()
         for _ln in lines:

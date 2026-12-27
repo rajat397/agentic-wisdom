@@ -48,6 +48,10 @@ def measure(log, since=None):
         if not isinstance(_pv, dict):
             raise WisdomError(STORAGE,
                               "corrupt provenance: not an object")
+        if set(_pv) < {"channel", "harness_id", "session_id", "actor",
+                        "source_ref"}:
+            raise WisdomError(STORAGE,
+                              "corrupt provenance: missing fields")
         for _fld in ("channel", "harness_id", "session_id", "actor",
                      "source_ref"):
             _fv = _pv.get(_fld)

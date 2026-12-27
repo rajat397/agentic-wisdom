@@ -524,10 +524,25 @@ def _loads_stored(text, label="stored value"):
     """json.loads for stored rows (R52 F7): corrupt storage is STORAGE,
     never a raw JSONDecodeError at ops boundaries."""
     try:
-        return json.loads(text, parse_constant=reject_nonfinite_constant,
-                          parse_float=strict_float)
+        _value = json.loads(text, parse_constant=reject_nonfinite_constant,
+                            parse_float=strict_float)
     except Exception as err:
         raise WisdomError(STORAGE, f"corrupt {label}: {err}") from err
+    _stack = [_value]
+    while _stack:
+        _cur = _stack.pop()
+        if isinstance(_cur, str):
+            try:
+                _cur.encode("utf-8")
+            except UnicodeEncodeError as err:
+                raise WisdomError(
+                    STORAGE,
+                    f"corrupt {label}: lone surrogate") from err
+        elif isinstance(_cur, dict):
+            _stack += list(_cur.keys()) + list(_cur.values())
+        elif isinstance(_cur, list):
+            _stack += _cur
+    return _value
 
 
 def _prov_independent(prov_a, prov_b):
@@ -557,7 +572,7 @@ def _prov_source_ref(prov):
     _sr = prov.get("source_ref") if isinstance(prov, dict) else None
     if _sr is not None and not isinstance(_sr, str):
         raise WisdomError(STORAGE, "corrupt provenance source_ref")
-    return _sr
+    return _sr or None
 
 
 def _loads_obj(text, label="stored value"):
@@ -785,6 +800,8 @@ def _corroboration_map(log, candidates, eff, retracted, superseded,
                     continue  # corroboration is a pure function of the prefix
                 if watermark is not None and _seq2 > watermark:
                     continue
+                _prov_source_ref(_prov2)
+                _prov_harness_id(_prov2)
                 _tt_dt = _parse_ts(_tt2)
                 if _tt_dt is None or (_best_dt is not None and _tt_dt <= _best_dt):
                     continue

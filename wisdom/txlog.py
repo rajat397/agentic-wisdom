@@ -12,6 +12,7 @@ envelope schema).
 
 import hashlib
 import json
+import re
 import sqlite3
 import uuid
 from datetime import date, datetime, timezone
@@ -286,6 +287,25 @@ def tx_digest(envelope):
     return _digest_bytes(canonical_bytes(envelope))
 
 
+def _assert_no_surrogates(value, label):
+    """Lone-surrogate strings in stored values are STORAGE (R58 F2):
+    strict JSON parses admit \\ud800 escapes that later canonicalization
+    would crash on raw."""
+    stack = [value]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, str):
+            try:
+                cur.encode("utf-8")
+            except UnicodeEncodeError as err:
+                raise WisdomError(
+                    STORAGE, f"corrupt {label}: lone surrogate") from err
+        elif isinstance(cur, dict):
+            stack += list(cur.keys()) + list(cur.values())
+        elif isinstance(cur, list):
+            stack += cur
+
+
 class TxLog:
     def __init__(self, project_dir):
         if not isinstance(project_dir, (str, Path)) \
@@ -317,6 +337,7 @@ class TxLog:
     def plain_v(self, v, did):
         """Decrypt an encrypted value wrapper; shredded keys yield a marker."""
         if not (isinstance(v, dict) and set(v) == {"enc"}):
+            _assert_no_surrogates(v, "datom value")
             return v
         _cache = getattr(self, "_key_cache", None)
         if _cache is None:
@@ -346,13 +367,15 @@ class TxLog:
             raise WisdomError(STORAGE,
                             f"datom {did} failed integrity check") from err
         try:
-            return json.loads(plain.decode("utf-8"),
-                              parse_constant=reject_nonfinite_constant,
-                              parse_float=strict_float)
+            _parsed = json.loads(plain.decode("utf-8"),
+                                 parse_constant=reject_nonfinite_constant,
+                                 parse_float=strict_float)
         except Exception as err:
             raise WisdomError(
                 STORAGE,
                 f"datom {did} plaintext is not valid JSON: {err}") from err
+        _assert_no_surrogates(_parsed, "datom plaintext")
+        return _parsed
 
     def plain_content(self, content_text, did):
         """Stored datom content with its value decrypted."""
@@ -369,6 +392,7 @@ class TxLog:
                 or not isinstance(content.get("a"), str):
             raise WisdomError(STORAGE,
                               "corrupt datom content: invalid shape")
+        _assert_no_surrogates(content, "datom content")
         content["v"] = self.plain_v(content.get("v"), did)
         return content
 
@@ -730,17 +754,29 @@ class TxLog:
                             STORAGE,
                             f"corrupt idempotency response: {err}") from err
                     if not isinstance(_stored, dict) \
+                            or set(_stored) != {"tx_seq", "tx_digest",
+                                                "datom_ids"} \
                             or not isinstance(_stored.get("tx_seq"), int) \
                             or isinstance(_stored.get("tx_seq"), bool) \
                             or _stored.get("tx_seq", 0) < 1 \
                             or not isinstance(_stored.get("tx_digest"), str) \
-                            or not _stored.get("tx_digest") \
+                            or not re.fullmatch(
+                                r"sha256:[0-9a-f]{64}",
+                                _stored.get("tx_digest", "")) \
                             or not isinstance(_stored.get("datom_ids"), list) \
-                            or not all(isinstance(x, str)
+                            or not all(isinstance(x, str) and x
                                        for x in _stored.get("datom_ids", [])):
                         raise WisdomError(
                             STORAGE,
                             "corrupt idempotency response: invalid shape")
+                    for _x in _stored.get("datom_ids", []):
+                        try:
+                            _x.encode("utf-8")
+                        except UnicodeEncodeError as err:
+                            raise WisdomError(
+                                STORAGE,
+                                "corrupt idempotency response: "
+                                "datom id malformed") from err
                     self.conn.rollback()
                     return _stored
             # A datom id already in the log makes the append a no-op: identity is

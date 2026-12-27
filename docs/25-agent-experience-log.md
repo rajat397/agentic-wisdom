@@ -2193,3 +2193,33 @@ guards now evaluate before any disjunction. Class fixes:
   strict loads; verify_chain type-guards envelope/digest.
 - promotion_rates all-field provenance scan (ValueError family).
 615 tests green.
+
+
+## 2026-12-26 — Round-59 re-review: PARTIAL 0 P1; independence + stored-shape completion
+
+**What happened.** Fifty-ninth review of a496688: PARTIAL, 0 P0 /
+0 P1 / 4 P2 / 3 P3 — fourth consecutive P1-free round. Parent
+re-ran all probes verbatim first: empty-string source_ref minted
+corroboration same-harness; corrupt harness_id short-circuited
+when source_refs differed; export envelope digest/tx_seq/datoms
+identity unchecked (evil digest + subset exports succeeded);
+clause-(b) rung corroborators minted freshness with no provenance
+guards; idempotency receipts leaked extra/bogus fields. Class
+fixes, all TDD-first:
+
+- Independence is spec-literal both-non-null: empty source_ref
+  normalizes to absent in _prov_source_ref; both guards evaluate
+  before any disjunction in _prov_independent (promote + recall).
+- Stored-response receipts exact-shape validated at idempotency
+  replay (keys, tx_seq, sha256 digest format, datom_ids).
+- Export verifies chain integrity per tx: digest recomputation,
+  prev_tx chain, envelope tx_seq identity, datom completeness
+  (same-tx count), uniqueness — unverifiable exports now fail
+  STORAGE instead of being manufactured.
+- Corroboration group rows are provenance-guarded before
+  best-dt filtering (clause (b) included); non-qualifying rows
+  (dead/superseded/low-trust/different-value) never reach guards
+  by design — documented disposition.
+- plain_v strict-parses decrypted plaintext → STORAGE; legacy
+  migration strict loads; verify_chain type-guards rows.
+621 tests green.
