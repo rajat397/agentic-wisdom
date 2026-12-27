@@ -462,7 +462,7 @@ class TxLog:
         try:
             self.conn.execute("DROP TRIGGER IF EXISTS datom_no_update")
             for did, ctext in self.conn.execute(
-                    "SELECT id, content FROM datom ORDER BY tx_seq").fetchall():
+                    "SELECT id, CAST(content AS BLOB) FROM datom ORDER BY tx_seq").fetchall():
                 try:
                     content = json.loads(
                         ctext, parse_constant=reject_nonfinite_constant,
@@ -864,9 +864,25 @@ class TxLog:
                     existing[did] = row[0]
             if ids and len(existing) == len(ids):
                 first = existing[ids[0]]
-                (digest,) = self.conn.execute(
-                    "SELECT tx_digest FROM tx WHERE tx_seq = ?", (first,)
+                _drow = self.conn.execute(
+                    "SELECT CAST(tx_digest AS BLOB) FROM tx"
+                    " WHERE tx_seq = ?", (first,)
                 ).fetchone()
+                if _drow is None:
+                    raise WisdomError(
+                        STORAGE,
+                        "corrupt tx digest: missing tx row")
+                digest = _drow[0]
+                if isinstance(digest, (bytes, bytearray)):
+                    try:
+                        digest = bytes(digest).decode("utf-8")
+                    except UnicodeDecodeError as err:
+                        raise WisdomError(
+                            STORAGE,
+                            f"corrupt tx digest: {err}") from err
+                if not isinstance(digest, str):
+                    raise WisdomError(
+                        STORAGE, "corrupt tx digest: not a string")
                 self.conn.rollback()
                 return {"tx_seq": first, "tx_digest": digest, "datom_ids": [],
                         "noop": True}
@@ -1010,7 +1026,7 @@ class TxLog:
                 _check_lease()
             _dead = set()
             for _did2, _vtext, _op2 in self.conn.execute(
-                    "SELECT id, v_json, op FROM datom "
+                    "SELECT id, CAST(v_json AS BLOB), op FROM datom "
                     "WHERE op IN ('retract','redact')"):
                 try:
                     _v = self.plain_v(json.loads(_vtext), _did2)
@@ -1041,7 +1057,7 @@ class TxLog:
                     _dead.add(_oid)
             self.conn.execute("DELETE FROM fts_doc")
             rows = self.conn.execute(
-                "SELECT id, content FROM datom WHERE op='assert' ORDER BY id"
+                "SELECT id, CAST(content AS BLOB) FROM datom WHERE op='assert' ORDER BY id"
             ).fetchall()
             for did, content_text in rows:
                 if did in _dead:

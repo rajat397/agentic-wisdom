@@ -251,7 +251,7 @@ def _read_resource(log, uri):
         except UnicodeEncodeError as err:
             raise WisdomError(TARGET_NOT_FOUND, "bad datom id") from err
         row = log.conn.execute(
-            "SELECT content, trust, provenance, tx_seq FROM datom WHERE id = ?",
+            "SELECT CAST(content AS BLOB), trust, CAST(provenance AS BLOB), tx_seq FROM datom WHERE id = ?",
             (did,)).fetchone()
         if row is None:
             raise WisdomError(TARGET_NOT_FOUND, did)

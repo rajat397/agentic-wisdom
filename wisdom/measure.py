@@ -30,14 +30,14 @@ def measure(log, since=None):
         txs = conn.execute("SELECT count(*) FROM tx").fetchone()[0]
     try:
         datoms = conn.execute(
-            "SELECT d.trust, json_extract(d.provenance, '$.channel') FROM datom d"
+            "SELECT d.trust, json_extract(CAST(d.provenance AS BLOB), '$.channel') FROM datom d"
         ).fetchall()
     except sqlite3.Error as err:
         raise WisdomError(
             STORAGE, f"corrupt provenance: {err}") from err
     by_trust = Counter(t for t, _ in datoms)
     by_channel = Counter(c or "unknown" for _, c in datoms)
-    for (ptext,) in conn.execute("SELECT provenance FROM datom"):
+    for (ptext,) in conn.execute("SELECT CAST(provenance AS BLOB) FROM datom"):
         try:
             _pv = json.loads(ptext,
                              parse_constant=reject_nonfinite_constant,
@@ -48,8 +48,8 @@ def measure(log, since=None):
         if not isinstance(_pv, dict):
             raise WisdomError(STORAGE,
                               "corrupt provenance: not an object")
-        if set(_pv) < {"channel", "harness_id", "session_id", "actor",
-                        "source_ref"}:
+        if not {"channel", "harness_id", "session_id", "actor",
+                        "source_ref"} <= set(_pv):
             raise WisdomError(STORAGE,
                               "corrupt provenance: missing fields")
         for _fld in ("channel", "harness_id", "session_id", "actor",
@@ -74,7 +74,7 @@ def measure(log, since=None):
     rungs = Counter(
         _rung_of(did, vtext)
         for did, vtext in conn.execute(
-            "SELECT id, v_json FROM datom WHERE a='wisdom.rung' AND op='assert'")
+            "SELECT id, CAST(v_json AS BLOB) FROM datom WHERE a='wisdom.rung' AND op='assert'")
     )
     redactions = conn.execute("SELECT count(*) FROM datom WHERE op='redact'").fetchone()[0]
     deliveries = conn.execute("SELECT count(*) FROM delivery_audit").fetchone()[0]

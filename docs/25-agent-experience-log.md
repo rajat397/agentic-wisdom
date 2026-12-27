@@ -2139,7 +2139,7 @@ all TDD-first:
 ## 2026-12-26 — Round-57 re-review: PARTIAL 0 P1; adjacent-shape guards completed
 
 **What happened.** Fifty-seventh review of 7df0fd3: PARTIAL, 0 P0 /
-0 P1 / 3 P2 / 4 P3 — fourth consecutive P1-free round. Parent
+0 P1 / 3 P2 / 4 P3 — third consecutive P1-free round. Parent
 re-ran all probes verbatim first: corrupt harness_id minted
 corroboration credit (independence short-circuit); idempotency
 stored responses '{}'/NaN leaked raw KeyError/NaN receipts;
@@ -2168,7 +2168,7 @@ TDD-first:
 ## 2026-12-26 — Round-58 re-review: PARTIAL 0 P1; independence semantics spec-literal
 
 **What happened.** Fifty-eighth review of 1cb71eb: PARTIAL, 0 P0 /
-0 P1 / 4 P2 / 1 P3 — third consecutive P1-free round. Parent
+0 P1 / 4 P2 / 1 P3 — fourth consecutive P1-free round. Parent
 re-ran all probes verbatim first: None-vs-sourced corroboration
 minted belief same-harness; corrupt harness_id short-circuited
 when source_refs differed; idempotency '{}'/NaN responses leaked
@@ -2198,7 +2198,7 @@ guards now evaluate before any disjunction. Class fixes:
 ## 2026-12-26 — Round-59 re-review: PARTIAL 0 P1; independence + stored-shape completion
 
 **What happened.** Fifty-ninth review of a496688: PARTIAL, 0 P0 /
-0 P1 / 4 P2 / 3 P3 — fourth consecutive P1-free round. Parent
+0 P1 / 4 P2 / 3 P3 — fifth consecutive P1-free round. Parent
 re-ran all probes verbatim first: empty-string source_ref minted
 corroboration same-harness; corrupt harness_id short-circuited
 when source_refs differed; export envelope digest/tx_seq/datoms
@@ -2228,7 +2228,7 @@ fixes, all TDD-first:
 ## 2026-12-26 — Round-60 re-review: PARTIAL 0 P1; provenance completeness + export integrity
 
 **What happened.** Sixtieth review of 15d2fbd: PARTIAL, 0 P0 /
-0 P1 / 3 P2 / 3 P3 — fifth consecutive P1-free round. Parent
+0 P1 / 3 P2 / 3 P3 — sixth consecutive P1-free round. Parent
 re-ran all probes verbatim first: incomplete corroborator
 provenance (harness-only) minted belief; export manufactured
 unverifiable artifacts (tampered content, extra envelope keys);
@@ -2259,8 +2259,8 @@ values. Class fixes, all TDD-first:
 
 ## 2026-12-26 — Round-61 re-review: PARTIAL 0 P1; provenance completeness + export integrity
 
-**What happened.** Sixty-first review of 15d2fbd: PARTIAL, 0 P0 /
-0 P1 / 2 P2 / 3 P3 — sixth consecutive P1-free round. Parent
+**What happened.** Sixty-first review of a3d81ec: PARTIAL, 0 P0 /
+0 P1 / 2 P2 / 3 P3 — seventh consecutive P1-free round. Parent
 re-ran all probes verbatim first: incomplete corroborator
 provenance (harness-only) minted belief; export manufactured
 unverifiable artifacts (tampered content id mismatch, extra
@@ -2290,7 +2290,7 @@ raw on surrogate values. Class fixes, all TDD-first:
 ## 2026-12-26 — Round-62 re-review: PARTIAL 0 P1; canonical comparisons + CAST fetches
 
 **What happened.** Sixty-second review of a3d81ec: PARTIAL, 0 P0 /
-0 P1 / 3 P2 / 4 P3 — seventh consecutive P1-free round. Parent
+0 P1 / 3 P2 / 4 P3 — eighth consecutive P1-free round. Parent
 re-ran all probes verbatim first: corroboration value equality
 was loose Python equality (1 == True minted belief from a
 different claim); surrogate idempotency/head fetches crashed raw
@@ -2314,3 +2314,28 @@ TDD-first:
 - Docs traceability corrected in place (R61 reviewed hash,
   R58 consecutive count).
 638 tests green.
+
+
+## 2026-12-26 — Round-63 re-review: PARTIAL 0 P1; subset-guard + CAST sweep completed
+
+**What happened.** Sixty-third review of cf269d8: PARTIAL, 0 P0 /
+0 P1 / 3 P2 / 2 P3 — eighth consecutive P1-free round (R55 anchor:
+1st R55, 2nd R56, 3rd R57, 4th R58, 5th R59, 6th R60, 7th R61,
+8th R62; ordinals + reviewed-commit hashes corrected in place).
+Parent re-ran all probes verbatim first: origin-extra provenance
+without source_ref passed the proper-subset completeness check at
+all four copies; dedupe-replay digest fetch crashed raw on
+surrogate bytes; datom TEXT columns fetched plain everywhere
+(bypassed every downstream surrogate guard at the driver decode
+layer). Class fixes, all TDD-first:
+
+- Completeness presence is now required⊆present in all four
+  copies (ops/measure/bench canonical + promotion).
+- Datom TEXT fetches CAST AS BLOB systemically (ops/portability/
+  txlog/mcp/measure/bench/ingest selects of content/provenance/
+  v_json): surrogate bytes reach the guarded parsers → STORAGE.
+- Dedupe-replay digest fetch CAST + decode/missing-row guards.
+- _prov_complete also applied at _load_datoms (target completeness
+  no longer depends on a corroborator existing); recall
+  else-branch candidates completeness-checked unconditionally.
+642 tests green.

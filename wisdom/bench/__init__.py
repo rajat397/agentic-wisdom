@@ -172,7 +172,7 @@ def run_scenario(scenario, project_dir, now=None, session="session:bench",
             if not tokens:
                 continue
             for did, content, trust in log.conn.execute(
-                "SELECT id, content, trust FROM datom WHERE op='assert'"
+                "SELECT id, CAST(content AS BLOB), trust FROM datom WHERE op='assert'"
             ):
                 if did in seen:
                     continue

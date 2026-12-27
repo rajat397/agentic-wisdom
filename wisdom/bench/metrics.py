@@ -103,7 +103,7 @@ def lost_updates(acked, final, explained):
 def _dead_sets(log):
     retracted, superseded = set(), set()
     for did, vtext in log.conn.execute(
-            "SELECT id, v_json FROM datom WHERE op='retract'"):
+            "SELECT id, CAST(v_json AS BLOB) FROM datom WHERE op='retract'"):
         try:
             v = log.plain_v(json.loads(vtext, parse_constant=reject_nonfinite_constant, parse_float=strict_float), did)
         except Exception as err:
@@ -112,7 +112,7 @@ def _dead_sets(log):
             raise ValueError("corrupt retract tombstone target")
         retracted.add(v)
     for did, vtext in log.conn.execute(
-            "SELECT id, v_json FROM datom WHERE op='redact'"):
+            "SELECT id, CAST(v_json AS BLOB) FROM datom WHERE op='redact'"):
         try:
             v = log.plain_v(json.loads(vtext, parse_constant=reject_nonfinite_constant, parse_float=strict_float), did)
         except Exception as err:
@@ -123,7 +123,7 @@ def _dead_sets(log):
             raise ValueError("corrupt redact tombstone target")
         retracted.add(v["original_id"])
     for did, vtext in log.conn.execute(
-            "SELECT id, v_json FROM datom WHERE a='wisdom.supersedes'"
+            "SELECT id, CAST(v_json AS BLOB) FROM datom WHERE a='wisdom.supersedes'"
             " AND op='assert'"):
         if did in retracted:
             continue
@@ -143,7 +143,7 @@ def _canonical_projections_impl(log):
     dead, superseded = _dead_sets(log)
     rungs = {}
     for did, ctext in log.conn.execute(
-            "SELECT id, content FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"):
+            "SELECT id, CAST(content AS BLOB) FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"):
         if did in dead:
             continue
         c = log.plain_content(ctext, did)
@@ -151,7 +151,7 @@ def _canonical_projections_impl(log):
             rungs[c["e"]] = c["v"]
     rows = []
     for did, ctext, trust, ptext, vf, vt in log.conn.execute(
-            "SELECT id, content, trust, provenance, valid_from, valid_to"
+            "SELECT id, CAST(content AS BLOB), trust, CAST(provenance AS BLOB), valid_from, valid_to"
             " FROM datom WHERE op='assert'"):
         if did in dead or did in superseded:
             continue
@@ -162,8 +162,8 @@ def _canonical_projections_impl(log):
             raise ValueError(f"corrupt provenance: {err}") from err
         if not isinstance(prov, dict):
             raise ValueError("corrupt provenance: not an object")
-        if set(prov) < {"channel", "harness_id", "session_id", "actor",
-                        "source_ref"}:
+        if not {"channel", "harness_id", "session_id", "actor",
+                "source_ref"} <= set(prov):
             raise ValueError("corrupt provenance: missing fields")
         for _fld in ("channel", "harness_id", "session_id", "actor",
                      "source_ref"):
@@ -252,7 +252,7 @@ def _baseline_deliveries_impl(log, queries):
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE VIRTUAL TABLE dump USING fts5(text, datom_id UNINDEXED)")
     for did, ctext in log.conn.execute(
-            "SELECT id, content FROM datom WHERE op='assert'"):
+            "SELECT id, CAST(content AS BLOB) FROM datom WHERE op='assert'"):
         c = log.plain_content(ctext, did)
         v = c.get("v")
         text = v if isinstance(v, str) else canonical_bytes(v).decode("utf-8")
@@ -357,7 +357,7 @@ def _promotion_rates_impl(log):
     # events even if later expired (value still readable); redacted rung
     # values are destroyed (marker) and uncountable — inherent asymmetry.
     for did, ctext in log.conn.execute(
-            "SELECT id, content FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"):
+            "SELECT id, CAST(content AS BLOB) FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"):
         c = log.plain_content(ctext, did)
         v, e = c.get("v"), c.get("e")
         if v not in ("observation", "belief", "wisdom"):
@@ -374,7 +374,7 @@ def _promotion_rates_impl(log):
     claim_entities = set()
     corrective_entities = set()
     for did, ctext, ptext, attr in log.conn.execute(
-            "SELECT id, content, provenance, a FROM datom WHERE op='assert'"):
+            "SELECT id, CAST(content AS BLOB), CAST(provenance AS BLOB), a FROM datom WHERE op='assert'"):
         e = log.plain_content(ctext, did).get("e")
         entity_of[did] = e
         if attr == "wisdom.fact.claim":
@@ -385,8 +385,8 @@ def _promotion_rates_impl(log):
             raise ValueError(f"corrupt provenance: {err}") from err
         if not isinstance(_pv, dict):
             raise ValueError("corrupt provenance: not an object")
-        if set(_pv) < {"channel", "harness_id", "session_id", "actor",
-                        "source_ref"}:
+        if not {"channel", "harness_id", "session_id", "actor",
+                        "source_ref"} <= set(_pv):
             raise ValueError("corrupt provenance: missing fields")
         for _fld in ("channel", "harness_id", "session_id", "actor",
                      "source_ref"):
@@ -397,7 +397,7 @@ def _promotion_rates_impl(log):
         if ch == "user_correction" and e in promoted_entities:
             corrective_entities.add(e)
     for did, vtext in log.conn.execute(
-            "SELECT id, v_json FROM datom WHERE op='retract'"):
+            "SELECT id, CAST(v_json AS BLOB) FROM datom WHERE op='retract'"):
         # Retract payload carries the target datom id (see _dead_sets).
         try:
             v = log.plain_v(json.loads(vtext, parse_constant=reject_nonfinite_constant, parse_float=strict_float), did)
@@ -410,7 +410,7 @@ def _promotion_rates_impl(log):
             corrective_entities.add(e)
     _dead_pr = _dead_prom
     for did, vtext in log.conn.execute(
-            "SELECT id, v_json FROM datom WHERE a='wisdom.supersedes'"
+            "SELECT id, CAST(v_json AS BLOB) FROM datom WHERE a='wisdom.supersedes'"
             " AND op='assert'"):
         if did in _dead_pr:
             continue

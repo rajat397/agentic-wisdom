@@ -201,7 +201,7 @@ def export_log(log, out_dir):
         _redacted_ids = set()
         _ref_all = set()
         for _did2, _vtext in log.conn.execute(
-                "SELECT id, v_json FROM datom WHERE op='retract'"
+                "SELECT id, CAST(v_json AS BLOB) FROM datom WHERE op='retract'"
                 " AND tx_seq <= ?", (_snap_seq,)):
             try:
                 _rv = log.plain_v(json.loads(_vtext), _did2)
@@ -217,7 +217,7 @@ def export_log(log, out_dir):
                     "corrupt tombstone in export scan: "
                     "retract target malformed")
         for _did9, _vtext in log.conn.execute(
-                "SELECT id, v_json FROM datom WHERE op='redact' AND tx_seq <= ?",
+                "SELECT id, CAST(v_json AS BLOB) FROM datom WHERE op='redact' AND tx_seq <= ?",
                 (_snap_seq,)):
             try:
                 _pv9 = log.plain_v(json.loads(_vtext), _did9)
@@ -441,7 +441,7 @@ def export_log(log, out_dir):
             full = []
             for did in _edat:
                 _row = log.conn.execute(
-                    "SELECT content, tx_seq FROM datom WHERE id = ?",
+                    "SELECT CAST(content AS BLOB), tx_seq FROM datom WHERE id = ?",
                     (did,)).fetchone()
                 if _row is None or _row[1] != tx_seq:
                     raise WisdomError(
