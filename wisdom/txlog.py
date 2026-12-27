@@ -395,8 +395,12 @@ class TxLog:
         _assert_no_surrogates(_parsed, "datom plaintext")
         return _parsed
 
-    def plain_content(self, content_text, did):
-        """Stored datom content with its value decrypted."""
+    def plain_content(self, content_text, did, v_json_text=None):
+        """Stored datom content with its value decrypted.
+
+        v_json_text (optional): when supplied, the raw content value must
+        canonical-equal the parsed v_json wrapper (R67 F5) — shredded rows
+        carry the identical wrapper in both columns, so this is safe."""
         try:
             content = json.loads(content_text,
                                  parse_constant=reject_nonfinite_constant,
@@ -411,6 +415,25 @@ class TxLog:
             raise WisdomError(STORAGE,
                               "corrupt datom content: invalid shape")
         _assert_no_surrogates(content, "datom content")
+        if v_json_text is not None:
+            try:
+                _vj = json.loads(v_json_text,
+                                 parse_constant=reject_nonfinite_constant,
+                                 parse_float=strict_float)
+            except Exception as err:
+                raise WisdomError(
+                    STORAGE, f"corrupt v_json: {err}") from err
+            try:
+                _same_w = canonical_bytes(_vj) \
+                    == canonical_bytes(content.get("v"))
+            except (ValueError, TypeError, OverflowError,
+                    RecursionError) as err:
+                raise WisdomError(
+                    STORAGE,
+                    f"corrupt datom value: {err}") from err
+            if not _same_w:
+                raise WisdomError(
+                    STORAGE, "content/v_json wrapper mismatch")
         content["v"] = self.plain_v(content.get("v"), did)
         return content
 
@@ -536,6 +559,8 @@ class TxLog:
         _lid = _decode_text(row[0], "lease_id")
         _holder = _decode_text(row[1], "lease holder")
         _exp = _decode_text(row[2], "lease expiry")
+        if _parse_ts(_exp) is None:
+            raise WisdomError(STORAGE, "corrupt lease expiry")
         if isinstance(row[3], bool) or not isinstance(row[3], int):
             raise WisdomError(STORAGE, "corrupt lease fencing token")
         return (_lid, _holder, _exp, row[3])

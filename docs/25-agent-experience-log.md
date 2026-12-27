@@ -2372,7 +2372,7 @@ fields silently. Class fixes, all TDD-first:
 ## 2026-12-26 — Round-65 re-review: PARTIAL 0 P1; canonical comparisons + CAST completion
 
 **What happened.** Sixty-fifth review of 966fc53: PARTIAL, 0 P0 /
-0 P1 / 4 P2 / 5 P3 — ninth consecutive P1-free round. Parent
+0 P1 / 4 P2 / 5 P3 — eleventh consecutive P1-free round. Parent
 re-ran all probes verbatim first: corroboration value equality
 was loose Python equality (1 == True minted belief same-harness
 from a different-value claim); selector-path recall dropped the
@@ -2461,3 +2461,34 @@ Class fixes, all TDD-first:
 - Lease rows CAST+decoded with fencing/highwater validation
   → STORAGE.
 664 tests green.
+
+
+## 2026-12-26 — Round-68 re-review: PARTIAL 0 P1; parity/cross-check completion
+
+**What happened.** Sixty-eighth review of 7b10684: PARTIAL, 0 P0 /
+0 P1 / 4 P2 / 5 P3 — twelfth consecutive P1-free round (R55 anchor:
+R68=12th; R65 entry ordinal corrected ninth→eleventh in place).
+Parent re-ran all probes verbatim first: corroboration map minted
+freshness from forged corroborator rows (content identity never
+cross-checked); source-check rows minted verified status from
+columns only; ttl_sweep retracted live datoms on column-only
+valid_to tamper; cursor null fields crashed raw or silently
+disabled snapshot/expiry; lease holder/highwater corruption
+crashed raw. Class fixes, all TDD-first:
+
+- Shared column/content parity at every datom read site
+  (ops recall/_load_datoms/_corroborated/_live_conflict/
+  _wisdom_gates/_corroboration_map/_source_checks/ttl/forget,
+  bench canonical/promotion, measure scans, MCP reads, export
+  resolve): e/a/op/trust/vf/vt/prov canonical-equal or STORAGE.
+- Corroborator content v cross-checked vs v_json (canonical);
+  source-check content cross-checked incl. v equality.
+- Cursor payloads: non-dict → CURSOR; v2 fields required
+  non-null; exp finite-checked; secret length-gated.
+- Lease rows CAST+decoded with fencing/highwater/expiry
+  validation → STORAGE; measure highwater STORAGE (no silent 0).
+- CAST sweep completed (remaining plain fetches in corr-map
+  probes, effective_trusts, FTS recall, promote op, measure
+  aggregations, bench baseline, export tombstone scans,
+  migration): surrogate bytes reach guarded parsers.
+671 tests green.

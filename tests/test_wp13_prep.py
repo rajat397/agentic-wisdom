@@ -7264,6 +7264,240 @@ def test_ttl_column_content_parity_storage(project):
     log.close()
 
 
+def test_enc_shaped_value_corroboration(project):
+    """Enc-shaped legit values corroborate without double-decrypt (R67 F1)."""
+    from wisdom.ops import checkpoint, commit, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    a = checkpoint(log, {**_valid_env("a1"), "boundary": "stop",
+                         "channel": "assistant_output", "source_ref": "s1",
+                         "observations": [{"e": "fact:cfg",
+                                           "a": "wisdom.fact.claim",
+                                           "v": {"enc": "x"}}]}, now=NOW)
+    checkpoint(log, {**_valid_env("b1"), "boundary": "stop",
+                     "channel": "system_prompt", "source_ref": "s2",
+                     "harness": {"id": "other-harness", "version": "1"},
+                     "observations": [{"e": "fact:cfg",
+                                       "a": "wisdom.fact.claim",
+                                       "v": {"enc": "x"}}]}, now=NOW)
+    commit(log, {**_valid_env("c1"), "action": "promote",
+                 "targets": a["accepted"], "target_rung": "belief",
+                 "rationale": "r"}, now=NOW)
+    page = recall(log, {**_valid_env("r1"),
+                        "query": {"entities": ["fact:cfg"]},
+                        "tier": "on_demand", "budget": {"max_tokens": 2000}},
+                  now=NOW)
+    assert page["items"]
+    log.close()
+
+
+def test_content_op_tamper_storage(project):
+    """Content op divergence is STORAGE at recall (R67 F2)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "y"}]}, now=NOW)
+    tid = s["accepted"][0]
+    _ct = log.plain_content(log.conn.execute(
+        "SELECT content FROM datom WHERE id=?", (tid,)).fetchone()[0], tid)
+    _ct["op"] = "retract"
+    _corrupt_vjson(log, "id=?", _json.dumps(_ct), col="content",
+                   params=(tid,))
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r2"),
+                     "query": {"entities": ["fact:x"]},
+                     "tier": "on_demand", "budget": {"max_tokens": 2000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_source_check_v_mismatch_storage(project, tmp_path):
+    """Source-check v_json/content divergence is STORAGE (R67 F3)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim", "v": "y",
+                                       "source_ref": "s1"}]}, now=NOW)
+    b = checkpoint(log, {**_valid_env("b1"), "boundary": "stop",
+                         "channel": "system_prompt",
+                         "observations": [{"e": "fact:chk",
+                                           "a": "wisdom.source.check",
+                                           "v": {"ok": False,
+                                                 "source_ref": "s1"}}]},
+                   now=NOW)
+    _corrupt_vjson(log, "id=?",
+                   _json.dumps({"ok": True, "source_ref": "s1"}),
+                   params=(b["accepted"][0],))
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r3"),
+                     "query": {"entities": ["fact:x"]},
+                     "tier": "on_demand", "budget": {"max_tokens": 2000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_measure_prov_column_mismatch(project):
+    """Column-only provenance tamper fails measure STORAGE (R67 F4)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.measure import measure
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "y"}]}, now=NOW)
+    _corrupt_vjson(
+        log, "e='fact:x'",
+        '{"channel":"tool_output","harness_id":"opencode",'
+        '"session_id":"session:test","actor":"agent:unknown",'
+        '"source_ref":null}', col="provenance")
+    with pytest.raises(WisdomError) as ei:
+        measure(log)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_content_v_tamper_storage(project):
+    """Content-v tampering fails recall STORAGE (R67 F5)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "original"}]}, now=NOW)
+    tid = s["accepted"][0]
+    _ct = log.plain_content(log.conn.execute(
+        "SELECT content FROM datom WHERE id=?", (tid,)).fetchone()[0], tid)
+    _ct["v"] = "forged"
+    _corrupt_vjson(log, "id=?", _json.dumps(_ct), col="content",
+                   params=(tid,))
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r5"),
+                     "query": {"entities": ["fact:x"]},
+                     "tier": "on_demand", "budget": {"max_tokens": 2000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_lease_expiry_garbage_storage(project):
+    """Unparseable lease expiry is STORAGE at acquire (R67 F6)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.acquire_lease("holder", ttl_seconds=3600)
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+        ).fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute("UPDATE leases SET expires_at='not-a-date'")
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        log.acquire_lease("x2", ttl_seconds=60)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_measure_highwater_garbage_storage(project):
+    """Corrupt lease highwater is STORAGE at measure (R67 F7)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.measure import measure
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "y"}]}, now=NOW)
+    log.conn.execute(
+        "INSERT INTO meta VALUES ('lease_token_highwater','garbage')"
+        " ON CONFLICT(key) DO UPDATE SET value='garbage'")
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        measure(log)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_cursor_null_fields_cursor_error(project):
+    """Null cursor fields are CURSOR errors (R67 F3)."""
+    import hashlib as _hl
+
+    import pytest
+
+    from wisdom.canonical import canonical_bytes as _cb
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, recall
+    from wisdom.paging import encode_cursor
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "y"}]}, now=NOW)
+    secret = log.get_meta("cursor_secret")
+    qh = _hl.sha256(_cb({"entities": ["fact:x"]})).hexdigest()[:16]
+    for payload in ({"query_hash": qh, "exp": None, "offset": 0,
+                     "watermark": 1},
+                    {"query_hash": qh, "exp": 9999999999, "offset": None,
+                     "watermark": 1},
+                    {"query_hash": qh, "exp": 9999999999, "offset": 0,
+                     "watermark": None}):
+        token = encode_cursor(secret, payload)
+        with pytest.raises(WisdomError) as ei:
+            recall(log, {**_valid_env("r3"),
+                         "query": {"entities": ["fact:x"]},
+                         "tier": "on_demand",
+                         "budget": {"max_tokens": 2000},
+                         "cursor": token}, now=NOW)
+        assert ei.value.code == "WISDOM_E_CURSOR", payload
+    log.close()
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

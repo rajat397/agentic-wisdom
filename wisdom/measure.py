@@ -4,7 +4,7 @@ import json
 import sqlite3
 from collections import Counter
 
-from .canonical import reject_nonfinite_constant, strict_float
+from .canonical import canonical_bytes, reject_nonfinite_constant, strict_float
 from .errors import INVALID_REQUEST, STORAGE, WisdomError
 from .txlog import _decode_text, _parse_ts
 
@@ -67,6 +67,16 @@ def measure(log, since=None):
         if not isinstance(_pv, dict):
             raise WisdomError(STORAGE,
                               "corrupt provenance: not an object")
+        try:
+            _same_pv = canonical_bytes(_pv) == canonical_bytes(
+                _mcontent.get("provenance"))
+        except (ValueError, TypeError, OverflowError,
+                RecursionError) as err:
+            raise WisdomError(
+                STORAGE, f"corrupt provenance: {err}") from err
+        if not _same_pv:
+            raise WisdomError(
+                STORAGE, "provenance column/content mismatch")
         if not {"channel", "harness_id", "session_id", "actor",
                         "source_ref"} <= set(_pv):
             raise WisdomError(STORAGE,
@@ -146,8 +156,9 @@ def measure(log, since=None):
         "SELECT count(*) FROM datom WHERE a = 'wisdom.supersedes'").fetchone()[0]
     try:
         lease_acquisitions = int(log.get_meta("lease_token_highwater", "0") or 0)
-    except (TypeError, ValueError):
-        lease_acquisitions = 0
+    except (TypeError, ValueError) as err:
+        raise WisdomError(
+            STORAGE, f"corrupt lease highwater: {err}") from err
     _vh = conn.execute(
         "SELECT CAST(built_from_head AS BLOB) FROM view_head WHERE view = 'fts'").fetchone()
     if _vh:

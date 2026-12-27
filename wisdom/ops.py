@@ -809,6 +809,16 @@ def _source_checks(log, eff, retracted, superseded, as_of_seq, watermark):
                 STORAGE, "source-check column/content mismatch")
         _prov_complete(_cprov)
         _cv = log.plain_v(_loads_stored(_vtext3), _cid)
+        try:
+            _same_cv = canonical_bytes(_ccont.get("v")) \
+                == canonical_bytes(_cv)
+        except (ValueError, TypeError, OverflowError,
+                RecursionError) as err:
+            raise WisdomError(
+                STORAGE, f"corrupt source-check value: {err}") from err
+        if not _same_cv:
+            raise WisdomError(
+                STORAGE, "source-check column/content mismatch")
         if (isinstance(_cv, dict) and _cv.get("ok") is True
                 and isinstance(_cv.get("source_ref"), str)):
             _ref = _cv["source_ref"]
@@ -895,8 +905,7 @@ def _corroboration_map(log, candidates, eff, retracted, superseded,
                         STORAGE, "corroborator column/content mismatch")
                 try:
                     _same_v2 = canonical_bytes(_ccont.get("v")) \
-                        == canonical_bytes(
-                            log.plain_v(_loads_stored(_vtext2), _did2))
+                        == _vtext2.encode("utf-8")
                 except (ValueError, TypeError, OverflowError,
                         RecursionError) as err:
                     raise WisdomError(
@@ -1131,17 +1140,17 @@ def recall(log, req, now=None, record_delivery=True):
         rows = []
         if _toks:
             # Content is encrypted at rest; decrypt-filter in Python (slice scale).
-            for _did, _ctext, _trust, _prov, _tseq, _ce2, _ca2, _cop2, _cvf2, _cvt2 in log.conn.execute(
-                    "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB), CAST(provenance AS BLOB), tx_seq, CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(valid_from AS BLOB), CAST(valid_to AS BLOB) FROM datom"
+            for _did, _ctext, _trust, _prov, _tseq, _ce2, _ca2, _cop2, _cvf2, _cvt2, _vj2 in log.conn.execute(
+                    "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB), CAST(provenance AS BLOB), tx_seq, CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(valid_from AS BLOB), CAST(valid_to AS BLOB), CAST(v_json AS BLOB) FROM datom"
                     " WHERE op='assert' AND tx_seq <= ?", (as_of_seq,)):
                 _plain = canonical_bytes(
                     log.plain_content(_ctext, _did)).decode("utf-8").lower()
                 if any(t in _plain for t in _toks):
                     rows.append((_did, _ctext, _trust, _prov, _tseq, 0,
-                                 _ce2, _ca2, _cop2, _cvf2, _cvt2))
+                                 _ce2, _ca2, _cop2, _cvf2, _cvt2, _vj2))
     elif text:
         rows = [] if match is None else log.conn.execute(
-            "SELECT d.id, CAST(d.content AS BLOB), CAST(d.trust AS BLOB), CAST(d.provenance AS BLOB), d.tx_seq, bm25(fts), CAST(d.e AS BLOB), CAST(d.a AS BLOB), CAST(d.op AS BLOB), CAST(d.valid_from AS BLOB), CAST(d.valid_to AS BLOB)"
+            "SELECT d.id, CAST(d.content AS BLOB), CAST(d.trust AS BLOB), CAST(d.provenance AS BLOB), d.tx_seq, bm25(fts), CAST(d.e AS BLOB), CAST(d.a AS BLOB), CAST(d.op AS BLOB), CAST(d.valid_from AS BLOB), CAST(d.valid_to AS BLOB), CAST(d.v_json AS BLOB)"
             " FROM fts JOIN fts_doc fd ON fts.rowid = fd.rowid"
             " JOIN datom d ON d.id = fd.datom_id"
             " WHERE fts MATCH ? ORDER BY bm25(fts)",
@@ -1162,7 +1171,7 @@ def recall(log, req, now=None, record_delivery=True):
             _conds.append("tx_seq <= ?")
             _params.append(as_of_seq)
         rows = log.conn.execute(
-            "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB), CAST(provenance AS BLOB), tx_seq, 0, CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(valid_from AS BLOB), CAST(valid_to AS BLOB) FROM datom"
+            "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB), CAST(provenance AS BLOB), tx_seq, 0, CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(valid_from AS BLOB), CAST(valid_to AS BLOB), CAST(v_json AS BLOB) FROM datom"
             " WHERE " + " AND ".join(_conds) + " ORDER BY tx_seq",
             _params,
         ).fetchall()
@@ -1176,12 +1185,12 @@ def recall(log, req, now=None, record_delivery=True):
     _sel_a = set(query.get("attributes") or [])
     _sel_k = set(query.get("kinds") or [])
     _sel_r = set(query.get("rungs") or [])
-    for did, content_text, trust, prov_text, tx_seq, bm25, _ce2, _ca2, _cop2, _cvf2, _cvt2 in rows:
+    for did, content_text, trust, prov_text, tx_seq, bm25, _ce2, _ca2, _cop2, _cvf2, _cvt2, _vj2 in rows:
         if did in retracted or (as_of_seq is not None and tx_seq > as_of_seq):
             continue
         if watermark is not None and tx_seq > watermark:
             continue  # cursor snapshot: newer writes wait for a fresh query
-        content = log.plain_content(content_text, did)
+        content = log.plain_content(content_text, did, _vj2)
         _cprov = _loads_obj(prov_text, "provenance")
         if not _prov_equal(content.get("provenance"), _cprov):
             raise WisdomError(
@@ -1192,7 +1201,7 @@ def recall(log, req, now=None, record_delivery=True):
                 STORAGE, "trust column/content mismatch")
         if _decode_text(_ce2, "entity") != content.get("e") \
                 or _decode_text(_ca2, "attribute") != content.get("a") \
-                or _decode_text(_cop2, "op") != "assert" \
+                or _decode_text(_cop2, "op") != content.get("op") \
                 or _decode_text(_cvf2, "valid_from") \
                 != content.get("valid_from") \
                 or _decode_text(_cvt2, "valid_to") \
@@ -1499,11 +1508,11 @@ def _load_datoms(log, target_ids):
     loaded = []
     for tid in target_ids:
         row = log.conn.execute(
-            "SELECT CAST(content AS BLOB), CAST(trust AS BLOB), CAST(provenance AS BLOB), CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(valid_from AS BLOB), CAST(valid_to AS BLOB) FROM datom WHERE id = ?", (tid,)
+            "SELECT CAST(content AS BLOB), CAST(trust AS BLOB), CAST(provenance AS BLOB), CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(valid_from AS BLOB), CAST(valid_to AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE id = ?", (tid,)
         ).fetchone()
         if row is None:
             raise WisdomError(TARGET_NOT_FOUND, tid)
-        _content = log.plain_content(row[0], tid)
+        _content = log.plain_content(row[0], tid, row[8])
         _prov = _loads_obj(row[2], "provenance")
         if not _prov_equal(_content.get("provenance"), _prov):
             raise WisdomError(
@@ -1514,7 +1523,7 @@ def _load_datoms(log, target_ids):
                 STORAGE, "trust column/content mismatch")
         if _decode_text(row[3], "entity") != _content.get("e") \
                 or _decode_text(row[4], "attribute") != _content.get("a") \
-                or _decode_text(row[5], "op") != "assert" \
+                or _decode_text(row[5], "op") != _content.get("op") \
                 or _decode_text(row[6], "valid_from") \
                 != _content.get("valid_from") \
                 or _decode_text(row[7], "valid_to") \
@@ -1555,7 +1564,7 @@ def _corroborated(log, target_id, content, provenance, eff=None):
                 STORAGE, "trust column/content mismatch")
         if _decode_text(_ce2, "entity") != other.get("e") \
                 or _decode_text(_ca2, "attribute") != other.get("a") \
-                or _decode_text(_cop2, "op") != "assert":
+                or _decode_text(_cop2, "op") != content.get("op"):
             raise WisdomError(
                 STORAGE, "corroborator column/content mismatch")
         try:
@@ -1624,7 +1633,7 @@ def _live_conflict(log, content, exclude_id=None):
         if other.get("trust") != _decode_text(_trust_b, "trust") \
                 or _decode_text(_ce2, "entity") != other.get("e") \
                 or _decode_text(_ca2, "attribute") != other.get("a") \
-                or _decode_text(_cop2, "op") != "assert":
+                or _decode_text(_cop2, "op") != content.get("op"):
             raise WisdomError(
                 STORAGE, "conflict row column/content mismatch")
         if other.get("trust") != _decode_text(_trust_b, "trust"):
@@ -1667,7 +1676,7 @@ def _wisdom_gates(log, tid, content, trust, eff):
                 or c.get("trust") != ctrust \
                 or _decode_text(_ce2, "entity") != c.get("e") \
                 or _decode_text(_ca2, "attribute") != c.get("a") \
-                or _decode_text(_cop2, "op") != "assert":
+                or _decode_text(_cop2, "op") != content.get("op"):
             raise WisdomError(
                 STORAGE, "correction row identity mismatch")
         same = canonical_bytes(c.get("v")) == canonical_bytes(content.get("v"))

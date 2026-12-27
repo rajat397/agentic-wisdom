@@ -251,11 +251,11 @@ def _read_resource(log, uri):
         except UnicodeEncodeError as err:
             raise WisdomError(TARGET_NOT_FOUND, "bad datom id") from err
         row = log.conn.execute(
-            "SELECT CAST(content AS BLOB), CAST(trust AS BLOB), CAST(provenance AS BLOB), tx_seq, CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(valid_from AS BLOB), CAST(valid_to AS BLOB) FROM datom WHERE id = ?",
+            "SELECT CAST(content AS BLOB), CAST(trust AS BLOB), CAST(provenance AS BLOB), tx_seq, CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(valid_from AS BLOB), CAST(valid_to AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE id = ?",
             (did,)).fetchone()
         if row is None:
             raise WisdomError(TARGET_NOT_FOUND, did)
-        content = log.plain_content(row[0], did)
+        content = log.plain_content(row[0], did, row[9])
         try:
             _prov = json.loads(row[2],
                                  parse_constant=reject_nonfinite_constant,

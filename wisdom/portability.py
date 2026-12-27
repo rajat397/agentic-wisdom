@@ -461,7 +461,7 @@ def export_log(log, out_dir):
                     "SELECT CAST(content AS BLOB), tx_seq,"
                     " CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB),"
                     " CAST(trust AS BLOB), CAST(valid_from AS BLOB),"
-                    " CAST(valid_to AS BLOB) FROM datom WHERE id = ?",
+                    " CAST(valid_to AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE id = ?",
                     (did,)).fetchone()
                 if _row is None or _row[1] != tx_seq:
                     raise WisdomError(

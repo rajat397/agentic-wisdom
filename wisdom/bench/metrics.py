@@ -142,20 +142,20 @@ def _canonical_projections_impl(log):
     """16.7 canonical projection per live assert datom (shape-over-content)."""
     dead, superseded = _dead_sets(log)
     rungs = {}
-    for did, ctext in log.conn.execute(
-            "SELECT id, CAST(content AS BLOB) FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"):
+    for did, ctext, _vj2 in log.conn.execute(
+            "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"):
         if did in dead:
             continue
-        c = log.plain_content(ctext, did)
+        c = log.plain_content(ctext, did, _vj2)
         if c["v"] in ("observation", "belief", "wisdom"):
             rungs[c["e"]] = c["v"]
     rows = []
-    for did, ctext, trust, ptext, vf, vt, _ce2, _ca2, _cop2 in log.conn.execute(
-            "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB), CAST(provenance AS BLOB), CAST(valid_from AS BLOB), CAST(valid_to AS BLOB), CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB)"
+    for did, ctext, trust, ptext, vf, vt, _ce2, _ca2, _cop2, _vj2 in log.conn.execute(
+            "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB), CAST(provenance AS BLOB), CAST(valid_from AS BLOB), CAST(valid_to AS BLOB), CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(v_json AS BLOB)"
             " FROM datom WHERE op='assert'"):
         if did in dead or did in superseded:
             continue
-        c = log.plain_content(ctext, did)
+        c = log.plain_content(ctext, did, _vj2)
         try:
             prov = json.loads(ptext, parse_constant=reject_nonfinite_constant, parse_float=strict_float)
         except Exception as err:
@@ -280,9 +280,9 @@ def _baseline_deliveries_impl(log, queries):
         raise ValueError("queries must be a list of strings")
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE VIRTUAL TABLE dump USING fts5(text, datom_id UNINDEXED)")
-    for did, ctext in log.conn.execute(
-            "SELECT id, CAST(content AS BLOB) FROM datom WHERE op='assert'"):
-        c = log.plain_content(ctext, did)
+    for did, ctext, _vj2 in log.conn.execute(
+            "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE op='assert'"):
+        c = log.plain_content(ctext, did, _vj2)
         v = c.get("v")
         text = v if isinstance(v, str) else canonical_bytes(v).decode("utf-8")
         conn.execute("INSERT INTO dump (text, datom_id) VALUES (?,?)", (text, did))
@@ -385,9 +385,9 @@ def _promotion_rates_impl(log):
     # Historical event counting: rung asserts count as promotion/demotion
     # events even if later expired (value still readable); redacted rung
     # values are destroyed (marker) and uncountable — inherent asymmetry.
-    for did, ctext in log.conn.execute(
-            "SELECT id, CAST(content AS BLOB) FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"):
-        c = log.plain_content(ctext, did)
+    for did, ctext, _vj2 in log.conn.execute(
+            "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"):
+        c = log.plain_content(ctext, did, _vj2)
         v, e = c.get("v"), c.get("e")
         if v not in ("observation", "belief", "wisdom"):
             continue
@@ -402,9 +402,9 @@ def _promotion_rates_impl(log):
     entity_of = {}
     claim_entities = set()
     corrective_entities = set()
-    for did, ctext, ptext in log.conn.execute(
-            "SELECT id, CAST(content AS BLOB), CAST(provenance AS BLOB) FROM datom WHERE op='assert'"):
-        _pc = log.plain_content(ctext, did)
+    for did, ctext, ptext, _vj2 in log.conn.execute(
+            "SELECT id, CAST(content AS BLOB), CAST(provenance AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE op='assert'"):
+        _pc = log.plain_content(ctext, did, _vj2)
         if _pc.get("op") != "assert":
             raise ValueError("corrupt promotion row op")
         e = _pc.get("e")
