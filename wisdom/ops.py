@@ -5,7 +5,7 @@ import json
 import re
 from pathlib import Path
 
-from .canonical import canonical_bytes
+from .canonical import canonical_bytes, reject_nonfinite_constant, strict_float
 from .channel import TRUST_ORDER, endorse_ceiling, trust_for_channel, trust_rank
 from .errors import (
     AS_OF_FUTURE,
@@ -524,7 +524,8 @@ def _loads_stored(text, label="stored value"):
     """json.loads for stored rows (R52 F7): corrupt storage is STORAGE,
     never a raw JSONDecodeError at ops boundaries."""
     try:
-        return json.loads(text)
+        return json.loads(text, parse_constant=reject_nonfinite_constant,
+                          parse_float=strict_float)
     except Exception as err:
         raise WisdomError(STORAGE, f"corrupt {label}: {err}") from err
 
@@ -664,7 +665,9 @@ def effective_trusts(log, as_of_seq=None):
         if envelope.get("op") != "endorse" or "parent_tx" in envelope:
             continue
         c = log.plain_content(ctext, did_)
-        prov = c.get("provenance") or {}
+        prov = c.get("provenance")
+        if prov is None:
+            prov = {}
         if not isinstance(prov, dict):
             raise WisdomError(STORAGE,
                               "corrupt provenance in endorse content")
@@ -767,7 +770,7 @@ def _corroboration_map(log, candidates, eff, retracted, superseded,
                 _qual = False
                 if (_vtext2 == _cvtext
                         and trust_rank(eff.get(_did2, _trust2)) >= _sys_rank
-                        and (_prov2.get("source_ref") != _csr
+                        and (_prov_source_ref(_prov2) != _csr
                              or _prov2.get("harness_id")
                              != _c["provenance"].get("harness_id"))):
                     _qual = True  # (a) mirrors _corroborated: effective >= system
@@ -1337,7 +1340,7 @@ def _corroborated(log, target_id, content, provenance, eff=None):
         if other.get("v") != content.get("v"):
             continue
         prov = _loads_obj(ptext, "provenance")
-        if (prov.get("source_ref") != provenance.get("source_ref")
+        if (_prov_source_ref(prov) != _prov_source_ref(provenance)
                 or prov.get("harness_id") != provenance.get("harness_id")):
             return True
     return False

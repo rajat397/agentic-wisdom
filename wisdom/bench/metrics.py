@@ -290,6 +290,8 @@ def load_scenario_jsonl(path):
             raise ValueError(
                 f"scenario line must be a JSON object: {line[:80]!r}")
         if "ground_truth" in obj:
+            if not isinstance(obj["ground_truth"], dict):
+                raise ValueError("ground_truth must be an object")
             ground_truth.update(obj["ground_truth"])
         elif "name" in obj and "steps" not in obj and len(obj) == 1:
             name = obj["name"]
@@ -370,9 +372,14 @@ def _promotion_rates_impl(log):
         if attr == "wisdom.fact.claim":
             claim_entities.add(e)
         try:
-            ch = json.loads(ptext).get("channel")
-        except Exception:  # noqa: BLE001 - corrupt provenance counts as unchanneled
-            ch = None
+            _pv = json.loads(ptext)
+        except Exception as err:
+            raise ValueError(f"corrupt provenance: {err}") from err
+        if not isinstance(_pv, dict):
+            raise ValueError("corrupt provenance: not an object")
+        ch = _pv.get("channel")
+        if ch is not None and not isinstance(ch, str):
+            raise ValueError("corrupt provenance: channel malformed")
         if ch == "user_correction" and e in promoted_entities:
             corrective_entities.add(e)
     for did, vtext in log.conn.execute(

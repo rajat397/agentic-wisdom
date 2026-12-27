@@ -2106,3 +2106,31 @@ TDD-first:
 - Docs: R53 redact-parity sentence corrected in place (redact
   destroys keys with cache invalidation; expire=1/redact=0).
 599 tests green.
+
+
+## 2026-12-26 — Round-56 re-review: PARTIAL 0 P1; adjacent-shape guards completed
+
+**What happened.** Fifty-sixth review of 89db3d6: PARTIAL, 0 P0 /
+0 P1 / 2 P2 / 5 P3 — second consecutive P1-free round. Parent
+re-ran all probes verbatim first: export envelope shapes (missing
+datoms, ghost ids) crashed raw KeyError/TypeError; corrupt
+corroborator source_ref minted belief through the promote gate;
+falsy endorse provenance slipped the guard; measure/promotion
+accepted non-object provenance silently; corrupt idempotency
+response crashed retry raw; NaN content crashed recall raw;
+scenario ground_truth wrong-types leaked TypeError. Class fixes,
+all TDD-first:
+
+- Export envelope datoms validated (list-of-strings, every id
+  resolves) before iteration → STORAGE.
+- _prov_source_ref applied to BOTH sides (candidate + corroborator
+  in _corroboration_map and _corroborated): corrupt source_ref
+  aborts STORAGE, never mints corroboration credit.
+- Falsy non-dict endorse provenance is STORAGE (None-only leniency).
+- Measure + promotion_rates object-check provenance (STORAGE /
+  ValueError families); bench canonical already guarded.
+- Stored idempotency responses parse/object-guarded → STORAGE.
+- Strict JSON hooks (reject non-finite constants/floats) in
+  plain_content + _loads_stored.
+- load_scenario_jsonl ground_truth must be an object.
+606 tests green.

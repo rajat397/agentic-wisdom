@@ -17,7 +17,7 @@ import uuid
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from .canonical import canonical_bytes
+from .canonical import canonical_bytes, reject_nonfinite_constant, strict_float
 from .datom import datom_id
 from .errors import IDEMPOTENCY_MISMATCH, INVALID_REQUEST, LEASE_LOST, STORAGE, WisdomError
 from .keys import decrypt_value, encrypt_value, load_or_create_master
@@ -350,7 +350,9 @@ class TxLog:
     def plain_content(self, content_text, did):
         """Stored datom content with its value decrypted."""
         try:
-            content = json.loads(content_text)
+            content = json.loads(content_text,
+                                 parse_constant=reject_nonfinite_constant,
+                                 parse_float=strict_float)
         except Exception as err:
             raise WisdomError(
                 STORAGE, f"corrupt datom content: {err}") from err
@@ -709,8 +711,18 @@ class TxLog:
                             IDEMPOTENCY_MISMATCH,
                             "the same key was reused with a different payload",
                         )
+                    try:
+                        _stored = json.loads(row[1])
+                    except Exception as err:
+                        raise WisdomError(
+                            STORAGE,
+                            f"corrupt idempotency response: {err}") from err
+                    if not isinstance(_stored, dict):
+                        raise WisdomError(
+                            STORAGE,
+                            "corrupt idempotency response: not an object")
                     self.conn.rollback()
-                    return json.loads(row[1])
+                    return _stored
             # A datom id already in the log makes the append a no-op: identity is
             # content-addressed, so there is nothing new to record.
             existing = {}

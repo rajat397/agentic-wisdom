@@ -36,6 +36,15 @@ def measure(log, since=None):
             STORAGE, f"corrupt provenance: {err}") from err
     by_trust = Counter(t for t, _ in datoms)
     by_channel = Counter(c or "unknown" for _, c in datoms)
+    for (ptext,) in conn.execute("SELECT provenance FROM datom"):
+        try:
+            _pv = json.loads(ptext)
+        except Exception as err:
+            raise WisdomError(
+                STORAGE, f"corrupt provenance: {err}") from err
+        if not isinstance(_pv, dict):
+            raise WisdomError(STORAGE,
+                              "corrupt provenance: not an object")
     def _rung_key(v):
         return v if isinstance(v, str) else "shredded"
     def _rung_of(did, vtext):

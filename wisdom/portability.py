@@ -261,11 +261,22 @@ def export_log(log, out_dir):
                 raise WisdomError(
                     STORAGE,
                     "corrupt tx envelope in export: not an object")
+            _edat = envelope.get("datoms")
+            if not isinstance(_edat, list) or not all(
+                    isinstance(x, str) for x in _edat):
+                raise WisdomError(
+                    STORAGE,
+                    "corrupt tx envelope in export: datoms malformed")
             full = []
-            for did in envelope["datoms"]:
-                (ctext,) = log.conn.execute(
+            for did in _edat:
+                _row = log.conn.execute(
                     "SELECT content FROM datom WHERE id = ?", (did,)
                 ).fetchone()
+                if _row is None:
+                    raise WisdomError(
+                        STORAGE,
+                        "corrupt tx envelope in export: datom missing")
+                (ctext,) = _row
                 content = log.plain_content(ctext, did)
                 _stack = [content.get("v")]
                 while _stack:
