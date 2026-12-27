@@ -659,8 +659,10 @@ def _verified_asserts(log, max_seq=None):
             continue
         _ce2 = _decode_text(_row[3], "entity")
         _ca2 = _decode_text(_row[4], "attribute")
-        _ckey = (_row[0], hashlib.sha256(bytes(_row[1])).hexdigest(),
-                 hashlib.sha256(bytes(_row[9])).hexdigest())
+        _cb1 = _row[1] if isinstance(_row[1], (bytes, bytearray)) else b""
+        _cb9 = _row[9] if isinstance(_row[9], (bytes, bytearray)) else b""
+        _ckey = (_row[0], hashlib.sha256(bytes(_cb1)).hexdigest(),
+                 hashlib.sha256(bytes(_cb9)).hexdigest())
         _pcache = getattr(log, "_parse_cache", None)
         if _pcache is None:
             _pcache = log._parse_cache = {}
@@ -775,30 +777,28 @@ def _dead_and_superseded(log):
 def _latest_rung(log, entity):
     """Latest live enum rung value for an entity, or None (R52 F2).
 
-    Single source via plain_content (R53 F3): non-enum latest rows are
-    skipped (mirroring recall), corrupt content is STORAGE."""
+    Content-filtered via _verified_asserts (R76 F4): a rung row whose
+    e/a columns flipped away cannot evade parity. Non-enum latest rows
+    are skipped (mirroring recall), corrupt content is STORAGE."""
     dead, _superseded = _dead_and_superseded(log)
-    for _rid, _ctext, _ca2, _cop2, _vj2, _ce2 in log.conn.execute(
-            "SELECT id, CAST(content AS BLOB), CAST(a AS BLOB),"
-            " CAST(op AS BLOB), CAST(v_json AS BLOB), CAST(e AS BLOB)"
-            " FROM datom WHERE e = ?"
-            " AND a = 'wisdom.rung' AND op='assert'"
-            " ORDER BY tx_seq DESC", (entity,)):
-        _ccont = log.plain_content(_ctext, _rid, _vj2)
-        log.verify_datom_identity(_rid, _ccont, _vj2)
-        if _decode_text(_ce2, "entity") != _ccont.get("e") \
-                or _ccont.get("a") != _decode_text(_ca2, "attribute") \
-                or _ccont.get("op") != "assert" \
-                or _decode_text(_cop2, "op") != "assert":
-            raise WisdomError(
-                STORAGE, "rung column/content mismatch")
+    _matches = []
+    for _rid, _cont, _prov, _seq, _corrupt, _ce2, _ca2, _ctext, _vtext \
+            in _verified_asserts(log):
+        _me = _cont.get("e") if _cont is not None else _ce2
+        _ma = _cont.get("a") if _cont is not None else _ca2
+        if _me != entity or _ma != "wisdom.rung":
+            continue
+        if _corrupt:
+            raise WisdomError(STORAGE, "rung wrapper corrupt")
+        _full = log.plain_content(_ctext, _rid, _vtext)
+        log.verify_datom_identity(_rid, _full, _vtext, tx_seq=_seq)
         if _rid in dead:
             continue  # verified above, then excluded (R72 F8)
-        _rv = _ccont.get("v")
+        _matches.append((_seq, _full.get("v")))
+    for _seq, _rv in reversed(_matches):
         if _rv in ("observation", "belief", "wisdom"):
             return _rv
     return None
-
 
 def _tombstone_target(v, op=None):
     """Resolved erasure target of a retract/redact tombstone value (R48 F3):

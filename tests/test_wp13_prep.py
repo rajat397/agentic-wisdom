@@ -9131,3 +9131,73 @@ def test_live_conflict_prov_flip_dead_row_storage(project):
                                            "v": "value three"}]}, now=NOW)
     assert ei.value.code == "WISDOM_E_STORAGE"
     log.close()
+
+
+def test_latest_rung_column_flip_storage(project):
+    """Rung e-column flip is STORAGE at _latest_rung itself (R76 F4)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import _latest_rung, checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "x fact"}]}, now=NOW)
+    commit(log, {**_valid_env("c1"), "action": "promote",
+                 "targets": s["accepted"], "target_rung": "belief",
+                 "rationale": "r"}, now=NOW)
+    assert _latest_rung(log, "fact:x") == "belief"
+    rid = log.conn.execute(
+        "SELECT id FROM datom WHERE a='wisdom.rung'").fetchone()[0]
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE datom SET e='fact:other' WHERE id=?", (rid,))
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        _latest_rung(log, "fact:x")
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_bench_corrupt_row_valueerror_family(project):
+    """Corrupt baseline row surfaces ValueError family (R76 F1)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.bench import run_scenario
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:seed",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "unrelated seeded text"}]},
+                   now=NOW)
+    seed_id = s["accepted"][0]
+    log.close()
+    log = TxLog.open(project)
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE datom SET v_json=? WHERE id=?",
+        (_json.dumps({"enc": "00"}), seed_id))
+    log.conn.commit()
+    log.close()
+    scenario = {"name": "corrupt-baseline", "steps": [
+        {"recall": {"query": "absenttoken", "tier": "on_demand",
+                    "budget": {"max_tokens": 500, "max_items": 10}}},
+    ]}
+    with pytest.raises(ValueError):
+        run_scenario(scenario, project, now=NOW)

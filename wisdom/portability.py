@@ -957,6 +957,9 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
     for did in imported_ids(log):
         _rrow = log.conn.execute("SELECT CAST(trust AS BLOB) FROM datom WHERE id = ?", (did,)).fetchone()
         if _rrow is None:
+            # Defense-in-depth (R76 F3): effective_trusts above already
+            # STORAGEs on any imported-id/datom mismatch single-threaded;
+            # retained so this receipt loop never raw-crashes on removal.
             raise WisdomError(
                 STORAGE, "imported datom row missing")
         (recorded,) = _rrow

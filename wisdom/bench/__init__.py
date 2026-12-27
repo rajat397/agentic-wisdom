@@ -180,7 +180,10 @@ def run_scenario(scenario, project_dir, now=None, session="session:bench",
                     raise ValueError(str(err)) from err
                 if did in seen:
                     continue  # seen is populated only post-verify below (R73 F4)
-                c = log.plain_content(content, did, _vj2)
+                try:
+                    c = log.plain_content(content, did, _vj2)
+                except WisdomError as err:
+                    raise ValueError(str(err)) from err
                 try:
                     log.verify_datom_identity(did, c, _vj2)
                 except WisdomError as err:
@@ -222,7 +225,11 @@ def run_scenario(scenario, project_dir, now=None, session="session:bench",
                     raise ValueError(f"corrupt trust: {err}") from err
             if _trow_full:
                 # Content-verified trust read (R75 F6)
-                _tc = log.plain_content(_trow_full[1], target, _trow_full[2])
+                try:
+                    _tc = log.plain_content(
+                        _trow_full[1], target, _trow_full[2])
+                except WisdomError as err:
+                    raise ValueError(str(err)) from err
                 try:
                     log.verify_datom_identity(target, _tc, _trow_full[2])
                 except WisdomError as err:
