@@ -2139,7 +2139,7 @@ all TDD-first:
 ## 2026-12-26 — Round-57 re-review: PARTIAL 0 P1; adjacent-shape guards completed
 
 **What happened.** Fifty-seventh review of 7df0fd3: PARTIAL, 0 P0 /
-0 P1 / 3 P2 / 4 P3 — third consecutive P1-free round. Parent
+0 P1 / 3 P2 / 4 P3 — fourth consecutive P1-free round. Parent
 re-ran all probes verbatim first: corrupt harness_id minted
 corroboration credit (independence short-circuit); idempotency
 stored responses '{}'/NaN leaked raw KeyError/NaN receipts;
@@ -2259,7 +2259,7 @@ values. Class fixes, all TDD-first:
 
 ## 2026-12-26 — Round-61 re-review: PARTIAL 0 P1; provenance completeness + export integrity
 
-**What happened.** Sixty-first review of 7df0fd3: PARTIAL, 0 P0 /
+**What happened.** Sixty-first review of 15d2fbd: PARTIAL, 0 P0 /
 0 P1 / 2 P2 / 3 P3 — sixth consecutive P1-free round. Parent
 re-ran all probes verbatim first: incomplete corroborator
 provenance (harness-only) minted belief; export manufactured
@@ -2285,3 +2285,32 @@ raw on surrogate values. Class fixes, all TDD-first:
 - Docs: R52 promotion_rates line corrected (historical counting;
   no dead-skip — redact parity caveat recorded in R53 entry).
 632 tests green.
+
+
+## 2026-12-26 — Round-62 re-review: PARTIAL 0 P1; canonical comparisons + CAST fetches
+
+**What happened.** Sixty-second review of a3d81ec: PARTIAL, 0 P0 /
+0 P1 / 3 P2 / 4 P3 — seventh consecutive P1-free round. Parent
+re-ran all probes verbatim first: corroboration value equality
+was loose Python equality (1 == True minted belief from a
+different claim); surrogate idempotency/head fetches crashed raw
+at the sqlite decode layer; forged receipts with huge tx_seq
+overflowed the bind raw; MCP datom reads accepted incomplete
+provenance silently; docs traceability (reviewed-commit hash in
+the R61 entry, consecutive count in R58 entry). Class fixes, all
+TDD-first:
+
+- Corroboration value equality is canonical-bytes (corrupt values
+  → STORAGE); provenance equality canonical at every compare site
+  (1-vs-true channel divergence caught).
+- BLOB-cast fetches at idempotency/binding/head surfaces with
+  decode guards → STORAGE (verify_chain already BLOB).
+- Receipt tx_seq bounded to int64 range in shape validation.
+- MCP datom reads enforce complete provenance + column/content
+  canonical equality → STORAGE.
+- Recall else-branch candidates completeness-checked
+  unconditionally; _prov_complete applied at _load_datoms via
+  cross-checks already present.
+- Docs traceability corrected in place (R61 reviewed hash,
+  R58 consecutive count).
+638 tests green.

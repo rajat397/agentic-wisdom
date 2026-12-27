@@ -557,6 +557,16 @@ def _prov_independent(prov_a, prov_b):
             or _ha != _hb)
 
 
+def _prov_equal(prov_a, prov_b):
+    """Canonical provenance equality (R61 F6): Python == aliases 1/True;
+    canonical bytes do not. Corrupt values are STORAGE."""
+    try:
+        return canonical_bytes(prov_a) == canonical_bytes(prov_b)
+    except (ValueError, TypeError, OverflowError, RecursionError) as err:
+        raise WisdomError(
+            STORAGE, f"corrupt provenance: {err}") from err
+
+
 def _prov_complete(prov):
     """Complete-provenance guard (R59 F1): channel/harness/session/actor
     non-empty encodable strings, source_ref present str-or-None.
@@ -837,8 +847,9 @@ def _corroboration_map(log, candidates, eff, retracted, superseded,
                 if _crow is None:
                     raise WisdomError(
                         STORAGE, "corrupt corroborator row missing")
-                if log.plain_content(_crow[0], _did2).get(
-                        "provenance") != _prov2:
+                if not _prov_equal(
+                        log.plain_content(_crow[0], _did2).get("provenance"),
+                        _prov2):
                     raise WisdomError(
                         STORAGE, "provenance column/content mismatch")
                 _tt_dt = _parse_ts(_tt2)
@@ -1089,7 +1100,7 @@ def recall(log, req, now=None, record_delivery=True):
             continue  # cursor snapshot: newer writes wait for a fresh query
         content = log.plain_content(content_text, did)
         _cprov = _loads_obj(prov_text, "provenance")
-        if content.get("provenance") != _cprov:
+        if not _prov_equal(content.get("provenance"), _cprov):
             raise WisdomError(
                 STORAGE, "provenance column/content mismatch")
         if (_include or {}).get("summaries") is False and (
@@ -1175,6 +1186,8 @@ def recall(log, req, now=None, record_delivery=True):
         _corr_best = {}
         _checks_s = _source_checks(log, eff, retracted, superseded,
                                    as_of_seq, watermark) if candidates else {}
+        for _c in candidates:
+            _prov_complete(_c["provenance"])
         _src_verified = {c["did"]: True for c in candidates
                          if _prov_source_ref(c["provenance"]) in _checks_s}
     _valid_time = (as_of or {}).get("valid_time")
@@ -1395,7 +1408,7 @@ def _load_datoms(log, target_ids):
             raise WisdomError(TARGET_NOT_FOUND, tid)
         _content = log.plain_content(row[0], tid)
         _prov = _loads_obj(row[2], "provenance")
-        if _content.get("provenance") != _prov:
+        if not _prov_equal(_content.get("provenance"), _prov):
             raise WisdomError(
                 STORAGE, "provenance column/content mismatch")
         loaded.append((tid, _content, row[1], _prov))
@@ -1421,12 +1434,19 @@ def _corroborated(log, target_id, content, provenance, eff=None):
                 or trust_rank(eff.get(did, trust)) < trust_rank("system"):
             continue
         other = log.plain_content(ctext, did)
-        if other.get("v") != content.get("v"):
+        try:
+            _same_v = canonical_bytes(other.get("v")) \
+                == canonical_bytes(content.get("v"))
+        except (ValueError, TypeError, OverflowError,
+                RecursionError) as err:
+            raise WisdomError(
+                STORAGE, f"corrupt datom value: {err}") from err
+        if not _same_v:
             continue
         prov = _loads_obj(ptext, "provenance")
         _prov_complete(prov)
         _prov_complete(provenance)
-        if other.get("provenance") != prov:
+        if not _prov_equal(other.get("provenance"), prov):
             raise WisdomError(
                 STORAGE, "provenance column/content mismatch")
         if _prov_independent(prov, provenance):

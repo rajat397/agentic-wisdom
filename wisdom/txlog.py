@@ -605,9 +605,22 @@ class TxLog:
 
     def head(self):
         row = self.conn.execute(
-            "SELECT tx_digest FROM tx ORDER BY tx_seq DESC LIMIT 1"
+            "SELECT CAST(tx_digest AS BLOB) FROM tx"
+            " ORDER BY tx_seq DESC LIMIT 1"
         ).fetchone()
-        return row[0] if row else GENESIS
+        if not row:
+            return GENESIS
+        _dig = row[0]
+        if isinstance(_dig, (bytes, bytearray)):
+            try:
+                _dig = bytes(_dig).decode("utf-8")
+            except UnicodeDecodeError as err:
+                raise WisdomError(
+                    STORAGE,
+                    f"corrupt tx digest: {err}") from err
+        if not isinstance(_dig, str):
+            raise WisdomError(STORAGE, "corrupt tx digest: not a string")
+        return _dig
 
     def append(self, *, op, writer_session_id, datoms, now=None, lease_token=None,
                idempotency_key=None, parent_tx=None, mark_imported=False,
@@ -736,9 +749,20 @@ class TxLog:
             ).hexdigest()
             if idempotency_key:
                 row = self.conn.execute(
-                    "SELECT payload_digest, response_json FROM idempotency"
+                    "SELECT CAST(payload_digest AS BLOB),"
+                    " CAST(response_json AS BLOB) FROM idempotency"
                     " WHERE key = ? AND op = ?", (idempotency_key, op),
                 ).fetchone()
+                if row is not None:
+                    try:
+                        row = tuple(
+                            bytes(_c).decode("utf-8")
+                            if isinstance(_c, (bytes, bytearray)) else _c
+                            for _c in row)
+                    except UnicodeDecodeError as err:
+                        raise WisdomError(
+                            STORAGE,
+                            f"corrupt idempotency row: {err}") from err
                 if row:
                     if row[0] != request_digest:
                         raise WisdomError(
@@ -760,6 +784,7 @@ class TxLog:
                             or not isinstance(_stored.get("tx_seq"), int) \
                             or isinstance(_stored.get("tx_seq"), bool) \
                             or _stored.get("tx_seq", 0) < 1 \
+                            or _stored.get("tx_seq", 0) > 9223372036854775807 \
                             or not isinstance(_stored.get("tx_digest"), str) \
                             or not re.fullmatch(
                                 r"sha256:[0-9a-f]{64}",
@@ -779,9 +804,20 @@ class TxLog:
                                 "corrupt idempotency response: "
                                 "datom id malformed") from err
                     _txrow = self.conn.execute(
-                        "SELECT tx_digest, envelope FROM tx"
+                        "SELECT CAST(tx_digest AS BLOB),"
+                        " CAST(envelope AS BLOB) FROM tx"
                         " WHERE tx_seq = ?",
                         (_stored["tx_seq"],)).fetchone()
+                    if _txrow is not None:
+                        try:
+                            _txrow = tuple(
+                                bytes(_c).decode("utf-8")
+                                if isinstance(_c, (bytes, bytearray)) else _c
+                                for _c in _txrow)
+                        except UnicodeDecodeError as err:
+                            raise WisdomError(
+                                STORAGE,
+                                f"corrupt tx row: {err}") from err
                     if _txrow is None \
                             or _txrow[0] != _stored["tx_digest"]:
                         raise WisdomError(

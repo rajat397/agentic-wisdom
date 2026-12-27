@@ -6311,6 +6311,193 @@ def test_idempotency_envelope_tamper_binding(project):
     log.close()
 
 
+def test_corroboration_value_alias_denied(project):
+    """1 vs true are different values for corroboration (R61 F1)."""
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    a = checkpoint(log, {**_valid_env("a1"), "boundary": "stop",
+                         "channel": "assistant_output", "source_ref": "s1",
+                         "observations": [{"e": "fact:n",
+                                           "a": "wisdom.fact.claim",
+                                           "v": 1}]}, now=NOW)
+    checkpoint(log, {**_valid_env("b1"), "boundary": "stop",
+                     "channel": "system_prompt", "source_ref": "s2",
+                     "harness": {"id": "other-harness", "version": "1"},
+                     "observations": [{"e": "fact:n",
+                                       "a": "wisdom.fact.claim",
+                                       "v": True}]}, now=NOW)
+    out = commit(log, {**_valid_env("c1"), "action": "promote",
+                       "targets": a["accepted"], "target_rung": "belief",
+                       "rationale": "r"}, now=NOW)
+    assert out["status"] == "denied"
+    log.close()
+
+
+def test_idempotency_surrogate_and_huge(project):
+    """Surrogate/huge stored receipts fail STORAGE (R61 F2/F3)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    for tamper in ("surrogate", "huge"):
+        log = TxLog.open(project)
+        req = {**_valid_env("seed"), "boundary": "stop",
+               "channel": "user_message",
+               "observations": [{"e": "fact:x", "a": "wisdom.fact.claim",
+                                 "v": "y"}]}
+        checkpoint(log, req, now=NOW)
+        for (tn,) in log.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger'"
+            ).fetchall():
+            log.conn.execute(f"DROP TRIGGER {tn}")
+        if tamper == "surrogate":
+            log.conn.execute(
+                "UPDATE idempotency SET response_json="
+                "response_json || char(55296)")
+        else:
+            log.conn.execute(
+                "UPDATE idempotency SET response_json=?",
+                ('{"tx_seq":1000000000000000000000000000000,'
+                 '"tx_digest":"sha256:' + "0" * 64
+                 + '","datom_ids":[]}',))
+        log.conn.commit()
+        with pytest.raises(WisdomError) as ei:
+            checkpoint(log, req, now=NOW)
+        assert ei.value.code == "WISDOM_E_STORAGE", tamper
+        log.close()
+        import shutil as _sh
+
+        _sh.rmtree(project, ignore_errors=True)
+        project.mkdir(parents=True, exist_ok=True)
+
+
+def test_head_surrogate_digest_storage(project):
+    """Surrogate tx_digest is STORAGE at head(), never raw (R61 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "y"}]}, now=NOW)
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='tx'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE tx SET tx_digest=tx_digest || char(55296) WHERE tx_seq=1")
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        log.head()
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_mcp_incomplete_prov_storage(project):
+    """MCP datom read enforces complete provenance (R61 F4)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.mcp_server import _read_resource
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "y"}]}, now=NOW)
+    tid = s["accepted"][0]
+    _corrupt_vjson(log, "id=?", '{"harness_id":"other"}',
+                   col="provenance", params=(tid,))
+    pid = log.get_meta("project_id")
+    with pytest.raises(WisdomError) as ei:
+        _read_resource(log, f"wisdom://{pid}/datom/{tid}")
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_recall_else_branch_complete_prov(project):
+    """Else-branch candidates get completeness checks (R61 F5)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:w",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "y"}]}, now=NOW)
+    commit(log, {**_valid_env("c1"), "action": "promote",
+                 "targets": s["accepted"], "target_rung": "wisdom",
+                 "owner": "user:o", "rationale": "r"}, now=NOW)
+    _ctext = log.conn.execute(
+        "SELECT content FROM datom WHERE e='fact:w'"
+        " AND a='wisdom.fact.claim'").fetchone()[0]
+    _c = log.plain_content(_ctext, s["accepted"][0])
+    _c["provenance"] = {"channel": "user_message"}
+    _corrupt_vjson(log, "e='fact:w'", _json.dumps(_c), col="content")
+    _corrupt_vjson(log, "e='fact:w'", '{"channel":"user_message"}',
+                   col="provenance")
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r5"),
+                     "query": {"entities": ["fact:w"]},
+                     "tier": "always", "budget": {"max_tokens": 4000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_provenance_equality_canonical(project):
+    """1-vs-true provenance divergence is caught canonically (R61 F6)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "y"}]}, now=NOW)
+    _ctext = log.conn.execute(
+        "SELECT content FROM datom WHERE e='fact:x'").fetchone()[0]
+    _c = log.plain_content(_ctext, s["accepted"][0])
+    _c["provenance"] = {**_c["provenance"], "channel": True}
+    _corrupt_vjson(log, "e='fact:x'", _json.dumps(_c), col="content")
+    _corrupt_vjson(
+        log, "e='fact:x'",
+        '{"channel":1,"harness_id":"opencode",'
+        '"session_id":"session:test","actor":"agent:unknown",'
+        '"source_ref":null}', col="provenance")
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r6"),
+                     "query": {"entities": ["fact:x"]},
+                     "tier": "on_demand", "budget": {"max_tokens": 2000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

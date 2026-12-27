@@ -266,6 +266,10 @@ def _read_resource(log, uri):
         if not isinstance(_prov, dict):
             raise WisdomError(STORAGE,
                               "corrupt provenance: not an object")
+        _ops._prov_complete(_prov)
+        if not _ops._prov_equal(content.get("provenance"), _prov):
+            raise WisdomError(
+                STORAGE, "provenance column/content mismatch")
         doc = {"id": did, "e": content.get("e"), "a": content.get("a"),
                "v": content.get("v"), "trust": row[1],
                "provenance": _prov, "tx_seq": row[3],
