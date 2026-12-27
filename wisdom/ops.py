@@ -848,11 +848,19 @@ def effective_trusts(log, as_of_seq=None):
     result = {}
     if imported:
         marks = ",".join("?" * len(imported))
-        for did, recorded in log.conn.execute(
-            f"SELECT id, CAST(trust AS BLOB) FROM datom WHERE id IN ({marks})", tuple(imported)
+        for did, recorded, _ctext3, _vj3, _itseq in log.conn.execute(
+            f"SELECT id, CAST(trust AS BLOB), CAST(content AS BLOB),"
+            f" CAST(v_json AS BLOB), tx_seq FROM datom WHERE id IN ({marks})",
+            tuple(imported)
         ):
+            _recorded_t = _decode_text(recorded, "trust")
+            _icont = log.plain_content(_ctext3, did, _vj3)
+            log.verify_datom_identity(did, _icont, _vj3, tx_seq=_itseq)
+            if _icont.get("trust") != _recorded_t:
+                raise WisdomError(
+                    STORAGE, "effective-trust column/content mismatch")
             result[did] = endorse_ceiling(
-                _decode_text(recorded, "trust"),
+                _recorded_t,
                 endorsements.get(did, []))
     return result
 
@@ -984,7 +992,7 @@ def _corroboration_map(log, candidates, eff, retracted, superseded,
                 if not _prov_equal(_ccont.get("provenance"), _prov2):
                     raise WisdomError(
                         STORAGE, "provenance column/content mismatch")
-                if _ccont.get("e") != _e2 or _ccont.get("a") != _ga2 \
+                if _ccont.get("e") != _ce or _ccont.get("a") != _ga2 \
                         or _ccont.get("op") != "assert" \
                         or _ccont.get("trust") != _trust2:
                     raise WisdomError(
@@ -1660,9 +1668,15 @@ def _corroborated(log, target_id, content, provenance, eff=None):
         if other.get("trust") != _decode_text(trust, "trust"):
             raise WisdomError(
                 STORAGE, "trust column/content mismatch")
+        prov = _loads_obj(ptext, "provenance")
+        _prov_complete(prov)
+        _prov_complete(provenance)
+        if not _prov_equal(other.get("provenance"), prov):
+            raise WisdomError(
+                STORAGE, "provenance column/content mismatch")
         if did in _dead_c or did in _superseded_c \
                 or trust_rank(eff.get(did, trust)) < trust_rank("system"):
-            continue  # verified above, then excluded (R73 F1)
+            continue  # verified above, then excluded (R73 F1/R74 F2)
         if _decode_text(_ce2, "entity") != other.get("e") \
                 or _decode_text(_ca2, "attribute") != other.get("a") \
                 or _decode_text(_cop2, "op") != content.get("op"):
@@ -1677,12 +1691,6 @@ def _corroborated(log, target_id, content, provenance, eff=None):
                 STORAGE, f"corrupt datom value: {err}") from err
         if not _same_v:
             continue
-        prov = _loads_obj(ptext, "provenance")
-        _prov_complete(prov)
-        _prov_complete(provenance)
-        if not _prov_equal(other.get("provenance"), prov):
-            raise WisdomError(
-                STORAGE, "provenance column/content mismatch")
         if _prov_independent(prov, provenance):
             return True
     return False
@@ -1719,8 +1727,8 @@ def _provenance(req, channel, source_ref):
 def _live_conflict(log, content, exclude_id=None):
     """True when another live datom asserts a different value for (e, a)."""
     dead, superseded = _dead_and_superseded(log)
-    for did, ctext, _trust_b, _ce2, _ca2, _cop2, _vj2 in log.conn.execute(
-        "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB), CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE e = ? AND a = ? AND op = 'assert'",
+    for did, ctext, _trust_b, _ce2, _ca2, _cop2, _vj2, _cprov_b in log.conn.execute(
+        "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB), CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(v_json AS BLOB), CAST(provenance AS BLOB) FROM datom WHERE e = ? AND a = ? AND op = 'assert'",
         (content["e"], content["a"]),
     ):
         if did == exclude_id:
@@ -1741,8 +1749,12 @@ def _live_conflict(log, content, exclude_id=None):
         if other.get("trust") != _decode_text(_trust_b, "trust"):
             raise WisdomError(
                 STORAGE, "trust column/content mismatch")
+        if not _prov_equal(other.get("provenance"),
+                           _loads_obj(_cprov_b, "provenance")):
+            raise WisdomError(
+                STORAGE, "conflict row provenance mismatch")
         if did in dead or did in superseded:
-            continue  # verified above, then excluded (R73 F1)
+            continue  # verified above, then excluded (R73 F1/R74 F2)
         if _canon_bytes(other.get("v")) != _canon_bytes(content.get("v")):
             return True
     return False

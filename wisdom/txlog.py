@@ -732,14 +732,19 @@ class TxLog:
         return True
 
     def verify_datom_identity(self, did, content, v_json_text,
-                              ops=("assert",)):
+                              ops=("assert",), tx_seq=None):
         """Row integrity: envelope membership (always) + datom_id
-        recomputation for checkable rows of the given ops (R70)."""
-        _row = self.conn.execute(
-            "SELECT tx_seq FROM datom WHERE id = ?", (did,)).fetchone()
-        if _row is None:
-            raise WisdomError(STORAGE, "corrupt datom row missing")
-        if did not in self._envelope_datoms(_row[0]):
+        recomputation for checkable rows of the given ops (R70).
+
+        tx_seq may be supplied by callers that already fetched the row
+        (avoids a per-row lookup on bulk paths)."""
+        if tx_seq is None:
+            _row = self.conn.execute(
+                "SELECT tx_seq FROM datom WHERE id = ?", (did,)).fetchone()
+            if _row is None:
+                raise WisdomError(STORAGE, "corrupt datom row missing")
+            tx_seq = _row[0]
+        if did not in self._envelope_datoms(tx_seq):
             raise WisdomError(
                 STORAGE, "datom not in tx envelope datoms")
         if not isinstance(content, dict) or content.get("op") not in ops:

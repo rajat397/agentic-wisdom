@@ -8669,7 +8669,11 @@ def test_dead_endorse_flip_storage(project):
 
 
 def test_forget_canary_corrupt_storage(project):
-    """Corrupt canary-hit value is STORAGE, not silent absent (R73 F5)."""
+    """Corrupt canary-hit value is STORAGE at forget boundary (R73 F5).
+
+    Fires at preflight today; the _verify canary branch itself is
+    defense-in-depth (unreachable while preflight+tombstone scans cover
+    every assert/tombstone row) — recorded R74 F3."""
     import json as _json
 
     import pytest
@@ -8738,5 +8742,184 @@ def test_idempotent_replay_linkage_storage(project):
     log.conn.commit()
     with pytest.raises(WisdomError) as ei:
         checkpoint(log, req, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_corr_map_multi_entity_no_spurious_storage(project):
+    """Two-entity corroboration map: no stale-entity false STORAGE (R74 F1)."""
+    from wisdom.ops import _corroboration_map, checkpoint, commit, effective_trusts
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+
+    def _pair(ent, s1, s2, h2, c1, c2):
+        a = checkpoint(log, {**_valid_env(s1), "boundary": "stop",
+                             "channel": "assistant_output", "source_ref": s1,
+                             "observations": [{"e": ent,
+                                               "a": "wisdom.fact.claim",
+                                               "v": f"{ent} fact"}]}, now=NOW)
+        b = checkpoint(log, {**_valid_env(s2), "boundary": "stop",
+                             "channel": "system_prompt", "source_ref": s2,
+                             "harness": {"id": h2, "version": "1"},
+                             "observations": [{"e": ent,
+                                               "a": "wisdom.fact.claim",
+                                               "v": f"{ent} fact"}]}, now=NOW)
+        aid = a["accepted"][0]
+        commit(log, {**_valid_env(c1), "action": "promote",
+                     "targets": [aid], "target_rung": "belief",
+                     "rationale": "r"}, now=NOW)
+        return aid, b["accepted"][0]
+
+    aid, _acorr = _pair("fact:alpha", "sa1", "sa2", "harness-a", "ca1", "ca2")
+    bid, _bcorr = _pair("fact:beta", "sb1", "sb2", "harness-b", "cb1", "cb2")
+    # B rung row is last in the (a, tx_seq) probe scan; processing A first
+    # is where the stale-entity comparison used to fire.
+    cands, tx_times = [], {}
+    for tid, ent in ((aid, "fact:alpha"), (bid, "fact:beta")):
+        seq, tt = log.conn.execute(
+            "SELECT d.tx_seq, t.tx_time FROM datom d JOIN tx t"
+            " ON t.tx_seq = d.tx_seq WHERE d.id = ?", (tid,)).fetchone()
+        tx_times[seq] = tt
+        cands.append({"did": tid,
+                      "content": {"e": ent, "a": "wisdom.fact.claim",
+                                  "v": f"{ent} fact"},
+                      "provenance": {"source_ref": f"src:{ent}",
+                                     "harness_id": "opencode",
+                                     "channel": "assistant_output",
+                                     "session_id": "session:test",
+                                     "actor": "agent:test"},
+                      "tx_seq": seq})
+    corr, _ = _corroboration_map(log, cands, effective_trusts(log),
+                                 set(), set(), None, None, tx_times)
+    assert set(corr) == {aid, bid}
+    assert corr[aid] == NOW and corr[bid] == NOW
+    log.close()
+
+
+def test_dead_corroborator_prov_flip_storage(project):
+    """Provenance flip on retracted corroborator is STORAGE (R74 F2)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit, forget
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    a = checkpoint(log, {**_valid_env("a1"), "boundary": "stop",
+                         "channel": "assistant_output", "source_ref": "s1",
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080"}]}, now=NOW)
+    b = checkpoint(log, {**_valid_env("b1"), "boundary": "stop",
+                         "channel": "system_prompt", "source_ref": "s2",
+                         "harness": {"id": "other-harness", "version": "1"},
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080"}]}, now=NOW)
+    aid, bid = a["accepted"][0], b["accepted"][0]
+    forget(log, {**_valid_env("f1"), "mode": "expire",
+                 "reason_code": "user_request",
+                 "authorization": {"principal": "user:o", "role": "owner"},
+                 "selectors": {"datom_ids": [bid]}}, now=NOW)
+    _forged_prov = {"channel": "system_prompt", "harness_id": "h2",
+                    "session_id": "s9", "actor": "system:s",
+                    "source_ref": "s9-ref"}
+    _corrupt_vjson(log, "id=?", _json.dumps(_forged_prov),
+                   col="provenance", params=(bid,))
+    with pytest.raises(WisdomError) as ei:
+        commit(log, {**_valid_env("c1"), "action": "promote",
+                     "targets": [aid], "target_rung": "belief",
+                     "rationale": "r"}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_effective_trusts_column_flip_storage(project):
+    """Imported+endorsed trust column flip is STORAGE (R74 F5)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, endorse, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "assistant_output",
+                         "observations": [{"e": "fact:victim",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "victim fact"},
+                                          {"e": "fact:other",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "other fact"}]}, now=NOW)
+    victim = s["accepted"][0]
+    log.conn.execute(
+        "INSERT OR REPLACE INTO imported_datoms (datom_id, imported_at)"
+        " VALUES (?, '2026-01-01T00:00:00.000000Z')", (victim,))
+    log.conn.commit()
+    endorse(log, {**_valid_env("e1"), "principal": "user:o",
+                  "role": "owner", "targets": [victim]}, now=NOW)
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE datom SET trust='user' WHERE id=?", (victim,))
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r1"),
+                     "query": {"entities": ["fact:other"]},
+                     "tier": "on_demand", "budget": {"max_tokens": 4000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_append_replay_linkage_storage(project):
+    """Direct append replay with forged prev_tx is STORAGE (R74 F4)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.canonical import canonical_bytes
+    from wisdom.errors import WisdomError
+    from wisdom.txlog import TxLog, tx_digest
+
+    log = TxLog.open(project)
+    _datom = {"e": "fact:x", "a": "wisdom.fact.claim", "v": "linkage fact",
+              "valid_from": None, "valid_to": None, "op": "assert",
+              "trust": "user",
+              "provenance": {"channel": "user_message",
+                             "harness_id": "opencode",
+                             "session_id": "session:test",
+                             "actor": "user:u", "source_ref": None}}
+    log.append(op="checkpoint", writer_session_id="session:test",
+               datoms=[dict(_datom)], now=NOW,
+               idempotency_key="append-replay-key-01")
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='tx'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    _env = _json.loads(log.conn.execute(
+        "SELECT CAST(envelope AS BLOB) FROM tx WHERE tx_seq=1"
+    ).fetchone()[0].decode("utf-8"))
+    _env["prev_tx"] = "sha256:" + "cd" * 32
+    _new_digest = tx_digest(_env)
+    log.conn.execute(
+        "UPDATE tx SET envelope=?, tx_digest=? WHERE tx_seq=1",
+        (canonical_bytes(_env).decode("utf-8"), _new_digest))
+    _resp = _json.loads(log.conn.execute(
+        "SELECT CAST(response_json AS BLOB) FROM idempotency"
+    ).fetchone()[0].decode("utf-8"))
+    _resp["tx_digest"] = _new_digest
+    log.conn.execute(
+        "UPDATE idempotency SET response_json=?", (_json.dumps(_resp),))
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        log.append(op="checkpoint", writer_session_id="session:test",
+                   datoms=[dict(_datom)], now=NOW,
+                   idempotency_key="append-replay-key-01")
     assert ei.value.code == "WISDOM_E_STORAGE"
     log.close()
