@@ -104,6 +104,11 @@ def _validate_datom(d):
             and not _is_scrubbed_original(d)
             and d["v"] not in ("observation", "belief", "wisdom")):
         return "invalid rung value"
+    if (d["a"] == "wisdom.supersedes" and d["op"] == "assert"
+            and not _is_scrubbed_original(d)
+            and (not isinstance(d["v"], list)
+                 or not all(isinstance(x, str) for x in d["v"]))):
+        return "invalid supersedes value"
     for _vf in ("valid_from", "valid_to"):
         _vv = d.get(_vf)
         if _vv is not None and (not isinstance(_vv, str)

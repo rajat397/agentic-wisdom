@@ -457,6 +457,11 @@ def checkpoint(log, req, now=None):
     if not isinstance(boundary, str) or boundary not in _BOUNDARIES:
         raise WisdomError(INVALID_REQUEST, f"unknown boundary {_safe_repr(boundary)}")
     datoms = _build_datoms(req)  # validation first: a failed write must not poison meta
+    # Preflight demote-conflict scan (R50 F4): corrupt tombstones fail
+    # STORAGE before any write commits, never after.
+    for _d in datoms:
+        if _d["op"] == "assert":
+            _live_conflict(log, _d, exclude_id=datom_id(_d))
     if not log.get_meta("project_id"):
         log.set_meta("project_id", req["project_id"])
     result = log.append(
@@ -513,9 +518,22 @@ def imported_ids(log):
     }
 
 
-def _tombstone_target(v):
+def _tombstone_target(v, op=None):
     """Resolved erasure target of a retract/redact tombstone value (R48 F3):
-    corrupt shapes are STORAGE, never raw unhashable crashes downstream."""
+    corrupt shapes are STORAGE, never raw unhashable crashes downstream.
+    Per-op policy (R50 F6): retract targets are strings, redact targets
+    are dicts carrying original_id; op=None keeps legacy leniency."""
+    if op == "retract":
+        if not isinstance(v, str) or not v:
+            raise WisdomError(STORAGE, "corrupt tombstone target")
+        return v
+    if op == "redact":
+        if not isinstance(v, dict):
+            raise WisdomError(STORAGE, "corrupt tombstone target")
+        oid = v.get("original_id")
+        if not isinstance(oid, str) or not oid:
+            raise WisdomError(STORAGE, "corrupt tombstone target")
+        return oid
     if isinstance(v, str):
         return v or None
     if isinstance(v, dict):
@@ -526,7 +544,7 @@ def _tombstone_target(v):
     raise WisdomError(STORAGE, "corrupt tombstone target")
 
 
-def _read_tombstone(log, did, vtext):
+def _read_tombstone(log, did, vtext, op=None):
     """Parse + decrypt + shape-check one tombstone row (R49 F6): every
     corrupt shape is STORAGE, never a raw parse/hash crash downstream."""
     try:
@@ -535,7 +553,7 @@ def _read_tombstone(log, did, vtext):
         raise
     except Exception as err:
         raise WisdomError(STORAGE, f"corrupt tombstone: {err}") from err
-    return _tombstone_target(v)
+    return _tombstone_target(v, op)
 
 
 def effective_trusts(log, as_of_seq=None):
@@ -552,13 +570,13 @@ def effective_trusts(log, as_of_seq=None):
     retracted = set()
     for _did, vtext, tseq in log.conn.execute("SELECT id, v_json, tx_seq FROM datom WHERE op='retract'"):
         if as_of_seq is None or tseq <= as_of_seq:
-            _tt = _read_tombstone(log, _did, vtext)
+            _tt = _read_tombstone(log, _did, vtext, op="retract")
             if _tt:
                 retracted.add(_tt)
     for _did, vtext, tseq in log.conn.execute("SELECT id, v_json, tx_seq FROM datom WHERE op='redact'"):
         if as_of_seq is not None and tseq > as_of_seq:
             continue
-        _t = _read_tombstone(log, _did, vtext)
+        _t = _read_tombstone(log, _did, vtext, op="redact")
         if _t:
             retracted.add(_t)
     endorsements = {}
@@ -819,13 +837,13 @@ def recall(log, req, now=None, record_delivery=True):
     retracted = set()
     for _did, vtext, tseq in log.conn.execute("SELECT id, v_json, tx_seq FROM datom WHERE op='retract'"):
         if as_of_seq is None or tseq <= as_of_seq:
-            _tt = _read_tombstone(log, _did, vtext)
+            _tt = _read_tombstone(log, _did, vtext, op="retract")
             if _tt:
                 retracted.add(_tt)
     for _did, vtext, tseq in log.conn.execute("SELECT id, v_json, tx_seq FROM datom WHERE op='redact'"):
         if as_of_seq is not None and tseq > as_of_seq:
             continue
-        _t = _read_tombstone(log, _did, vtext)
+        _t = _read_tombstone(log, _did, vtext, op="redact")
         if _t:
             retracted.add(_t)
     rungs = {}
@@ -838,9 +856,11 @@ def recall(log, req, now=None, record_delivery=True):
         rungs[c["e"]] = c["v"]  # latest rung datom wins (promotion or demotion)
     superseded = set()
     for _did, vtext, sup_seq in log.conn.execute(
-        "SELECT id, v_json, tx_seq FROM datom WHERE a='wisdom.supersedes'"
+        "SELECT id, v_json, tx_seq FROM datom WHERE a='wisdom.supersedes' AND op='assert'"
     ):
         if as_of_seq is None or sup_seq <= as_of_seq:
+            if _did in retracted:
+                continue
             try:
                 _sv = log.plain_v(json.loads(vtext), _did)
             except WisdomError:
@@ -1273,12 +1293,12 @@ def _live_conflict(log, content, exclude_id=None):
     dead = set()
     for _did, _vtext in log.conn.execute(
             "SELECT id, v_json FROM datom WHERE op = 'retract'"):
-        _t = _read_tombstone(log, _did, _vtext)
+        _t = _read_tombstone(log, _did, _vtext, op="retract")
         if _t:
             dead.add(_t)
     for _did, _vtext in log.conn.execute(
             "SELECT id, v_json FROM datom WHERE op = 'redact'"):
-        _t = _read_tombstone(log, _did, _vtext)
+        _t = _read_tombstone(log, _did, _vtext, op="redact")
         if _t:
             dead.add(_t)
     for did, ctext in log.conn.execute(
@@ -1796,9 +1816,9 @@ def ttl_sweep(log, now=None):
     now = now or utc_now()
     now_dt = _parse_ts(now)
     dead = set()
-    for _did3, vtext in log.conn.execute(
-            "SELECT id, v_json FROM datom WHERE op IN ('retract','redact')"):
-        _t = _read_tombstone(log, _did3, vtext)
+    for _did3, vtext, _op3 in log.conn.execute(
+            "SELECT id, v_json, op FROM datom WHERE op IN ('retract','redact')"):
+        _t = _read_tombstone(log, _did3, vtext, op=_op3)
         if _t:
             dead.add(_t)
     rungs = {}
@@ -1989,15 +2009,26 @@ def forget(log, req, now=None):
         from .txlog import utc_now
         now = utc_now()
 
+    # Preflight assert-value scan (R50 F5): corrupt rows fail STORAGE
+    # before any erasure commits, never mid-receipt after the tx lands.
+    for _did, _vtext in log.conn.execute(
+            "SELECT id, v_json FROM datom WHERE op='assert'"):
+        try:
+            log.plain_v(json.loads(_vtext), _did)
+        except WisdomError:
+            raise
+        except Exception as err:
+            raise WisdomError(
+                STORAGE, f"corrupt datom value: {err}") from err
     _redact_by, _retract_by = {}, {}
     for _did, _vtext in log.conn.execute(
             "SELECT id, v_json FROM datom WHERE op='redact'"):
-        _t = _read_tombstone(log, _did, _vtext)
+        _t = _read_tombstone(log, _did, _vtext, op="redact")
         if _t:
             _redact_by[_t] = _did
     for _did, _vtext in log.conn.execute(
             "SELECT id, v_json FROM datom WHERE op='retract'"):
-        _t = _read_tombstone(log, _did, _vtext)
+        _t = _read_tombstone(log, _did, _vtext, op="retract")
         if _t:
             _retract_by[_t] = _did
     existing = {}
@@ -2185,7 +2216,15 @@ def forget(log, req, now=None):
                 "SELECT id, v_json FROM datom WHERE op='assert'"):
             if _oid in set(_shredded_all) or _oid in _redact_by or _oid in _retract_by:
                 continue
-            _remaining_refs |= _blob_refs(log.plain_v(json.loads(_ovtext), _oid))
+            try:
+                _remaining_refs |= _blob_refs(
+                    log.plain_v(json.loads(_ovtext), _oid))
+            except WisdomError:
+                raise
+            except Exception as err:
+                raise WisdomError(
+                    STORAGE,
+                    f"corrupt datom value: {err}") from err
         _deleted_files = 0
         for _h in sorted(_refs_s - _remaining_refs):
             _fp = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256" / _h
@@ -2284,7 +2323,15 @@ def forget(log, req, now=None):
                 "SELECT id, v_json FROM datom WHERE op='assert'"):
             if _oid in set(todo) or _oid in _redact_by or _oid in _retract_by:
                 continue
-            _remaining_r |= _blob_refs(log.plain_v(json.loads(_ovtext), _oid))
+            try:
+                _remaining_r |= _blob_refs(
+                    log.plain_v(json.loads(_ovtext), _oid))
+            except WisdomError:
+                raise
+            except Exception as err:
+                raise WisdomError(
+                    STORAGE,
+                    f"corrupt datom value: {err}") from err
         for _h in sorted(_refs_r - _remaining_r):
             _fp = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256" / _h
             if _fp.exists():

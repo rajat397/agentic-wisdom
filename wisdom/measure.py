@@ -3,7 +3,7 @@
 import json
 from collections import Counter
 
-from .errors import INVALID_REQUEST, WisdomError
+from .errors import INVALID_REQUEST, STORAGE, WisdomError
 from .txlog import _parse_ts
 
 
@@ -33,8 +33,16 @@ def measure(log, since=None):
     by_channel = Counter(c or "unknown" for _, c in datoms)
     def _rung_key(v):
         return v if isinstance(v, str) else "shredded"
+    def _rung_of(did, vtext):
+        try:
+            return _rung_key(log.plain_v(json.loads(vtext), did))
+        except WisdomError:
+            raise
+        except Exception as err:
+            raise WisdomError(
+                STORAGE, f"corrupt rung value: {err}") from err
     rungs = Counter(
-        _rung_key(log.plain_v(json.loads(vtext), did))
+        _rung_of(did, vtext)
         for did, vtext in conn.execute(
             "SELECT id, v_json FROM datom WHERE a='wisdom.rung'")
     )

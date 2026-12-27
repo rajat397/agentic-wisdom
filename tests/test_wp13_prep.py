@@ -4386,12 +4386,20 @@ def test_supersedes_poison_guarded(project):
                                            "a": "wisdom.supersedes",
                                            "v": 123}]}, now=NOW)
     assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
-    # Legacy poison via direct append -> recall STORAGE, never raw crash.
-    log.append(op="checkpoint", writer_session_id="s",
-               datoms=[{"e": "fact:x", "a": "wisdom.supersedes", "v": 123,
-                        "op": "assert", "trust": "user",
-                        "provenance": {"channel": "user_message"}}],
-               now=NOW)
+    # Direct append is gated too; legacy poison via corruption -> STORAGE.
+    with pytest.raises(WisdomError) as ei:
+        log.append(op="checkpoint", writer_session_id="s",
+                   datoms=[{"e": "fact:x", "a": "wisdom.supersedes", "v": 123,
+                            "op": "assert", "trust": "user",
+                            "provenance": {"channel": "user_message"}}],
+                   now=NOW)
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    checkpoint(log, {**_valid_env("s2"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.supersedes",
+                                       "v": ["sha256:abc"]}]}, now=NOW)
+    _corrupt_vjson(log, "a='wisdom.supersedes'", '123')
     with pytest.raises(WisdomError) as ei:
         recall(log, {**_valid_env("r1"),
                      "query": {"entities": ["fact:x"]},
@@ -4481,6 +4489,163 @@ def test_bench_dead_sets_guarded(project):
     log.conn.execute("UPDATE datom SET op='redact'"); log.conn.commit()
     with pytest.raises(ValueError):
         canonical_projections(log)
+    log.close()
+
+
+def test_recall_after_supersedes_retract(project):
+    """Correct-retract of a supersedes datom must not brick recall (R50 F1)."""
+    from wisdom.ops import checkpoint, commit, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s1 = checkpoint(log, {**_valid_env("s1"), "boundary": "stop",
+                          "channel": "user_message",
+                          "observations": [{"e": "fact:port",
+                                            "a": "wisdom.fact.claim",
+                                            "v": "8080"}]}, now=NOW)
+    s2 = checkpoint(log, {**_valid_env("s2"), "boundary": "stop",
+                          "channel": "user_message",
+                          "observations": [{"e": "fact:port",
+                                            "a": "wisdom.fact.claim",
+                                            "v": "9090"}]}, now=NOW)
+    t1, t2 = s1["accepted"][0], s2["accepted"][0]
+    commit(log, {**_valid_env("c1"), "action": "resolve_conflict",
+                 "targets": [t1, t2], "owner": "user:o",
+                 "supersedes": [t2], "rationale": "pick"}, now=NOW)
+    sup = log.conn.execute(
+        "SELECT id FROM datom WHERE a='wisdom.supersedes'").fetchone()[0]
+    commit(log, {**_valid_env("c2"), "action": "correct",
+                 "targets": [sup, {"e": "fact:port",
+                                   "a": "wisdom.fact.claim", "v": "7070"}],
+                 "rationale": "fix"}, now=NOW)
+    page = recall(log, {**_valid_env("r1"),
+                        "query": {"entities": ["fact:port"]},
+                        "tier": "on_demand",
+                        "budget": {"max_tokens": 2000}}, now=NOW)
+    assert page["items"]
+    log.close()
+
+
+def test_verify_supersedes_poison(tmp_path):
+    """Verify types wisdom.supersedes values (R50 F2)."""
+    from wisdom.portability import verify_export
+
+    d1 = _craft_export(tmp_path, lambda e: {
+        **e, "datoms": [{**_valid_datom(), "a": "wisdom.supersedes",
+                         "v": 123}]})
+    assert verify_export(str(d1))["ok"] is False
+    d2 = _craft_export(tmp_path, lambda e: {
+        **e, "datoms": [{**_valid_datom(), "a": "wisdom.supersedes",
+                         "v": [{"x": 1}]}]})
+    assert verify_export(str(d2))["ok"] is False
+    d3 = _craft_export(tmp_path, lambda e: {
+        **e, "datoms": [{**_valid_datom(), "a": "wisdom.supersedes",
+                         "v": ["sha256:abc"]}]})
+    assert verify_export(str(d3))["ok"] is True
+
+
+def test_bench_supersedes_guarded(project):
+    """Bench projections/promotion raise typed errors on poison (R50 F3)."""
+    import pytest
+
+    from wisdom.bench.metrics import canonical_projections, promotion_rates
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.append(op="checkpoint", writer_session_id="s",
+               datoms=[{"e": "fact:x", "a": "wisdom.supersedes",
+                        "v": ["sha256:x"], "op": "assert", "trust": "user",
+                        "provenance": {"channel": "user_message",
+                                       "harness_id": "h",
+                                       "session_id": "s", "actor": "a",
+                                       "source_ref": None}}], now=NOW)
+    _corrupt_vjson(log, "a='wisdom.supersedes'", '[{"x": 1}]')
+    with pytest.raises(ValueError):
+        canonical_projections(log)
+    with pytest.raises(ValueError):
+        promotion_rates(log)
+    log.close()
+
+
+def test_checkpoint_preflight_no_commit(project):
+    """Corrupt tombstone blocks checkpoint before any write (R50 F4)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "y"}]}, now=NOW)
+    _corrupt_vjson(log, "op='assert'", '{"original_id":["x"]}')
+    log.conn.execute("UPDATE datom SET op='retract'"); log.conn.commit()
+    before = log.conn.execute("SELECT COUNT(*) FROM datom").fetchone()[0]
+    with pytest.raises(WisdomError) as ei:
+        checkpoint(log, {**_valid_env("c1"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "z"}]}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    after = log.conn.execute("SELECT COUNT(*) FROM datom").fetchone()[0]
+    assert after == before
+    log.close()
+
+
+def test_forget_preflight_corrupt_sibling(project):
+    """Forget scans assert values before erasure commits (R50 F5)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, forget
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    seed = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                            "channel": "user_message",
+                            "observations": [{"e": "fact:x",
+                                              "a": "wisdom.fact.claim",
+                                              "v": "y"},
+                                             {"e": "fact:z",
+                                              "a": "wisdom.fact.claim",
+                                              "v": "w"}]}, now=NOW)
+    _corrupt_vjson(log, "e='fact:z'", "garbage")
+    with pytest.raises(WisdomError) as ei:
+        forget(log, {**_valid_env("f1"), "mode": "redact",
+                     "reason_code": "user_request",
+                     "authorization": {"principal": "user:o",
+                                       "role": "owner"},
+                     "selectors": {"datom_ids": [seed["accepted"][0]]}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    assert log.conn.execute(
+        "SELECT COUNT(*) FROM datom WHERE op='redact'").fetchone()[0] == 0
+    log.close()
+
+
+def test_measure_garbage_rung_storage(project):
+    """Garbage rung rows are STORAGE in measure (R50 F7)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.measure import measure
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.rung",
+                                       "v": "belief"}]}, now=NOW)
+    _corrupt_vjson(log, "a='wisdom.rung'", "not json")
+    with pytest.raises(WisdomError) as ei:
+        measure(log)
+    assert ei.value.code == "WISDOM_E_STORAGE"
     log.close()
 
 

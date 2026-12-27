@@ -618,6 +618,12 @@ class TxLog:
                 raise WisdomError(
                     INVALID_REQUEST,
                     "datom provenance must be an object")
+            if _d["op"] == "assert" and _d["a"] == "wisdom.supersedes" \
+                    and (not isinstance(_d["v"], list)
+                         or not all(isinstance(x, str) for x in _d["v"])):
+                raise WisdomError(
+                    INVALID_REQUEST,
+                    "wisdom.supersedes value must be a list of datom ids")
             if _d["op"] == "retract":
                 if not isinstance(_d.get("v"), str) or not _d["v"]:
                     raise WisdomError(
@@ -832,8 +838,9 @@ class TxLog:
             if lease_token is not None:
                 _check_lease()
             _dead = set()
-            for _did2, _vtext in self.conn.execute(
-                    "SELECT id, v_json FROM datom WHERE op IN ('retract','redact')"):
+            for _did2, _vtext, _op2 in self.conn.execute(
+                    "SELECT id, v_json, op FROM datom "
+                    "WHERE op IN ('retract','redact')"):
                 try:
                     _v = self.plain_v(json.loads(_vtext), _did2)
                 except WisdomError:
@@ -841,10 +848,19 @@ class TxLog:
                 except Exception as err:
                     raise WisdomError(
                         STORAGE, f"corrupt tombstone in rebuild: {err}") from err
-                if isinstance(_v, str):
-                    if _v:
-                        _dead.add(_v)
-                elif isinstance(_v, dict):
+                if _op2 == "retract":
+                    if not isinstance(_v, str) or not _v:
+                        raise WisdomError(
+                            STORAGE,
+                            "corrupt tombstone in rebuild: "
+                            "retract target malformed")
+                    _dead.add(_v)
+                else:
+                    if not isinstance(_v, dict):
+                        raise WisdomError(
+                            STORAGE,
+                            "corrupt tombstone in rebuild: "
+                            "redact shape malformed")
                     _oid = _v.get("original_id")
                     if not isinstance(_oid, str) or not _oid:
                         raise WisdomError(
@@ -852,11 +868,6 @@ class TxLog:
                             "corrupt tombstone in rebuild: "
                             "original_id malformed")
                     _dead.add(_oid)
-                elif _v is not None:
-                    raise WisdomError(
-                        STORAGE,
-                        "corrupt tombstone in rebuild: "
-                        "retract target malformed")
             self.conn.execute("DELETE FROM fts_doc")
             rows = self.conn.execute(
                 "SELECT id, content FROM datom WHERE op='assert' ORDER BY id"

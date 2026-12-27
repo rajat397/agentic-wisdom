@@ -1940,3 +1940,36 @@ all TDD-first (R49 test docstrings relabelled):
 - R49 entry claims corrected in place (consumer coverage,
   parent_tx alignment).
 565 tests green.
+
+
+## 2026-12-26 — Round-51 re-review: FAIL 3 P1; supersedes poisoning closed end-to-end
+
+**What happened.** Fifty-first review of 9866efb: FAIL, 0 P0 / 3 P1 /
+2 P2 / 2 P3. Parent re-ran all probes verbatim first: correct-retract
+of a supersedes datom bricked every later recall (R50 regression —
+scan lacked op filter); crafted supersedes poison verified and
+imported; bench projections/promotion crashed raw TypeError on
+list-of-dict supersedes; checkpoint committed its tx then raised
+STORAGE in demote (datom count 1→2 despite the error); forget
+committed its tombstone then crashed raw on a corrupt sibling row;
+measure crashed raw on garbage rung JSON. Class fixes, all
+TDD-first:
+
+- Recall supersedes scan is op='assert' only and skips retracted
+  supersedes asserts (pre-as-of dead set).
+- wisdom.supersedes typed at every write surface: checkpoint
+  observations, correct assertions, TxLog.append asserts,
+  _validate_datom (scrubbed exempt); recall read STORAGE-guarded.
+- Bench _dead_sets + promotion_rates supersedes/tombstone reads
+  guarded → typed ValueError.
+- Checkpoint preflights _live_conflict before append (corrupt
+  tombstones fail before any commit; demote-after-commit safe).
+- Forget preflights assert-value integrity before erasure
+  commits; post-append blob scans wrapped STORAGE.
+- Per-op tombstone policy threaded through _read_tombstone
+  (retract=str, redact=dict+oid) at ops/ttl/forget consumers and
+  rebuild_views; measure rung reads STORAGE-guarded.
+- Verify presence tightening: complete parent_tx spec shape,
+  legal_holds must be a list, idempotency_key required,
+  blob_refs present-null rejected at append + verify.
+571 tests green.

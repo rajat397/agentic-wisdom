@@ -123,10 +123,16 @@ def _dead_sets(log):
             raise ValueError("corrupt redact tombstone target")
         retracted.add(v["original_id"])
     for did, vtext in log.conn.execute(
-            "SELECT id, v_json FROM datom WHERE a='wisdom.supersedes'"):
-        v = log.plain_v(json.loads(vtext), did)
-        if isinstance(v, list):
-            superseded.update(v)
+            "SELECT id, v_json FROM datom WHERE a='wisdom.supersedes'"
+            " AND op='assert'"):
+        try:
+            v = log.plain_v(json.loads(vtext), did)
+        except Exception as err:
+            raise ValueError(f"corrupt supersedes value: {err}") from err
+        if not isinstance(v, list) \
+                or not all(isinstance(x, str) for x in v):
+            raise ValueError("corrupt supersedes value")
+        superseded.update(v)
     return retracted, superseded
 
 
@@ -339,18 +345,29 @@ def promotion_rates(log):
     for did, vtext in log.conn.execute(
             "SELECT id, v_json FROM datom WHERE op='retract'"):
         # Retract payload carries the target datom id (see _dead_sets).
-        v = log.plain_v(json.loads(vtext), did)
-        e = entity_of.get(v) if isinstance(v, str) else None
+        try:
+            v = log.plain_v(json.loads(vtext), did)
+        except Exception as err:
+            raise ValueError(f"corrupt tombstone: {err}") from err
+        if not isinstance(v, str):
+            raise ValueError("corrupt retract tombstone target")
+        e = entity_of.get(v) if v else None
         if e in promoted_entities:
             corrective_entities.add(e)
     for did, vtext in log.conn.execute(
-            "SELECT id, v_json FROM datom WHERE a='wisdom.supersedes'"):
-        v = log.plain_v(json.loads(vtext), did)
-        if isinstance(v, list):
-            for target_did in v:
-                e = entity_of.get(target_did)
-                if e in promoted_entities:
-                    corrective_entities.add(e)
+            "SELECT id, v_json FROM datom WHERE a='wisdom.supersedes'"
+            " AND op='assert'"):
+        try:
+            v = log.plain_v(json.loads(vtext), did)
+        except Exception as err:
+            raise ValueError(f"corrupt supersedes value: {err}") from err
+        if not isinstance(v, list) \
+                or not all(isinstance(x, str) for x in v):
+            raise ValueError("corrupt supersedes value")
+        for target_did in v:
+            e = entity_of.get(target_did)
+            if e in promoted_entities:
+                corrective_entities.add(e)
 
     eligible = log.conn.execute(
         "SELECT count(*) FROM datom WHERE op='assert' AND a='wisdom.fact.claim'"
