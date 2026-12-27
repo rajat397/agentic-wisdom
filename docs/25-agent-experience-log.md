@@ -2255,3 +2255,33 @@ values. Class fixes, all TDD-first:
   redact parity holds because in-log values stay readable until
   shred — pinned expire=1/redact=0 same-object after cache fix).
 626 tests green.
+
+
+## 2026-12-26 — Round-61 re-review: PARTIAL 0 P1; provenance completeness + export integrity
+
+**What happened.** Sixty-first review of 7df0fd3: PARTIAL, 0 P0 /
+0 P1 / 2 P2 / 3 P3 — sixth consecutive P1-free round. Parent
+re-ran all probes verbatim first: incomplete corroborator
+provenance (harness-only) minted belief; export manufactured
+unverifiable artifacts (tampered content id mismatch, extra
+envelope keys with refreshed digest); forged idempotency receipts
+replayed (tx_seq 999 returned); surrogate envelope bytes crashed
+export raw at the sqlite decode layer; legacy migration crashed
+raw on surrogate values. Class fixes, all TDD-first:
+
+- Shared complete-provenance guard (_prov_complete) on
+  corroboration paths (candidate + corroborator, promote +
+  recall): channel/harness/session/actor required non-empty
+  encodable strings, source_ref key present str-or-None.
+- Export/verify parity completed: envelope schema_version=="1",
+  tx_time parse+scan, seq contiguity; per-datom _validate_datom
+  + id recomputation (scrubbed exempt when redact-backed);
+  envelopes read as BLOB so surrogate bytes never crash decode.
+- Idempotency receipts bound to tx rows (digest recomputation +
+  envelope datom_ids equality) → forged receipts STORAGE.
+- verify_chain reads prev/digest as BLOB with decode guards
+  (bad seq returned typed by value, never raw).
+- Legacy migration surrogate-guards content rows → STORAGE.
+- Docs: R52 promotion_rates line corrected (historical counting;
+  no dead-skip — redact parity caveat recorded in R53 entry).
+632 tests green.

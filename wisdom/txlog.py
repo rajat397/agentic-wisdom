@@ -803,6 +803,18 @@ class TxLog:
                             STORAGE,
                             "corrupt idempotency response: "
                             "datom_ids mismatch")
+                    try:
+                        _recomputed = tx_digest(_env)
+                    except (ValueError, TypeError, OverflowError,
+                            RecursionError) as err:
+                        raise WisdomError(
+                            STORAGE,
+                            f"corrupt tx envelope: {err}") from err
+                    if _recomputed != _txrow[0]:
+                        raise WisdomError(
+                            STORAGE,
+                            "corrupt idempotency response: "
+                            "digest mismatch")
                     self.conn.rollback()
                     return _stored
             # A datom id already in the log makes the append a no-op: identity is
@@ -1016,8 +1028,8 @@ class TxLog:
         prev = GENESIS
         expected_seq = 1
         _rows = iter(self.conn.execute(
-            "SELECT tx_seq, prev_tx, tx_digest, CAST(envelope AS BLOB)"
-            " FROM tx ORDER BY tx_seq"))
+            "SELECT tx_seq, CAST(prev_tx AS BLOB), CAST(tx_digest AS BLOB),"
+            " CAST(envelope AS BLOB) FROM tx ORDER BY tx_seq"))
         while True:
             try:
                 tx_seq, prev_tx, digest, envelope = next(_rows)
@@ -1025,6 +1037,16 @@ class TxLog:
                 break
             except sqlite3.Error:
                 return expected_seq
+            if isinstance(prev_tx, (bytes, bytearray)):
+                try:
+                    prev_tx = bytes(prev_tx).decode("utf-8")
+                except UnicodeDecodeError:
+                    return tx_seq
+            if isinstance(digest, (bytes, bytearray)):
+                try:
+                    digest = bytes(digest).decode("utf-8")
+                except UnicodeDecodeError:
+                    return tx_seq
             if tx_seq != expected_seq or prev_tx != prev:
                 return tx_seq
             # Hash the stored bytes exactly: a non-canonical edit must not be

@@ -711,7 +711,7 @@ def effective_trusts(log, as_of_seq=None):
             retracted.add(_t)
     endorsements = {}
     for ctext, dtrust, dop, did_, envelope_text, tseq in log.conn.execute(
-        "SELECT d.content, d.trust, d.op, d.id, t.envelope, d.tx_seq"
+        "SELECT d.content, d.trust, d.op, d.id, CAST(t.envelope AS BLOB), d.tx_seq"
         " FROM datom d JOIN tx t ON t.tx_seq = d.tx_seq"
         " WHERE d.a = 'wisdom.trust.endorse'"
     ):
@@ -719,6 +719,12 @@ def effective_trusts(log, as_of_seq=None):
             continue
         if as_of_seq is not None and tseq > as_of_seq:
             continue
+        if isinstance(envelope_text, (bytes, bytearray)):
+            try:
+                envelope_text = bytes(envelope_text).decode("utf-8")
+            except UnicodeDecodeError as err:
+                raise WisdomError(
+                    STORAGE, "corrupt tx envelope") from err
         envelope = _loads_obj(envelope_text, "tx envelope")
         if envelope.get("op") != "endorse" or "parent_tx" in envelope:
             continue
@@ -729,6 +735,7 @@ def effective_trusts(log, as_of_seq=None):
         if not isinstance(prov, dict):
             raise WisdomError(STORAGE,
                               "corrupt provenance in endorse content")
+        _prov_complete(prov)
         if prov.get("channel") != "user_message":
             continue
         value = c.get("v")
@@ -824,6 +831,16 @@ def _corroboration_map(log, candidates, eff, retracted, superseded,
                 if watermark is not None and _seq2 > watermark:
                     continue
                 _prov_complete(_prov2)
+                _crow = log.conn.execute(
+                    "SELECT content FROM datom WHERE id = ?",
+                    (_did2,)).fetchone()
+                if _crow is None:
+                    raise WisdomError(
+                        STORAGE, "corrupt corroborator row missing")
+                if log.plain_content(_crow[0], _did2).get(
+                        "provenance") != _prov2:
+                    raise WisdomError(
+                        STORAGE, "provenance column/content mismatch")
                 _tt_dt = _parse_ts(_tt2)
                 if _tt_dt is None or (_best_dt is not None and _tt_dt <= _best_dt):
                     continue
@@ -1071,6 +1088,10 @@ def recall(log, req, now=None, record_delivery=True):
         if watermark is not None and tx_seq > watermark:
             continue  # cursor snapshot: newer writes wait for a fresh query
         content = log.plain_content(content_text, did)
+        _cprov = _loads_obj(prov_text, "provenance")
+        if content.get("provenance") != _cprov:
+            raise WisdomError(
+                STORAGE, "provenance column/content mismatch")
         if (_include or {}).get("summaries") is False and (
                 content.get("derived_summary")
                 or str(content.get("a", "")) == "wisdom.summary"
@@ -1092,7 +1113,7 @@ def recall(log, req, now=None, record_delivery=True):
         raw = value_text(content)
         candidates.append({
             "did": did, "content": content, "trust": trust,
-            "provenance": _loads_obj(prov_text, "provenance"), "tx_seq": tx_seq,
+            "provenance": _cprov, "tx_seq": tx_seq,
             "score": round(-bm25, 6),
             "delivered": (QUOTE_PREFIX + raw) if trust == "untrusted" else raw,
         })
@@ -1372,7 +1393,12 @@ def _load_datoms(log, target_ids):
         ).fetchone()
         if row is None:
             raise WisdomError(TARGET_NOT_FOUND, tid)
-        loaded.append((tid, log.plain_content(row[0], tid), row[1], _loads_obj(row[2], "provenance")))
+        _content = log.plain_content(row[0], tid)
+        _prov = _loads_obj(row[2], "provenance")
+        if _content.get("provenance") != _prov:
+            raise WisdomError(
+                STORAGE, "provenance column/content mismatch")
+        loaded.append((tid, _content, row[1], _prov))
     return loaded
 
 
@@ -1400,6 +1426,9 @@ def _corroborated(log, target_id, content, provenance, eff=None):
         prov = _loads_obj(ptext, "provenance")
         _prov_complete(prov)
         _prov_complete(provenance)
+        if other.get("provenance") != prov:
+            raise WisdomError(
+                STORAGE, "provenance column/content mismatch")
         if _prov_independent(prov, provenance):
             return True
     return False
@@ -1411,8 +1440,9 @@ def _load_one(log, tid):
 
 def _promoter(req):
     channel = req.get("channel", "assistant_output")
-    if not isinstance(channel, str):
-        raise WisdomError(INVALID_REQUEST, "channel must be a string")
+    if not isinstance(channel, str) or not channel:
+        raise WisdomError(INVALID_REQUEST,
+                          "channel must be a non-empty string")
     return channel, trust_for_channel(channel)
 
 
@@ -2144,11 +2174,11 @@ def forget(log, req, now=None):
     channel = req.get("channel", "user_message")
     # Forget provenance inputs are embedded in every retract/redact datom
     # (inline dicts, not _provenance): probe before any canonical call (R25 F1).
-    if isinstance(channel, str):
-        _require_encodable(channel, "channel")
-        _reject_secret_shapes(channel)
-    else:
-        raise WisdomError(INVALID_REQUEST, "channel must be a string")
+    if not isinstance(channel, str) or not channel:
+        raise WisdomError(INVALID_REQUEST,
+                          "channel must be a non-empty string")
+    _require_encodable(channel, "channel")
+    _reject_secret_shapes(channel)
     if req.get("actor") is not None:
         _reject_secret_shapes(_actor_of(req))  # before any dry/noop return
     if now is None:

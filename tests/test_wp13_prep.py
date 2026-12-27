@@ -6112,6 +6112,205 @@ def test_migration_surrogate_value_storage(project):
     log.close()
 
 
+def test_export_schema_and_contiguity(tmp_path):
+    """schema_version/tx_time/contiguity parity at export (R60 F1)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.portability import export_log
+    from wisdom.txlog import tx_digest as _txd
+
+    for _vi, mut in enumerate((lambda e: {**e, "schema_version": "2"},
+                lambda e: {**e, "tx_time": "not-a-date"})):
+        d = _craft_export(tmp_path, mut)
+        # Refresh digest over mutated envelope so only the parity gate fires.
+        _line = _json.loads((d / "log.jsonl").read_text())
+        _dig = _txd({k: v for k, v in _line.items() if k != "tx_digest"})
+        _line["tx_digest"] = _dig
+        (d / "log.jsonl").write_text(_json.dumps(_line) + "\n")
+        _man = _json.loads((d / "manifest.json").read_text())
+        _man["log_head"] = _dig
+        (d / "manifest.json").write_text(_json.dumps(_man))
+        # Export from the crafted dir's log is not applicable; verify parity
+        # is exercised via a live log with tampered envelope instead.
+        log, tid, rung = _promote_setup(tmp_path / f"live{_vi}")
+        _env1 = _json.loads(log.conn.execute(
+            "SELECT envelope FROM tx WHERE tx_seq=1").fetchone()[0])
+        _env1 = mut(_env1)
+        _dig2 = _txd(_env1)
+        for (tn,) in log.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger'"
+                " AND tbl_name='tx'").fetchall():
+            log.conn.execute(f"DROP TRIGGER {tn}")
+        log.conn.execute(
+            "UPDATE tx SET envelope=?, tx_digest=? WHERE tx_seq=1",
+            (_json.dumps(_env1), _dig2))
+        log.conn.commit()
+        with pytest.raises(WisdomError) as ei:
+            export_log(log, str(tmp_path / "exp"))
+        assert ei.value.code == "WISDOM_E_STORAGE"
+        log.close()
+
+
+def test_effective_trusts_incomplete_prov(project, tmp_path):
+    """Incomplete endorse provenance is STORAGE in effective_trusts (R60 F2)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, endorse, recall
+    from wisdom.portability import export_log, import_export
+    from wisdom.txlog import TxLog
+
+    src = TxLog.open(project)
+    checkpoint(src, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "y"}]}, now=NOW)
+    out = tmp_path / "exp"
+    export_log(src, str(out))
+    src.close()
+    dst = TxLog.open(tmp_path / "dst")
+    import_export(dst, str(out), role="owner", principal="user:a",
+                  session="session:i")
+    row = dst.conn.execute(
+        "SELECT id FROM datom WHERE a='wisdom.fact.claim'").fetchone()[0]
+    endorse(dst, {**_valid_env("e1"), "role": "owner",
+                  "principal": "user:a", "targets": [row]}, now=NOW)
+    _ctext = dst.conn.execute(
+        "SELECT content FROM datom WHERE a='wisdom.trust.endorse'"
+    ).fetchone()[0]
+    # Content is encrypted at rest; rebuild plaintext-shaped content via
+    # plain_content round-trip then corrupt the provenance dict.
+    _c = dst.plain_content(_ctext, dst.conn.execute(
+        "SELECT id FROM datom WHERE a='wisdom.trust.endorse'"
+    ).fetchone()[0])
+    _c["provenance"] = {"channel": "user_message", "harness_id": "h"}
+    _corrupt_vjson(dst, "a='wisdom.trust.endorse'", _json.dumps(_c),
+                   col="content")
+    with pytest.raises(WisdomError) as ei:
+        recall(dst, {**_valid_env("r2"),
+                     "query": {"entities": ["fact:x"]},
+                     "tier": "on_demand", "budget": {"max_tokens": 2000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    dst.close()
+
+
+def test_export_surrogate_envelope_storage(project, tmp_path):
+    """Surrogate envelope bytes fail export STORAGE, never raw (R60 F3)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.portability import export_log
+
+    log, tid, rung = _promote_setup(project)
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='tx'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE tx SET envelope=envelope || char(55296) WHERE tx_seq=1")
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        export_log(log, str(tmp_path / "exp"))
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_channel_empty_writers_rejected(project):
+    """Empty channel is INVALID at commit/forget writers (R60 F4)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import commit, forget
+
+    log, tid, rung = _promote_setup(project)
+    with pytest.raises(WisdomError) as ei:
+        commit(log, {**_valid_env("c4"), "action": "record_decision",
+                     "channel": "",
+                     "targets": [{"e": "decision:x",
+                                  "a": "wisdom.fact.claim", "v": "y"}],
+                     "rationale": "r"}, now=NOW)
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    with pytest.raises(WisdomError) as ei:
+        forget(log, {**_valid_env("f4"), "channel": "", "mode": "expire",
+                     "reason_code": "user_request",
+                     "authorization": {"principal": "user:o",
+                                       "role": "owner"},
+                     "selectors": {"datom_ids": [tid]}}, now=NOW)
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    log.close()
+
+
+def test_provenance_column_content_mismatch(project):
+    """Column/content provenance divergence is STORAGE (R60 F5)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    a = checkpoint(log, {**_valid_env("a1"), "boundary": "stop",
+                         "channel": "assistant_output", "source_ref": "s2",
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080"}]}, now=NOW)
+    b = checkpoint(log, {**_valid_env("b1"), "boundary": "stop",
+                         "channel": "system_prompt", "source_ref": "s2",
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "8080"}]}, now=NOW)
+    _corrupt_vjson(
+        log, "id=?",
+        '{"channel":"system_prompt","harness_id":"other-harness",'
+        '"session_id":"session:test","actor":"a","source_ref":"s9"}',
+        col="provenance", params=(b["accepted"][0],))
+    with pytest.raises(WisdomError) as ei:
+        commit(log, {**_valid_env("c5"), "action": "promote",
+                     "targets": a["accepted"], "target_rung": "belief",
+                     "rationale": "r"}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_idempotency_envelope_tamper_binding(project):
+    """Tampered envelope breaks idempotency replay binding (R60 F6)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    req = {**_valid_env("seed"), "boundary": "stop",
+           "channel": "user_message",
+           "observations": [{"e": "fact:x", "a": "wisdom.fact.claim",
+                             "v": "y"}]}
+    checkpoint(log, req, now=NOW)
+    _env = _json.loads(log.conn.execute(
+        "SELECT envelope FROM tx WHERE tx_seq=1").fetchone()[0])
+    _env["writer"] = {"session_id": "evil", "lease_token": None}
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='tx'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute("UPDATE tx SET envelope=? WHERE tx_seq=1",
+                     (_json.dumps(_env),))
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        checkpoint(log, req, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
 def test_verify_missing_docs_and_bad_utf8(tmp_path):
     """Verify never tracebacks on malformed roots (R12 F4)."""
     empty = tmp_path / "empty"

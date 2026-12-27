@@ -247,10 +247,33 @@ def export_log(log, out_dir):
         lines = []
         _last_digest = "GENESIS"
         _prev_expected = "GENESIS"
-        for (tx_seq, envelope_text, digest) in log.conn.execute(
-            "SELECT tx_seq, envelope, tx_digest FROM tx WHERE tx_seq <= ? ORDER BY tx_seq",
+        _expected_seq = 1
+        for (tx_seq, envelope_raw, digest_raw) in log.conn.execute(
+            "SELECT tx_seq, CAST(envelope AS BLOB), CAST(tx_digest AS BLOB)"
+            " FROM tx WHERE tx_seq <= ? ORDER BY tx_seq",
             (_snap_seq,)
         ):
+            _last_digest = digest_raw
+            if isinstance(envelope_raw, (bytes, bytearray)):
+                try:
+                    envelope_text = bytes(envelope_raw).decode("utf-8")
+                except UnicodeDecodeError as err:
+                    raise WisdomError(
+                        STORAGE,
+                        "corrupt tx envelope in export: "
+                        "envelope malformed") from err
+            else:
+                envelope_text = envelope_raw
+            if isinstance(digest_raw, (bytes, bytearray)):
+                try:
+                    digest = bytes(digest_raw).decode("utf-8")
+                except UnicodeDecodeError as err:
+                    raise WisdomError(
+                        STORAGE,
+                        "corrupt tx envelope in export: "
+                        "digest malformed") from err
+            else:
+                digest = digest_raw
             _last_digest = digest
             if not isinstance(digest, str) or not digest:
                 raise WisdomError(
@@ -272,6 +295,21 @@ def export_log(log, out_dir):
                 raise WisdomError(
                     STORAGE,
                     "corrupt tx envelope in export: datoms malformed")
+            if envelope.get("schema_version") != "1":
+                raise WisdomError(
+                    STORAGE,
+                    "corrupt tx envelope in export: unknown schema_version")
+            _ett = envelope.get("tx_time")
+            if not isinstance(_ett, str) or _parse_ts(_ett) is None \
+                    or _secret_shape_hit(_ett):
+                raise WisdomError(
+                    STORAGE,
+                    "corrupt tx envelope in export: malformed tx_time")
+            if isinstance(envelope.get("tx_seq"), bool) \
+                    or envelope.get("tx_seq") != _expected_seq:
+                raise WisdomError(
+                    STORAGE,
+                    "corrupt tx envelope in export: tx_seq not contiguous")
             if not isinstance(envelope.get("tx_seq"), int) \
                     or isinstance(envelope.get("tx_seq"), bool) \
                     or envelope.get("tx_seq") != tx_seq:
@@ -449,6 +487,7 @@ def export_log(log, out_dir):
                     STORAGE,
                     f"corrupt tx envelope in export: {err}") from err
             _prev_expected = digest
+            _expected_seq += 1
         (out / "log.jsonl").write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
         _keep_blobs = set()
         for _ln in lines:
