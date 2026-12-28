@@ -37,7 +37,8 @@ def test_names(root, problems=None):
         try:
             text = _read_regular(path)
             _tree = _ast.parse(text)
-        except (OSError, UnicodeDecodeError, SyntaxError) as err:
+        except (OSError, UnicodeDecodeError, SyntaxError, ValueError,
+                RecursionError) as err:
             if problems is not None:
                 problems.append(f"unreadable test file {path.name}: {err}")
             continue

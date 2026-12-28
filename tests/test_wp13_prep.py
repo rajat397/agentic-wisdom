@@ -12635,3 +12635,64 @@ def test_conformance_test_names_ast(tmp_path):
     _probs = []
     assert test_names(root, _probs) == {"test_real"}
     assert _probs == []
+
+
+def test_bench_jsonl_gt_steps_line_rejected(tmp_path):
+    """ground_truth+steps on one line: loud ValueError (R112 F1)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.bench.metrics import load_scenario_jsonl
+
+    f = tmp_path / "s.jsonl"
+    f.write_text(_json.dumps(
+        {"steps": [{"recall": {"query": "x"}}],
+         "ground_truth": {"k": 1}}) + "\n")
+    with pytest.raises(ValueError):
+        load_scenario_jsonl(str(f))
+
+
+def test_bench_jsonl_gt_unknown_key_rejected(tmp_path):
+    """ground_truth+unknown key: loud ValueError (R112 F1)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.bench.metrics import load_scenario_jsonl
+
+    f = tmp_path / "s.jsonl"
+    f.write_text(_json.dumps(
+        {"ground_truth": {"k": 1}, "bogus": {"x": 1}}) + "\n")
+    with pytest.raises(ValueError):
+        load_scenario_jsonl(str(f))
+
+
+def test_bench_jsonl_gt_name_line(tmp_path):
+    """ground_truth+name line: name recorded, no step (R112 F1)."""
+    import json as _json
+
+    from wisdom.bench.metrics import load_scenario_jsonl
+
+    f = tmp_path / "s.jsonl"
+    f.write_text(_json.dumps(
+        {"name": "mixed-name", "ground_truth": {"k": 1}}) + "\n")
+    _loaded = load_scenario_jsonl(str(f))
+    assert _loaded["steps"] == []
+    assert _loaded["name"] == "mixed-name"
+    assert _loaded["ground_truth"] == {"k": 1}
+
+
+def test_conformance_nul_byte_test_file(tmp_path):
+    """NUL-byte test file: problems channel, no raise (R112 F2)."""
+    from wisdom.conformance import verify_registry
+
+    root = tmp_path / "root"
+    (root / "docs").mkdir(parents=True)
+    (root / "docs" / "09-protocol-spec.md").write_text(
+        "## 15. Conformance\n**C-1** x\n## 16. Epilogue\n")
+    (root / "tests").mkdir()
+    (root / "tests" / "test_bad.py").write_bytes(b"\x00def test_x(): pass\n")
+    _ok, _problems = verify_registry(root)
+    assert _ok is False
+    assert any("unreadable test file" in _p for _p in _problems)

@@ -408,6 +408,17 @@ def load_scenario_jsonl(path):
             ground_truth.update(obj["ground_truth"])
             if not any(k in obj for k in
                        ("checkpoint", "recall", "commit", "handoff")):
+                if "steps" in obj:
+                    raise ValueError(
+                        "ground_truth mixed with steps on one line; "
+                        "use separate lines")
+                _extra = (set(obj) - {"ground_truth", "name"})
+                if _extra:
+                    raise ValueError(
+                        f"ground_truth mixed with unknown keys: "
+                        f"{sorted(_extra)}")
+                if "name" in obj:
+                    name = obj["name"]
                 continue
         elif "name" in obj and "steps" not in obj and len(obj) == 1:
             name = obj["name"]
