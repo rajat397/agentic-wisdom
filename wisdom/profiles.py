@@ -65,7 +65,11 @@ def load_profile(name):
     if not isinstance(name, str) or not _NAME_RE.fullmatch(name):
         raise WisdomError(INVALID_REQUEST, f"invalid profile name {_safe_repr(name)}")
     path = PROFILES_DIR / f"{name}.json"
-    if not path.exists():
+    try:
+        _path_exists = path.exists()
+    except OSError as err:
+        raise WisdomError(STORAGE, f"profile stat failed: {err}") from err
+    if not _path_exists:
         raise WisdomError(INVALID_REQUEST, f"unknown profile {_safe_repr(name)}")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))

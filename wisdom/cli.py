@@ -103,7 +103,12 @@ def _adapter_source():
     pkg_dir = Path(__file__).parent
     for cand in (pkg_dir / "adapters" / "wisdom-opencode.ts",
                  pkg_dir.parent / "adapters" / "opencode" / "wisdom-opencode.ts"):
-        if cand.exists():
+        try:
+            _cand_exists = cand.exists()
+        except OSError as err:
+            raise WisdomError(
+                STORAGE, f"adapter source stat failed: {err}") from err
+        if _cand_exists:
             return cand
     raise WisdomError(STORAGE, f"adapter source missing: {pkg_dir / 'adapters'}")
 

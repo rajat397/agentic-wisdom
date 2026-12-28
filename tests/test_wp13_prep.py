@@ -12235,3 +12235,137 @@ def test_cli_expanduser_runtime_typed(project, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert rc != 0
     assert _json.loads(out)["error"]["code"] == "WISDOM_E_STORAGE"
+
+
+def test_export_dest_entry_eacces_storage(project, tmp_path):
+    """0444 dest sha256 with stale entry: typed STORAGE (R104 F1)."""
+    import os as _os
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "export fact"}]}, now=NOW)
+    out = tmp_path / "out"
+    export_log(log, str(out))
+    log.close()
+    _dest = out / "blobs" / "sha256"
+    _dest.mkdir(parents=True, exist_ok=True)
+    (_dest / ("ef" * 32)).write_bytes(b"stale")
+    _os.chmod(_dest, 0o444)
+    try:
+        log = TxLog.open(project)
+        with pytest.raises(WisdomError) as ei:
+            export_log(log, str(out))
+        assert ei.value.code == "WISDOM_E_STORAGE"
+        log.close()
+    finally:
+        _os.chmod(_dest, 0o755)
+
+
+def test_load_profile_eacces_storage(tmp_path):
+    """chmod-000 profiles dir: load_profile -> STORAGE (R104 F2)."""
+    import os as _os
+    import shutil as _sh
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.profiles import PROFILES_DIR, load_profile
+
+    _os.chmod(PROFILES_DIR, 0o000)
+    try:
+        with pytest.raises(WisdomError) as ei:
+            load_profile("wisdom-min")
+        assert ei.value.code == "WISDOM_E_STORAGE"
+    finally:
+        _os.chmod(PROFILES_DIR, 0o755)
+
+
+def test_ingest_resolve_oserror_storage(project, tmp_path, monkeypatch):
+    """Path.resolve OSError (not just RuntimeError): STORAGE (R104 F3)."""
+    from pathlib import Path as _P
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ingest import ingest
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+
+    def _boom(self, *a, **k):
+        raise PermissionError("loop plant")
+
+    monkeypatch.setattr(_P, "resolve", _boom)
+    with pytest.raises(WisdomError) as ei:
+        ingest(log, str(tmp_path / "x.db"), project_dir=str(project))
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_auditor_resolve_failure_fallback(tmp_path, monkeypatch, capsys):
+    """__file__ resolve failure: fallback JSON, no traceback (R104 F4)."""
+    import json as _json
+    from pathlib import Path as _P
+
+    import auditor.audit as _audit
+
+    _real_resolve = _P.resolve
+
+    def _boom(self, *a, **k):
+        if "audit.py" in str(self):
+            raise RuntimeError("loop")
+        return _real_resolve(self, *a, **k)
+
+    monkeypatch.setattr(_P, "resolve", _boom)
+    _results = tmp_path / "results.json"
+    _results.write_text("{}")
+    try:
+        rc = _audit.main([str(_results)])
+    except RuntimeError:
+        raise AssertionError("raw RuntimeError escaped auditor main")
+    assert rc == 1
+    assert _json.loads(capsys.readouterr().out)["verdict"] == "invalid"
+
+
+def test_export_dest_entry_eacces_storage(project, tmp_path):
+    """0444 dest sha256 with stale entry: typed STORAGE (R104 F1 pin)."""
+    import os as _os
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "export fact"}]}, now=NOW)
+    out = tmp_path / "out"
+    export_log(log, str(out))
+    log.close()
+    _dest = out / "blobs" / "sha256"
+    _dest.mkdir(parents=True, exist_ok=True)
+    (_dest / ("ef" * 32)).write_bytes(b"stale")
+    _os.chmod(_dest, 0o444)
+    try:
+        log = TxLog.open(project)
+        with pytest.raises(WisdomError) as ei:
+            export_log(log, str(out))
+        assert ei.value.code == "WISDOM_E_STORAGE"
+        log.close()
+    finally:
+        _os.chmod(_dest, 0o755)

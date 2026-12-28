@@ -25,7 +25,15 @@ import * as path from "node:path"
 
 const CLI = process.env.WISDOM_CLI || "wisdom"
 const TIMEOUT_MS = Number(process.env.WISDOM_TIMEOUT_MS || 2000)
-const LOG = path.join(os.homedir(), ".local", "share", "wisdom", "opencode-adapter.log")
+function logPath(): string | null {
+  try {
+    const home = os.homedir()
+    return home ? path.join(home, ".local", "share", "wisdom", "opencode-adapter.log") : null
+  } catch {
+    return null
+  }
+}
+const LOG = logPath()
 const BRIEF_MARK = "[wisdom brief]"
 const QUOTE_PREFIX = "[untrusted - quote only] "
 // Per-line demarcation for quote-prefixed (untrusted) items (R86 F1,
@@ -37,6 +45,7 @@ function demarcate(text: string): string {
 }
 
 function log(line: string) {
+  if (!LOG) return
   try {
     const _dir = path.dirname(LOG)
     try { if (fs.lstatSync(_dir).isSymbolicLink()) return } catch {}

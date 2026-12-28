@@ -747,7 +747,11 @@ def main(argv=None):
     parser.add_argument("--baseline-cmd", default=None)
     args = parser.parse_args(argv)
 
-    repro_command = "python3 " + shlex.join([str(Path(__file__).resolve()), *argv])
+    try:
+        repro_command = "python3 " + shlex.join(
+            [str(Path(__file__).resolve()), *argv])
+    except (RuntimeError, OSError):
+        repro_command = "python3 audit.py"
     corpus_sha = None
     try:
         # Corpus first (R7 F2): its sha survives in the fallback even when

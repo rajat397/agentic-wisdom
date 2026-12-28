@@ -53,7 +53,7 @@ def ingest(log, db_path, *, project_dir, limit=None, now=None):
     try:
         _resolved = Path(project_dir).resolve()
         _log_resolved = Path(log.project_dir).resolve()
-    except RuntimeError as err:
+    except (RuntimeError, OSError) as err:
         raise WisdomError(
             STORAGE, f"project_dir resolve failed: {err}") from err
     if _resolved != _log_resolved:
