@@ -13643,3 +13643,107 @@ def test_forget_artifact_bare_ref_erased(project, tmp_path):
     assert _receipt["targets"]
     assert not (_bdir / _h).exists()
     log.close()
+
+
+def test_export_retract_tombstone_not_keep(project, tmp_path):
+    """Expire tombstone provenance ref does not resurrect erased blob (R124 F1)."""
+    import hashlib as _hl
+    import json as _json
+
+    from wisdom.ops import checkpoint, forget
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    _h = _hl.sha256(b"retract-keep-bytes").hexdigest()
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:dead",
+                                           "a": "wisdom.fact.claim",
+                                           "v": f"blob:sha256:{_h}"},
+                                          {"e": "fact:live",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "live fact"}]},
+                   now=NOW)
+    _plant_blob_file(project, _h, b"retract-keep-bytes")
+    forget(log, {**_valid_env("f1"), "mode": "redact",
+                 "reason_code": "user_request",
+                 "authorization": {"principal": "user:o", "role": "owner"},
+                 "selectors": {"datom_ids": [s["accepted"][0]]}}, now=NOW)
+    _plant_blob_file(project, _h, b"retract-keep-bytes")  # restore
+    _exp_req = {**_valid_env("f2"), "mode": "expire",
+                "reason_code": "user_request",
+                "authorization": {"principal": "user:o", "role": "owner"},
+                "selectors": {"datom_ids": [s["accepted"][1]]}}
+    _exp_req["session_id"] = _h
+    forget(log, _exp_req, now=NOW)
+    out = tmp_path / "out"
+    export_log(log, str(out))
+    log.close()
+    _manifest = _json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert _h not in _manifest["blobs"]
+    assert not (out / "blobs" / "sha256" / _h).exists()
+
+
+def test_append_blob_refs_grammar(project):
+    """Append redact tombstone with garbage blob_refs: refused (R124 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    with pytest.raises(WisdomError):
+        log.append(op="forget", writer_session_id="session:test",
+                   datoms=[{"e": "fact:x", "a": "wisdom.fact.claim",
+                            "v": {"redacted": True,
+                                  "redaction_id": "redaction:t1",
+                                  "original_id": "sha256:abc",
+                                  "reason_class": "user_request",
+                                  "blob_refs": ["not-hex"]},
+                            "valid_from": NOW, "valid_to": None,
+                            "op": "redact", "trust": "user",
+                            "provenance": {"channel": "user_message",
+                                           "harness_id": "opencode",
+                                           "session_id": "session:test",
+                                           "actor": "user:o",
+                                           "source_ref": None}}], now=NOW)
+    log.close()
+
+
+def test_export_bare_artifact_live_and_erased(project, tmp_path):
+    """Bare artifact ref: live kept byte-identical; erased excluded (R124 F4)."""
+    import hashlib as _hl
+    import json as _json
+
+    from wisdom.ops import checkpoint, forget
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    _h = _hl.sha256(b"artifact-bytes").hexdigest()
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "artifact fact"}],
+                     "artifacts": [{"uri": "file:///tmp/x.bin",
+                                    "sha256": _h}]}, now=NOW)
+    _plant_blob_file(project, _h, b"artifact-bytes")
+    out1 = tmp_path / "out1"
+    export_log(log, str(out1))
+    _m1 = _json.loads((out1 / "manifest.json").read_text(encoding="utf-8"))
+    assert _h in _m1["blobs"]
+    assert (out1 / "blobs" / "sha256" / _h).read_bytes() == b"artifact-bytes"
+    _aid = log.conn.execute(
+        "SELECT id FROM datom WHERE a='wisdom.artifact'").fetchone()[0]
+    forget(log, {**_valid_env("f1"), "mode": "redact",
+                 "reason_code": "user_request",
+                 "authorization": {"principal": "user:o", "role": "owner"},
+                 "selectors": {"datom_ids": [_aid]}}, now=NOW)
+    _plant_blob_file(project, _h, b"artifact-bytes")  # restore post-forget
+    out2 = tmp_path / "out2"
+    export_log(log, str(out2))
+    log.close()
+    _m2 = _json.loads((out2 / "manifest.json").read_text(encoding="utf-8"))
+    assert _h not in _m2["blobs"]

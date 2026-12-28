@@ -1028,6 +1028,14 @@ class TxLog:
                     raise WisdomError(
                         INVALID_REQUEST,
                         "redact blob_refs must be a list of strings")
+                if "blob_refs" in _v and not all(
+                        re.fullmatch(r"[0-9a-f]{64}", r)
+                        or re.fullmatch(
+                            r"blob:sha256:[0-9a-f]{64}", r) for r in _refs):
+                    raise WisdomError(
+                        INVALID_REQUEST,
+                        "redact blob_refs entries must be sha256 hex "
+                        "or blob:sha256 refs")
             for _k in ("valid_from", "valid_to"):
                 if _k in _d and _d[_k] is not None \
                         and not isinstance(_d[_k], str):

@@ -163,6 +163,11 @@ def _validate_datom(d, redact_refs=None):
         if "blob_refs" in d["v"] and (not isinstance(_refs, list)
                 or not all(isinstance(r, str) for r in _refs)):
             return "invalid redact blob_refs"
+        if "blob_refs" in d["v"] and not all(
+                re.fullmatch(r"[0-9a-f]{64}", r)
+                or re.fullmatch(r"blob:sha256:[0-9a-f]{64}", r)
+                for r in _refs):
+            return "invalid redact blob_refs entry"
     if not isinstance(d["e"], str) or not re.fullmatch(
             r"^[a-z][a-z0-9+.-]*:[^\s\x00-\x1f]{1,511}$", d["e"]):
         return "invalid entity id"
@@ -699,7 +704,7 @@ def export_log(log, out_dir):
                         STORAGE,
                         "export datom id mismatch")
                 full.append(content)
-                if did in _redacted_ids or content.get("op") == "redact":
+                if did in _redacted_ids or content.get("op") in ("redact", "retract"):
                     # Scrubbed originals and tombstones are never live
                     # referrers — tombstone blob_refs at any depth is
                     # erasure metadata, never a keep (R123 F1).
