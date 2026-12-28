@@ -86,6 +86,34 @@ def _mapped_integrity_problems(tests_dir, mapped_names):
                 if _nm in mapped_names:
                     _shadowed.add(_nm)
 
+        def _header_children(_node):
+            # Decorators/defaults/annotations/bases execute in the
+            # enclosing scope at def time (R173 F1): descend them so a
+            # walrus there is seen as a module-level binding.
+            _out = list(_node.decorator_list)
+            if isinstance(_node, _ast.ClassDef):
+                _out += list(_node.bases)
+                _out += [kw.value for kw in _node.keywords]
+            else:
+                _args = _node.args
+                _out += list(_args.defaults)
+                _out += [d for d in _args.kw_defaults if d is not None]
+                for _a in (list(getattr(_args, "posonlyargs", []))
+                           + list(_args.args) + list(_args.kwonlyargs)):
+                    if _a.annotation is not None:
+                        _out.append(_a.annotation)
+                for _a in (_args.vararg, _args.kwarg):
+                    if _a is not None and _a.annotation is not None:
+                        _out.append(_a.annotation)
+                if getattr(_node, "returns", None) is not None:
+                    _out.append(_node.returns)
+            for _tp in getattr(_node, "type_params", []) or []:
+                for _attr in ("bound", "default_value"):
+                    _cv = getattr(_tp, _attr, None)
+                    if _cv is not None:
+                        _out.append(_cv)
+            return _out
+
         def _collect(_stmts):
             # Generic module-level walk (R170 F1/R171 F1/R172 F1):
             # descend every compound statement body (If/Try/For/While/
@@ -106,22 +134,23 @@ def _mapped_integrity_problems(tests_dir, mapped_names):
                                       _ast.AsyncFunctionDef)):
                     if _node.name in mapped_names:
                         _seen.setdefault(_node.name, []).append(_node)
-                    _stack.extend(_node.decorator_list)
-                    _stack.extend(_node.args.defaults)
-                    _stack.extend(d for d in _node.args.kw_defaults
-                                  if d is not None)
+                    _stack.extend(_header_children(_node))
                     continue
                 if isinstance(_node, _ast.ClassDef):
                     if _node.name in mapped_names:
                         _shadowed.add(_node.name)
-                    _stack.extend(_node.decorator_list)
-                    _stack.extend(_node.bases)
-                    _stack.extend(kw.value for kw in _node.keywords)
+                    _stack.extend(_header_children(_node))
                     continue
                 if isinstance(_node, _ast.Lambda):
                     _stack.extend(_node.args.defaults)
                     _stack.extend(d for d in _node.args.kw_defaults
                                   if d is not None)
+                    _stack.extend(
+                        a.annotation for a in
+                        (list(getattr(_node.args, "posonlyargs", []))
+                         + list(_node.args.args)
+                         + list(_node.args.kwonlyargs))
+                        if a.annotation is not None)
                     continue
                 if isinstance(_node, _ast.Assign):
                     for _t in _node.targets:
@@ -156,14 +185,16 @@ def _mapped_integrity_problems(tests_dir, mapped_names):
                 elif _TYPEALIAS and isinstance(_node, _TYPEALIAS):
                     _note([_node.name.id])
                 elif isinstance(_node, _ast.Match):
-                    for _pat in _ast.walk(_node):
-                        if isinstance(_pat, _ast.MatchAs) and _pat.name:
-                            _note([_pat.name])
-                        elif isinstance(_pat, _ast.MatchStar) and _pat.name:
-                            _note([_pat.name])
-                        elif isinstance(_pat, _ast.MatchMapping) \
-                                and _pat.rest:
-                            _note([_pat.rest])
+                    for _case in _node.cases:
+                        for _pat in _ast.walk(_case.pattern):
+                            if isinstance(_pat, _ast.MatchAs) and _pat.name:
+                                _note([_pat.name])
+                            elif isinstance(_pat, _ast.MatchStar) \
+                                    and _pat.name:
+                                _note([_pat.name])
+                            elif isinstance(_pat, _ast.MatchMapping) \
+                                    and _pat.rest:
+                                _note([_pat.rest])
                 _stack.extend(_ast.iter_child_nodes(_node))
 
         _collect(_tree.body)
