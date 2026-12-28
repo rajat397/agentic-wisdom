@@ -339,14 +339,38 @@ def test_ts_adapter_argv_accepted_by_cli_parsers():
     assert len(_re_toks) == 6
     assert re.sub(r"\s+", "", _re_toks[5]) == \
         '...ids.flatMap((d)=>["--datom",d])'
-    # Exact safety lines (R135 F3) + honest compaction claim (R135 F4).
-    assert r"split(/\r\n|\r|\n|\u2028|\u2029|\u0085/)" in _src
-    assert "_lc >= 0xd800 && _lc <= 0xdbff" in _src
-    assert "text.charCodeAt(text.length - 1)" in _src
-    assert "text.slice(0, -1)" in _src
+    # Segment-scoped flow pins (R136 F1-F4): presence is not wiring.
+    _dem_seg = _src[_src.index("function demarcate"):
+                    _src.index("function log(")]
+    assert r"split(/\r\n|\r|\n|\u2028|\u2029|\u0085/)" in _dem_seg
+    _tool_seg = _src[_src.index('"tool.execute.after"'):]
+    _pos = [_tool_seg.index(_s) for _s in
+            ("text.charCodeAt(text.length - 1)",
+             "_lc >= 0xd800 && _lc <= 0xdbff",
+             "text.slice(0, -1)")]
+    assert _pos == sorted(_pos)
     assert 'return _res?.status === "ok"' in _src
-    assert 'const _ok = checkpoint(directory, input.sessionID, "pre_compact")' in _src
-    assert "FAILED; include the state explicitly" in _src
+    _comp_seg = _src[_src.index('"experimental.session.compacting"'):
+                     _src.index('"tool.execute.before"')]
+    assert re.search(
+        r'const _ok = checkpoint\(directory, input\.sessionID, "pre_compact"\)'
+        r'.*?push\(_ok\s*\?\s*"wisdom: task state was checkpointed[^"]*"'
+        r'\s*:\s*"wisdom: checkpoint of task state before compaction FAILED',
+        _comp_seg, re.S)
+    # Param-reassignment + import/tamper surface (R136 F3).
+    assert not re.search(r"\b(directory|sessionID|op)\s*=[^=]", _call_seg)
+    assert 'import { execFileSync } from "node:child_process"' in _src
+    for _bad in ("prototype", "eval(", "Function(", "globalThis",
+                 "defineProperty"):
+        assert _bad not in _src
+    # recordExposure dataflow census (R136 F4).
+    _rec_seg = _src[_src.index("function recordExposure"):
+                    _src.index("function primeBrief")]
+    assert len(re.findall(r"\bids\b", _rec_seg)) == 3
+    assert not re.search(r"\b(ids|directory|sessionID)\s*=[^=]", _rec_seg)
+    for _m in ("splice", "push", "pop", "shift", "unshift", "sort",
+               "reverse"):
+        assert f"ids.{_m}(" not in _rec_seg
     _parser_obj.parse_args(
         ["record-exposure", "--project", "/tmp/proj",
          "--session", "session:t", "--datom", "datom:x"])
