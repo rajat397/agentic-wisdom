@@ -9330,8 +9330,14 @@ def test_mcp_export_cache_blob_type_toggle(project):
     assert _bname in _first["blobs"]
     _blob.unlink()
     _blob.mkdir()
-    _second = _json.loads(_read_resource(log, _uri)["text"])
-    assert _bname not in _second["blobs"]
+    # Directory in place of the blob file: export refuses (R90 F4)
+    import pytest
+
+    from wisdom.errors import WisdomError
+
+    with pytest.raises(WisdomError) as ei:
+        _read_resource(log, _uri)
+    assert ei.value.code == "WISDOM_E_STORAGE"
     log.close()
 
 
