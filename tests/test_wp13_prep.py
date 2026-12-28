@@ -11243,3 +11243,151 @@ def test_profiles_wisdom_as_file_storage(project):
     with pytest.raises(WisdomError) as ei:
         install_profile(str(project), "wisdom-min")
     assert ei.value.code == "WISDOM_E_STORAGE"
+
+
+def test_export_perblob_dir_preflight_preserves_prior(project, tmp_path):
+    """Dir planted at dest blob path: STORAGE, prior export intact (R94 F1)."""
+    import shutil as _sh
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, handoff
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "export fact"}]}, now=NOW)
+    _h = handoff(log, {**_valid_env("h1"), "task": "blob seed brief",
+                       "parent_session": "session:parent",
+                       "child": {"agent_role": "worker"}, "state": {},
+                       "decisions": [], "evidence": [], "next_move": "go",
+                       "open_questions": [], "budget": {"max_tokens": 1500}},
+                 now=NOW)
+    _bname = _h["artifact_ref"].split("sha256:")[1]
+    out = tmp_path / "out"
+    export_log(log, str(out))
+    _prior_log = (out / "log.jsonl").read_bytes()
+    _prior_manifest = (out / "manifest.json").read_bytes()
+    _dest_blob = out / "blobs" / "sha256" / _bname
+    _dest_blob.unlink()
+    _dest_blob.mkdir()
+    checkpoint(log, {**_valid_env("seed2"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:y",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "changed fact"}]}, now=NOW)
+    with pytest.raises(WisdomError) as ei:
+        export_log(log, str(out))
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    assert (out / "log.jsonl").read_bytes() == _prior_log
+    assert (out / "manifest.json").read_bytes() == _prior_manifest
+    log.close()
+
+
+def test_import_perblob_dir_no_bind(project, tmp_path):
+    """Dir planted at import dest blob path: refuse before append (R94 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, handoff
+    from wisdom.portability import export_log, import_export
+    from wisdom.txlog import TxLog
+
+    src = TxLog.open(project / "src")
+    checkpoint(src, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "import fact"}]}, now=NOW)
+    _h = handoff(src, {**_valid_env("h1"), "task": "blob seed brief",
+                       "parent_session": "session:parent",
+                       "child": {"agent_role": "worker"}, "state": {},
+                       "decisions": [], "evidence": [], "next_move": "go",
+                       "open_questions": [], "budget": {"max_tokens": 1500}},
+                 now=NOW)
+    _bname = _h["artifact_ref"].split("sha256:")[1]
+    out = tmp_path / "exp"
+    export_log(src, str(out))
+    src.close()
+    dst = TxLog.open(project)
+    _head = dst.head()
+    (_dest := project / ".wisdom" / "blobs" / "sha256" / _bname).parent.mkdir(parents=True, exist_ok=True)
+    _dest.mkdir()
+    with pytest.raises(WisdomError) as ei:
+        import_export(dst, str(out), role="owner", principal="user:o",
+                      session="session:imp", now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    assert dst.head() == _head
+    assert dst.get_meta("project_id") is None
+    dst.close()
+
+
+def test_verify_symlinked_blobs_root_mismatch(tmp_path):
+    """Symlinked blobs root in export: verify ok=False (R94 F3)."""
+    from wisdom.portability import verify_export
+
+    out = tmp_path / "exp"
+    (out / "blobs" / "sha256").mkdir(parents=True)
+    (out / "manifest.json").write_text(
+        '{"project_id":"project:x","log_head":"GENESIS"'
+        + ',"tx_count":0,"schema_versions":["1"],'
+        '"tokenizer":"approx:chars/4","blobs":[],"legal_holds":[]}')
+    (out / "log.jsonl").write_text("")
+    import shutil as _sh
+    _ext = tmp_path / "ext-blobs"
+    (_ext / "sha256").mkdir(parents=True)
+    _sh.rmtree(out / "blobs")
+    (out / "blobs").symlink_to(_ext, target_is_directory=True)
+    assert verify_export(str(out))["ok"] is False
+
+
+def test_mcp_sig_non_dir_blobs_marker(project, tmp_path):
+    """Primed-empty cache: planted blobs-as-file rotates signature (R94 F4)."""
+    from wisdom.mcp_server import _EXPORT_CACHE, _read_resource
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "sig fact"}]}, now=NOW)
+    _pid = log.get_meta("project_id")
+    _uri = f"wisdom://{_pid}/export/head"
+    _read_resource(log, _uri)
+    (project / ".wisdom" / "blobs").write_text("not a dir")
+    # Signature changed -> cache miss -> fresh export refuses typed
+    # (pre-fix: stale cached manifest served silently).
+    import pytest
+
+    from wisdom.errors import WisdomError
+
+    with pytest.raises(WisdomError) as ei:
+        _read_resource(log, _uri)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_profiles_wisdom_as_file_storage(project):
+    """install_profile with .wisdom-as-file: typed STORAGE (R94 F5)."""
+    import shutil as _sh
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.profiles import install_profile
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+    _sh.rmtree(project / ".wisdom")
+    (project / ".wisdom").write_text("not a dir")
+    with pytest.raises(WisdomError) as ei:
+        install_profile(str(project), "wisdom-min")
+    assert ei.value.code == "WISDOM_E_STORAGE"

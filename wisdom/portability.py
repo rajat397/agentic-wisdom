@@ -216,6 +216,16 @@ def _validate_datom(d, redact_refs=None):
 
 def _blob_names(out):
     blob_dir = Path(out) / "blobs" / "sha256"
+    import stat as _stat_v
+
+    for _comp in (blob_dir.parent, blob_dir):
+        try:
+            _cmode = _comp.lstat().st_mode
+        except OSError:
+            continue
+        if _stat_v.S_ISLNK(_cmode):
+            raise WisdomError(
+                STORAGE, "symlinked blobs directory in export")
     if not blob_dir.exists():
         _root = blob_dir.parent
         try:
@@ -632,6 +642,43 @@ def export_log(log, out_dir):
                     f"corrupt tx envelope in export: {err}") from err
             _prev_expected = digest
             _expected_seq += 1
+        # Dest preflight (R94 F1): dir/digest refusals BEFORE log write so
+        # a refused re-export never destroys the prior good artifact.
+        _keep_blobs_pf = set()
+        for _ln in lines:
+            for _d in json.loads(_ln)["datoms"]:
+                _stack = [_d.get("v")]
+                while _stack:
+                    _o = _stack.pop()
+                    if isinstance(_o, str):
+                        _m = re.fullmatch(r"blob:sha256:([0-9a-f]{64})", _o)
+                        if _m:
+                            _keep_blobs_pf.add(_m.group(1))
+                    elif isinstance(_o, dict):
+                        _stack.extend(_o.values())
+                    elif isinstance(_o, list):
+                        _stack.extend(_o)
+        _planned_blobs = [n for n in sorted(_snap_blobs)
+                          if not (n in _ref_all and n not in _keep_blobs_pf)]
+        _clear_dest_dir(out / "blobs")
+        _dest_blobs_pf = out / "blobs" / "sha256"
+        _clear_dest_dir(_dest_blobs_pf)
+        _clear_dest_file(out / "log.jsonl")
+        _clear_dest_file(out / "manifest.json")
+        _blob_src_pf = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256"
+        for _name in _planned_blobs:
+            _clear_dest_file(_dest_blobs_pf / _name)
+            _sb = _read_regular_bytes(_blob_src_pf / _name)
+            if hashlib.sha256(_sb).hexdigest() != _name:
+                raise WisdomError(
+                    STORAGE, f"source blob {_name} content digest mismatch")
+        if _dest_blobs_pf.is_dir():
+            for _entry in list(_dest_blobs_pf.iterdir()):
+                if _entry.name not in _planned_blobs \
+                        and _entry.is_dir() and not _entry.is_symlink():
+                    raise WisdomError(
+                        STORAGE,
+                        f"stale blob dest is a directory: {_entry}")
         _log_dest = out / "log.jsonl"
         _clear_dest_file(_log_dest)
         _log_dest.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
@@ -1023,6 +1070,21 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
                 and not _comp.is_dir():
             raise WisdomError(
                 STORAGE, "import dest blobs path is not a directory")
+    # Per-blob dest preflight (R94 F2): directory planted at a blob dest
+    # refuses before any append/bind (manifest list is verify-pinned).
+    import stat as _stat_pf
+
+    for _bname in (manifest.get("blobs") or []):
+        if not isinstance(_bname, str):
+            continue
+        _bp = _dest_blobs / "sha256" / _bname
+        try:
+            _bmode = _bp.lstat().st_mode
+        except OSError:
+            continue
+        if _stat_pf.S_ISDIR(_bmode):
+            raise WisdomError(
+                STORAGE, f"import dest blob is a directory: {_bname}")
     _lease = log.acquire_lease(f"import:{session}", ttl_seconds=30)
     imported = skipped = 0
     try:

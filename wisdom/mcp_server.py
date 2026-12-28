@@ -405,6 +405,17 @@ def _read_resource(log, uri):
                 for _part in _row:
                     _feed(_part)
             _blob_dir = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256"
+            # Non-dir blobs components change the signature (R94 F4):
+            # primed-empty caches must not mask a planted file/FIFO.
+            for _comp in (_blob_dir.parent, _blob_dir):
+                try:
+                    _cmode = _comp.lstat().st_mode
+                except OSError:
+                    continue
+                import stat as _stat_m
+
+                _feed(os.fsencode(str(_comp.name)))
+                _feed(b"dir" if _stat_m.S_ISDIR(_cmode) else b"non-dir")
             if _blob_dir.is_dir():
                 for _bp in sorted(_blob_dir.iterdir(), key=lambda q: q.name):
                     _feed(os.fsencode(_bp.name))
