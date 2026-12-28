@@ -1093,6 +1093,18 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
 
     # Dest preflight (R93 F1): blobs component damage is knowable before
     # any append — refuse before mutating/binding.
+    _wdir_imp = Path(log.project_dir) / ".wisdom"
+    try:
+        import stat as _stat_imp
+
+        if not _stat_imp.S_ISDIR(_wdir_imp.lstat().st_mode):
+            raise WisdomError(STORAGE, "refusing non-directory .wisdom")
+    except FileNotFoundError as _err:
+        raise WisdomError(
+            STORAGE, "store directory missing") from _err
+    except OSError as _err:
+        raise WisdomError(
+            STORAGE, f"store directory stat failed: {_err}") from _err
     _dest_blobs = Path(log.project_dir) / ".wisdom" / "blobs"
     for _comp in (_dest_blobs, _dest_blobs / "sha256"):
         if _comp.exists() and not _comp.is_symlink() \
@@ -1164,7 +1176,14 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
         _clear_dest_dir(_blobs_root)
         _clear_dest_dir(dest)
         dest.mkdir(parents=True, exist_ok=True)
-        for name in _blob_names(out):
+        try:
+            _import_blob_names = _blob_names(out)
+        except WisdomError:
+            raise
+        except OSError as _err:
+            raise WisdomError(
+                STORAGE, f"blob inventory failed: {_err}") from _err
+        for name in _import_blob_names:
             _bdest2 = dest / name
             _clear_dest_file(_bdest2)
             try:

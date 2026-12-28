@@ -113,7 +113,15 @@ def _read_master(key_path):
 
 def load_or_create_master(project_dir):
     """Project master key bytes; created atomically 0600 on first use."""
-    key_dir = Path(project_dir) / ".wisdom" / "keys"
+    _wdir_k = Path(project_dir) / ".wisdom"
+    try:
+        import stat as _stat_k
+
+        if not _stat_k.S_ISDIR(_wdir_k.lstat().st_mode):
+            raise ValueError("refusing non-directory .wisdom")
+    except FileNotFoundError:
+        pass
+    key_dir = _wdir_k / "keys"
     key_path = key_dir / "master.key"
     # Refuse symlinked master (known-key plant / chmod through link, R86 F6)
     if key_dir.is_symlink() or key_path.is_symlink():

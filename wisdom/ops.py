@@ -2347,6 +2347,19 @@ def handoff(log, req, now=None):
     blob = hashlib.sha256(brief.encode("utf-8")).hexdigest()
     blob_dir = log.project_dir / ".wisdom" / "blobs" / "sha256"
     _blobs_dir = blob_dir.parent
+    _wdir_h = Path(log.project_dir) / ".wisdom"
+    try:
+        import stat as _stat_h
+
+        _wmode_h = _wdir_h.lstat().st_mode
+    except FileNotFoundError as _err:
+        raise WisdomError(
+            STORAGE, "store directory missing") from _err
+    except OSError as _err:
+        raise WisdomError(
+            STORAGE, f"store directory stat failed: {_err}") from _err
+    if not _stat_h.S_ISDIR(_wmode_h):
+        raise WisdomError(STORAGE, "refusing non-directory .wisdom")
     if _blobs_dir.is_symlink():
         _blobs_dir.unlink()  # intermediate component guard (R88 F2)
     elif _blobs_dir.exists() and not _blobs_dir.is_dir():
@@ -2726,8 +2739,11 @@ def forget(log, req, now=None):
             _fp = _bdir / _h
             try:
                 _mode = _fp.lstat().st_mode
-            except OSError:
+            except FileNotFoundError:
                 continue
+            except OSError as _err:
+                raise WisdomError(
+                    STORAGE, f"blob path inaccessible: {_err}") from _err
             if _stat_r.S_ISDIR(_mode):
                 raise WisdomError(
                     STORAGE, f"blob dest is a directory: {_h}")
@@ -2806,6 +2822,21 @@ def forget(log, req, now=None):
             "held": held, "verified_at": now, "mode": mode,
             "backup_lifetime_days": _backup_days()})
 
+    # .wisdom ancestor typing (R96 F2): post-open swap to file/link
+    # must not redirect blob writes/deletes outside the store.
+    import stat as _stat_w
+
+    _wdir_f = Path(log.project_dir) / ".wisdom"
+    try:
+        _wmode = _wdir_f.lstat().st_mode
+    except FileNotFoundError as _err:
+        raise WisdomError(
+            STORAGE, "store directory missing") from _err
+    except OSError as _err:
+        raise WisdomError(
+            STORAGE, f"store directory stat failed: {_err}") from _err
+    if not _stat_w.S_ISDIR(_wmode):
+        raise WisdomError(STORAGE, "refusing non-directory .wisdom")
     if not todo and not held:
         # Idempotent repeat: heal any surviving keys (crash-window), then
         # re-verify rather than silently reporting success.
@@ -2816,6 +2847,10 @@ def forget(log, req, now=None):
                     log.destroy_key(_tid)
             # Heal orphaned blob files (crash-window / prior post-commit
             # refusal): unlink now-unreferenced refs (R95 F1).
+            _bdir_h = Path(log.project_dir) / ".wisdom" / "blobs"
+            if _bdir_h.is_symlink() or (_bdir_h / "sha256").is_symlink():
+                raise WisdomError(
+                    STORAGE, "refusing symlinked blobs directory in heal")
             _refs_ex = set()
             for _tid2, _content2, _, _ in _loaded_existing:
                 _refs_ex |= _blob_refs(_content2.get("v"))
@@ -2825,12 +2860,21 @@ def forget(log, req, now=None):
                 _rt = _load_datoms(log, [_rid2])
                 _rv = _rt[0][1].get("v") if _rt else None
                 if isinstance(_rv, dict):
-                    for _h in _rv.get("blob_refs") or []:
-                        if isinstance(_h, str) and \
-                                re.fullmatch(r"[0-9a-f]{64}", _h):
+                    _br = _rv.get("blob_refs")
+                    if _br is not None and (not isinstance(_br, list)
+                                            or not all(
+                                                isinstance(x, str) for x in _br)):
+                        raise WisdomError(
+                            STORAGE, "corrupt redact blob_refs shape")
+                    for _h in _br or []:
+                        _m2 = re.fullmatch(r"blob:sha256:([0-9a-f]{64})", _h)
+                        if re.fullmatch(r"[0-9a-f]{64}", _h):
                             _refs_ex.add(_h)
+                        elif _m2:
+                            _refs_ex.add(_m2.group(1))
                         else:
-                            _refs_ex |= _blob_refs(_h)
+                            raise WisdomError(
+                                STORAGE, "corrupt redact blob_refs entry")
             _rem_ex = _remaining_blob_refs(set(existing))
             _todo_unlink = _refs_ex - _rem_ex
             _refuse_blob_dirs(_todo_unlink)

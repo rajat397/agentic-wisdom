@@ -11483,3 +11483,114 @@ def test_export_wisdom_as_file_postopen_storage(project, tmp_path):
         (project / ".wisdom").unlink()
         _sh.move(str(_save), str(project / ".wisdom"))
         log.close()
+
+
+def test_forget_heal_symlinked_blobs_refused(project, tmp_path):
+    """Heal retry under symlinked blobs: STORAGE, victim intact (R96 F1)."""
+    import shutil as _sh
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import forget
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    ids = _two_blob_setup(log)
+    _req = {**_valid_env("f1"), "mode": "shred",
+            "reason_code": "user_request",
+            "authorization": {"principal": "user:o", "role": "owner"},
+            "selectors": {"datom_ids": ids}}
+    forget(log, dict(_req), now=NOW)
+    _victim = tmp_path / "victim-blobs"
+    (_victim / "sha256").mkdir(parents=True)
+    (_victim / "sha256" / ("aa" * 32)).write_bytes(b"victim")
+    _sh.rmtree(project / ".wisdom" / "blobs", ignore_errors=True)
+    (project / ".wisdom" / "blobs").symlink_to(_victim, target_is_directory=True)
+    with pytest.raises(WisdomError) as ei:
+        forget(log, {**_req, "idempotency_key": "key-f2-xxxxxxxx"}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    assert (_victim / "sha256" / ("aa" * 32)).read_bytes() == b"victim"
+    log.close()
+
+
+def test_forget_redact_blob_dir_preflight_no_append(project, tmp_path):
+    """Redact branch: dir at blob path refuses pre-append (R96 F5a)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import forget
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    ids = _two_blob_setup(log)
+    _head = log.head()
+    _bdir = project / ".wisdom" / "blobs" / "sha256"
+    _bdir.mkdir(parents=True, exist_ok=True)
+    (_bdir / ("aa" * 32)).mkdir()
+    with pytest.raises(WisdomError) as ei:
+        forget(log, {**_valid_env("f1"), "mode": "redact",
+                     "reason_code": "user_request",
+                     "authorization": {"principal": "user:o", "role": "owner"},
+                     "selectors": {"datom_ids": ids}}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    assert log.head() == _head
+    log.close()
+
+
+def test_forget_shred_blobs_as_file_preflight(project, tmp_path):
+    """blobs-as-file: shred refuses pre-append, head unchanged (R96 F3)."""
+    import shutil as _sh
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import forget
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    ids = _two_blob_setup(log)
+    _head = log.head()
+    _sh.rmtree(project / ".wisdom" / "blobs", ignore_errors=True)
+    (project / ".wisdom" / "blobs").write_text("not a dir")
+    with pytest.raises(WisdomError) as ei:
+        forget(log, {**_valid_env("f1"), "mode": "shred",
+                     "reason_code": "user_request",
+                     "authorization": {"principal": "user:o", "role": "owner"},
+                     "selectors": {"datom_ids": ids}}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    assert log.head() == _head
+    log.close()
+
+
+def test_mcp_sig_wisdom_swap_marker(project, tmp_path):
+    """.wisdom swapped to file post-open: sig miss -> STORAGE (R96 F5c)."""
+    import shutil as _sh
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.mcp_server import _read_resource
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "sig fact"}]}, now=NOW)
+    _pid = log.get_meta("project_id")
+    _uri = f"wisdom://{_pid}/export/head"
+    _read_resource(log, _uri)  # prime
+    _save = tmp_path / "wisdom-save"
+    _sh.move(str(project / ".wisdom"), str(_save))
+    (project / ".wisdom").write_text("not a dir")
+    try:
+        with pytest.raises(WisdomError) as ei:
+            _read_resource(log, _uri)
+        assert ei.value.code == "WISDOM_E_STORAGE"
+    finally:
+        (project / ".wisdom").unlink()
+        _sh.move(str(_save), str(project / ".wisdom"))
+        log.close()
