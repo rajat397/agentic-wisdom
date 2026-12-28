@@ -406,10 +406,13 @@ def load_scenario_jsonl(path):
             if not isinstance(obj["ground_truth"], dict):
                 raise ValueError("ground_truth must be an object")
             ground_truth.update(obj["ground_truth"])
+            if not any(k in obj for k in
+                       ("checkpoint", "recall", "commit", "handoff")):
+                continue
         elif "name" in obj and "steps" not in obj and len(obj) == 1:
             name = obj["name"]
-        else:
-            steps.append(obj)
+            continue
+        steps.append(obj)
     return {"name": name, "steps": steps, "ground_truth": ground_truth}
 
 

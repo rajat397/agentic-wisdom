@@ -24,21 +24,27 @@ def spec_ids(root):
     """C-IDs declared in <root>/docs/09-protocol-spec.md section 15."""
     text = _read_regular(Path(root) / "docs" / "09-protocol-spec.md")
     section15 = text.split("## 15. Conformance")[1].split("## 16.")[0]
-    return sorted(set(re.findall(r"\*\*(C-\d+[a-z]?)\b", section15)))
+    return sorted(set(re.findall(r"\*\*(C-\d+[a-z]*)\b", section15)))
 
 
 def test_names(root, problems=None):
     """Test function names under <root>/tests; unreadable files become
     problems (when a list is passed) instead of raising (R12 F4)."""
+    import ast as _ast
+
     names = set()
     for path in (Path(root) / "tests").glob("test_*.py"):
         try:
             text = _read_regular(path)
-        except (OSError, UnicodeDecodeError) as err:
+            _tree = _ast.parse(text)
+        except (OSError, UnicodeDecodeError, SyntaxError) as err:
             if problems is not None:
                 problems.append(f"unreadable test file {path.name}: {err}")
             continue
-        names.update(re.findall(r"def (test_[a-z_0-9]+)", text))
+        for _node in _tree.body:
+            if isinstance(_node, (_ast.FunctionDef, _ast.AsyncFunctionDef)) \
+                    and _node.name.startswith("test_"):
+                names.add(_node.name)
     return names
 
 

@@ -12586,3 +12586,52 @@ def test_cli_endorse_empty_class_typed(tmp_path):
     _log = TxLog.open(_bdir)
     assert _log.head() == _head
     _log.close()
+
+
+def test_bench_jsonl_mixed_ground_truth_step(tmp_path):
+    """Mixed ground_truth+checkpoint line: step kept, gt merged (R111 F1)."""
+    import json as _json
+
+    from wisdom.bench.metrics import load_scenario_jsonl
+
+    f = tmp_path / "s.jsonl"
+    f.write_text(_json.dumps(
+        {"checkpoint": {"channel": "user_message",
+                        "observations": [{"e": "fact:x",
+                                          "a": "wisdom.fact.claim",
+                                          "v": "x fact"}]},
+         "ground_truth": {"k": [1, 2]}}) + "\n")
+    _loaded = load_scenario_jsonl(str(f))
+    assert len(_loaded["steps"]) == 1
+    assert "checkpoint" in _loaded["steps"][0]
+    assert _loaded["ground_truth"] == {"k": [1, 2]}
+
+
+def test_conformance_spec_ids_multiletter(tmp_path):
+    """**C-999ab** is extracted (no silent miss) (R111 F2)."""
+    from wisdom.conformance import spec_ids
+
+    root = tmp_path / "root"
+    (root / "docs").mkdir(parents=True)
+    (root / "docs" / "09-protocol-spec.md").write_text(
+        "## 15. Conformance\n- **C-999ab** Foo.\n- **C-1** Bar.\n"
+        "## 16. Epilogue\n")
+    assert spec_ids(root) == ["C-1", "C-999ab"]
+
+
+def test_conformance_test_names_ast(tmp_path):
+    """Commented-out def does not register as a test (R111 F3)."""
+    from wisdom.conformance import test_names
+
+    root = tmp_path / "root"
+    (root / "tests").mkdir(parents=True)
+    (root / "tests" / "test_a.py").write_text(
+        "# def test_fake():\n"
+        "def test_real():\n"
+        "    pass\n"
+        "def _helper():\n"
+        "    def test_nested():\n"
+        "        pass\n")
+    _probs = []
+    assert test_names(root, _probs) == {"test_real"}
+    assert _probs == []

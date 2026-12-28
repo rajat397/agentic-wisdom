@@ -2666,3 +2666,7 @@ Correction (same day): first full-suite run at ad852d4 flaked test_perf_p95_stru
 ## Round 110 (PASS, 0 findings)
 
 Re-review of `f06036d` (843 tests): PASS, zero findings. R109 fixes verified (CLI endorse --class "" reaches ops INVALID gate pre-append with head unchanged; measure since="" pin completes the bad-tuple census). Full falsy-coalesce census re-run clean: every explicit-empty disposition is typed-reject, omitted-only fallback, or recorded benign/coherent-empty (ingest limit=0 defined semantics, recall cursor "" fresh-page restart, owner "" fail-closed at wisdom gates, source_ref ""→None denial-direction). No code change this round.
+
+## Round 111 (PARTIAL, 0 P0/P1/P2 — 3 P3)
+
+Re-review of `d0411d3` (843 tests): PARTIAL on three checker-integrity P3s; all hunt targets otherwise clean (scope secret screening structural paths verified closed, channel fail-closed defaults, TS lifecycle fail-open traces, bench last-target guards, measure aggregates post-parity, auditor identity/date edges). Fixes: bench JSONL loader no longer drops a step sharing a line with ground_truth (mixed lines append the step after merging ground truth; pure ground_truth/name lines unchanged); conformance spec-ID regex widened to multi-letter suffixes (C-999ab-class IDs can no longer silently miss unmapped detection); conformance test_names now AST-based top-level collection (commented-out or nested defs no longer register as mapped tests; syntax errors degrade to problems). Tests: +3. Full suite: 846 passed.
