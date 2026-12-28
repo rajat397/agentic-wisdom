@@ -90,6 +90,8 @@ def _read_master(key_path):
             raise ValueError("non-regular master key file")
     except FileNotFoundError:
         pass
+    except OSError as err:
+        raise ValueError(f"master key stat failed: {err}") from err
     for _ in range(40):
         try:
             text = key_path.read_text(encoding="utf-8").strip()

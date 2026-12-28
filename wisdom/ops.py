@@ -2370,7 +2370,11 @@ def handoff(log, req, now=None):
     elif blob_dir.exists() and not blob_dir.is_dir():
         raise WisdomError(
             STORAGE, "handoff blob dir path is not a directory")
-    blob_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        blob_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as _err:
+        raise WisdomError(
+            STORAGE, f"handoff blob dir failed: {_err}") from _err
     blob_path = blob_dir / blob
     if blob_path.is_symlink():
         blob_path.unlink()  # dangling link: replace, never write through (R87 F2)
@@ -2386,7 +2390,11 @@ def handoff(log, req, now=None):
             raise WisdomError(
                 STORAGE, "handoff blob content digest mismatch")
     else:
-        blob_path.write_text(brief, encoding="utf-8")
+        try:
+            blob_path.write_text(brief, encoding="utf-8")
+        except OSError as _err:
+            raise WisdomError(
+                STORAGE, f"handoff blob write failed: {_err}") from _err
     return {
         "handoff_id": f"handoff:{blob[:16]}",
         "artifact_ref": f"blob:sha256:{blob}",

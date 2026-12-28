@@ -11594,3 +11594,148 @@ def test_mcp_sig_wisdom_swap_marker(project, tmp_path):
         (project / ".wisdom").unlink()
         _sh.move(str(_save), str(project / ".wisdom"))
         log.close()
+
+
+def test_export_blobs_eacces_storage(project, tmp_path):
+    """chmod-000 blobs intermediate: STORAGE not false-ok (R97 F1)."""
+    import os as _os
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, handoff
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "export fact"}]}, now=NOW)
+    handoff(log, {**_valid_env("h1"), "task": "blob seed brief",
+                  "parent_session": "session:parent",
+                  "child": {"agent_role": "worker"}, "state": {},
+                  "decisions": [], "evidence": [], "next_move": "go",
+                  "open_questions": [], "budget": {"max_tokens": 1500}},
+            now=NOW)
+    _broot = project / ".wisdom" / "blobs"
+    _os.chmod(_broot, 0o000)
+    try:
+        with pytest.raises(WisdomError) as ei:
+            export_log(log, str(tmp_path / "out"))
+        assert ei.value.code == "WISDOM_E_STORAGE"
+    finally:
+        _os.chmod(_broot, 0o755)
+        log.close()
+
+
+def test_import_dest_eacces_no_bind(project, tmp_path):
+    """chmod-000 dest sha256: import STORAGE pre-append (R97 F2)."""
+    import os as _os
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, handoff
+    from wisdom.portability import export_log, import_export
+    from wisdom.txlog import TxLog
+
+    src = TxLog.open(project / "src")
+    checkpoint(src, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "import fact"}]}, now=NOW)
+    handoff(src, {**_valid_env("h1"), "task": "blob seed brief",
+                  "parent_session": "session:parent",
+                  "child": {"agent_role": "worker"}, "state": {},
+                  "decisions": [], "evidence": [], "next_move": "go",
+                  "open_questions": [], "budget": {"max_tokens": 1500}},
+            now=NOW)
+    out = tmp_path / "exp"
+    export_log(src, str(out))
+    src.close()
+    dst = TxLog.open(project)
+    _head = dst.head()
+    _sha = project / ".wisdom" / "blobs" / "sha256"
+    _sha.mkdir(parents=True, exist_ok=True)
+    _os.chmod(_sha, 0o000)
+    try:
+        with pytest.raises(WisdomError) as ei:
+            import_export(dst, str(out), role="owner", principal="user:o",
+                          session="session:imp", now=NOW)
+        assert ei.value.code == "WISDOM_E_STORAGE"
+        assert dst.head() == _head
+        assert dst.get_meta("project_id") is None
+    finally:
+        _os.chmod(_sha, 0o755)
+        dst.close()
+
+
+def test_forget_expire_wisdom_swap_refused(project, tmp_path):
+    """Expire forget under swapped .wisdom-as-file: STORAGE (R97 F3)."""
+    import shutil as _sh
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, forget
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "x fact"}]}, now=NOW)
+    _save = tmp_path / "wisdom-save"
+    _sh.move(str(project / ".wisdom"), str(_save))
+    (project / ".wisdom").write_text("not a dir")
+    try:
+        with pytest.raises(WisdomError) as ei:
+            forget(log, {**_valid_env("f1"), "mode": "expire",
+                         "reason_code": "user_request",
+                         "authorization": {"principal": "user:o",
+                                           "role": "owner"},
+                         "selectors": {"datom_ids": s["accepted"]}},
+                   now=NOW)
+        assert ei.value.code == "WISDOM_E_STORAGE"
+    finally:
+        (project / ".wisdom").unlink()
+        _sh.move(str(_save), str(project / ".wisdom"))
+        log.close()
+
+
+def test_handoff_wisdom_as_file_storage(project, tmp_path):
+    """Handoff with .wisdom-as-file: typed STORAGE (R97 F3)."""
+    import shutil as _sh
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, handoff
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "x fact"}]}, now=NOW)
+    _save = tmp_path / "wisdom-save"
+    _sh.move(str(project / ".wisdom"), str(_save))
+    (project / ".wisdom").write_text("not a dir")
+    try:
+        with pytest.raises(WisdomError) as ei:
+            handoff(log, {**_valid_env("h1"), "task": "blob seed brief",
+                          "parent_session": "session:parent",
+                          "child": {"agent_role": "worker"}, "state": {},
+                          "decisions": [], "evidence": [], "next_move": "go",
+                          "open_questions": [], "budget": {"max_tokens": 1500}},
+                    now=NOW)
+        assert ei.value.code == "WISDOM_E_STORAGE"
+    finally:
+        (project / ".wisdom").unlink()
+        _sh.move(str(_save), str(project / ".wisdom"))
+        log.close()

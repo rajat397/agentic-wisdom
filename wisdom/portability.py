@@ -281,12 +281,19 @@ def export_log(log, out_dir):
             raise WisdomError(
                 STORAGE, "source .wisdom is not a directory")
         _blobs_root_src = _blob_src0.parent
-        if _blobs_root_src.exists() and not _blobs_root_src.is_dir():
-            raise WisdomError(
-                STORAGE, "source blobs path is not a directory")
-        if _blob_src0.exists() and not _blob_src0.is_dir():
-            raise WisdomError(
-                STORAGE, "source blobs/sha256 path is not a directory")
+        for _comp in (_blobs_root_src, _blob_src0):
+            try:
+                _cmode = _comp.lstat().st_mode
+            except FileNotFoundError:
+                if _comp is _blob_src0:
+                    break
+                continue
+            except OSError as err:
+                raise WisdomError(
+                    STORAGE, f"source blobs stat failed: {err}") from err
+            if not _stat_src.S_ISDIR(_cmode):
+                raise WisdomError(
+                    STORAGE, "source blobs path is not a directory")
         if _blob_src0.parent.is_symlink() or _blob_src0.is_symlink():
             raise WisdomError(
                 STORAGE, "refusing symlinked source blobs directory")
@@ -305,7 +312,11 @@ def export_log(log, out_dir):
         elif out.exists() and not out.is_dir():
             raise WisdomError(
                 STORAGE, "export out path is not a directory")
-        out.mkdir(parents=True, exist_ok=True)
+        try:
+            out.mkdir(parents=True, exist_ok=True)
+        except OSError as _err:
+            raise WisdomError(
+                STORAGE, f"export out dir failed: {_err}") from _err
         # Dest preflight (R93 F3): clear/refuse dest blob dirs BEFORE the
         # log write so a refusal never destroys a prior good export.
         _clear_dest_dir(out / "blobs")
@@ -760,7 +771,11 @@ def export_log(log, out_dir):
                         raise WisdomError(
                             STORAGE,
                             f"stale blob dest is a directory: {_entry}")
-                    _entry.unlink()
+                    try:
+                        _entry.unlink()
+                    except OSError as _err:
+                        raise WisdomError(
+                            STORAGE, f"stale blob purge failed: {_err}") from _err
         _mdest = out / "manifest.json"
         _clear_dest_file(_mdest)
         _mdest.write_text(json.dumps({
@@ -1106,9 +1121,18 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
         raise WisdomError(
             STORAGE, f"store directory stat failed: {_err}") from _err
     _dest_blobs = Path(log.project_dir) / ".wisdom" / "blobs"
+    import stat as _stat_ic
+
     for _comp in (_dest_blobs, _dest_blobs / "sha256"):
-        if _comp.exists() and not _comp.is_symlink() \
-                and not _comp.is_dir():
+        try:
+            _cmode_ic = _comp.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        except OSError as _err:
+            raise WisdomError(
+                STORAGE, f"import dest stat failed: {_err}") from _err
+        if not _stat_ic.S_ISLNK(_cmode_ic) \
+                and not _stat_ic.S_ISDIR(_cmode_ic):
             raise WisdomError(
                 STORAGE, "import dest blobs path is not a directory")
     # Per-blob dest preflight (R94 F2): directory planted at a blob dest
@@ -1121,8 +1145,11 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
         _bp = _dest_blobs / "sha256" / _bname
         try:
             _bmode = _bp.lstat().st_mode
-        except OSError:
+        except FileNotFoundError:
             continue
+        except OSError as _err:
+            raise WisdomError(
+                STORAGE, f"import dest blob stat failed: {_err}") from _err
         if _stat_pf.S_ISDIR(_bmode):
             raise WisdomError(
                 STORAGE, f"import dest blob is a directory: {_bname}")

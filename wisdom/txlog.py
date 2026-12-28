@@ -370,12 +370,16 @@ class TxLog:
                                        and not _side.is_file()):
                 raise WisdomError(
                     STORAGE, f"refusing non-regular db sidecar {_suffix}")
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(self.db_path)
-        self.conn.execute("PRAGMA journal_mode=WAL")
-        self.conn.execute("PRAGMA synchronous=FULL")
-        self.conn.execute("PRAGMA busy_timeout=5000")
-        self.conn.execute("PRAGMA secure_delete=ON")
+        try:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            self.conn = sqlite3.connect(self.db_path)
+            self.conn.execute("PRAGMA journal_mode=WAL")
+            self.conn.execute("PRAGMA synchronous=FULL")
+            self.conn.execute("PRAGMA busy_timeout=5000")
+            self.conn.execute("PRAGMA secure_delete=ON")
+        except OSError as err:
+            raise WisdomError(
+                STORAGE, f"cannot open log store: {err}") from err
 
     def _master_key(self):
         if getattr(self, "_master", None) is None:
