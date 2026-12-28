@@ -11667,6 +11667,127 @@ def test_forget_mixed_existing_corrupt_refs_refused_preappend(project):
     log.close()
 
 
+def test_forget_empty_shredded_heal_symlinked_blobs_refused(project, tmp_path):
+    """Empty-shredded heal under symlinked blobs: STORAGE, victim intact (R128 F1)."""
+    import shutil as _sh
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import forget
+
+    log, _req, _bdir, _cid = _mixed_heal_setup(project)
+    log.destroy_key(_cid)
+    _head = log.head()
+    _victim = tmp_path / "victim-blobs"
+    (_victim / "sha256").mkdir(parents=True)
+    (_victim / "sha256" / ("aa" * 32)).write_bytes(b"victim")
+    _sh.rmtree(project / ".wisdom" / "blobs", ignore_errors=True)
+    (project / ".wisdom" / "blobs").symlink_to(_victim, target_is_directory=True)
+    with pytest.raises(WisdomError) as ei:
+        forget(log, {**_req, "idempotency_key": "key-e1-xxxxxxxx",
+                     "selectors": {"datom_ids": [_req["selectors"]["datom_ids"][0], _cid]}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    assert "symlinked" in str(ei.value)
+    assert log.head() == _head
+    assert (_victim / "sha256" / ("aa" * 32)).read_bytes() == b"victim"
+    log.close()
+
+
+def test_forget_empty_shredded_heal_receipt_honest(project):
+    """Empty-shredded heal: receipt carries count + existing ids (R128 F2)."""
+    from wisdom.ops import forget
+
+    log, _req, _bdir, _cid = _mixed_heal_setup(project)
+    log.destroy_key(_cid)
+    _res = forget(log, {**_req, "idempotency_key": "key-e2-xxxxxxxx",
+                        "selectors": {"datom_ids": [_req["selectors"]["datom_ids"][0], _cid]}},
+                  now=NOW)
+    assert _res["status"] == "partial"
+    assert _res["blobs_shredded"] >= 1
+    assert _req["selectors"]["datom_ids"][0] in _res["targets"]
+    assert _res["redaction_ids"]
+    assert not (_bdir / ("aa" * 32)).exists()
+    log.close()
+
+
+def test_forget_mixed_redact_heals_orphan(project):
+    """Mixed redact existing+todo: existing orphan unlinked (R128 F3)."""
+    from wisdom.ops import forget
+
+    log, _req, _bdir, _cid = _mixed_heal_setup(project)
+    _res = forget(log, {**_req, "mode": "redact",
+                        "idempotency_key": "key-r1-xxxxxxxx",
+                        "selectors": {"datom_ids": [_req["selectors"]["datom_ids"][0], _cid]}},
+                  now=NOW)
+    assert _res["status"] == "ok"
+    assert not (_bdir / ("aa" * 32)).exists()
+    log.close()
+
+
+def test_forget_mixed_redact_corrupt_refs_refused(project):
+    """Mixed redact corrupt existing refs: STORAGE, head unchanged (R128 F3)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import forget
+
+    log, _req, _bdir, _cid = _mixed_heal_setup(
+        project, lambda c: c["v"].__setitem__("blob_refs", None))
+    _head = log.head()
+    with pytest.raises(WisdomError) as ei:
+        forget(log, {**_req, "mode": "redact",
+                     "idempotency_key": "key-r2-xxxxxxxx",
+                     "selectors": {"datom_ids": [_req["selectors"]["datom_ids"][0], _cid]}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    assert "corrupt redact blob_refs shape" in str(ei.value)
+    assert log.head() == _head
+    log.close()
+
+
+def test_forget_mixed_garbage_entry_refused(project):
+    """Mixed shred garbage blob_refs entry: STORAGE entry, head unchanged (R128 F3)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import forget
+
+    log, _req, _bdir, _cid = _mixed_heal_setup(
+        project, lambda c: c["v"].__setitem__("blob_refs", ["not-hex"]))
+    _head = log.head()
+    with pytest.raises(WisdomError) as ei:
+        forget(log, {**_req, "idempotency_key": "key-g1-xxxxxxxx",
+                     "selectors": {"datom_ids": [_req["selectors"]["datom_ids"][0], _cid]}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    assert "corrupt redact blob_refs entry" in str(ei.value)
+    assert log.head() == _head
+    log.close()
+
+
+def test_forget_mixed_existing_blob_dir_refused_preappend(project):
+    """Mixed existing orphan path is a dir: STORAGE pre-append (R128 F3)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import forget
+
+    log, _req, _bdir, _cid = _mixed_heal_setup(project)
+    (_bdir / ("aa" * 32)).unlink()
+    (_bdir / ("aa" * 32)).mkdir()
+    _head = log.head()
+    with pytest.raises(WisdomError) as ei:
+        forget(log, {**_req, "idempotency_key": "key-d1-xxxxxxxx",
+                     "selectors": {"datom_ids": [_req["selectors"]["datom_ids"][0], _cid]}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    assert "blob dest is a directory" in str(ei.value)
+    assert log.head() == _head
+    log.close()
+
+
 def test_forget_redact_blob_dir_preflight_no_append(project, tmp_path):
     """Redact branch: dir at blob path refuses pre-append (R96 F5a)."""
     import pytest

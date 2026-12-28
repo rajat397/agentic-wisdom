@@ -2832,6 +2832,10 @@ def forget(log, req, now=None):
                 log.destroy_key(_tid)
 
     def _heal_unlink_existing(_refs_ex, _exclude_extra=()):
+        _bdir_hu = Path(log.project_dir) / ".wisdom" / "blobs"
+        if _is_link(_bdir_hu) or _is_link(_bdir_hu / "sha256"):
+            raise WisdomError(
+                STORAGE, "refusing symlinked blobs directory in heal")
         _rem_ex = _remaining_blob_refs(set(existing) | set(_exclude_extra))
         _todo_unlink = _refs_ex - _rem_ex
         _refuse_blob_dirs(_todo_unlink)
@@ -3024,12 +3028,16 @@ def forget(log, req, now=None):
                             dry_run=True, targets=_shredded_all,
                             not_shreddable=_not, affected_datoms=0)
         if not _shredded_all:
+            _n_e = 0
             if existing:
                 _refs_ex_e = _existing_heal_refs()
                 _heal_destroy_existing_keys()
-                _heal_unlink_existing(_refs_ex_e)
+                _n_e = _heal_unlink_existing(_refs_ex_e)
             return _receipt("partial", not_shreddable=todo,
-                            indexes_purged=[])
+                            indexes_purged=[],
+                            targets=list(existing),
+                            redaction_ids=sorted(existing.values()),
+                            blobs_shredded=_n_e)
         _loaded_s = [x for x in loaded if x[0] in set(_shredded_all)]
         _sdatoms, _first_rid_s = [], None
         for _tid, _content, _, _ in _loaded_s:
