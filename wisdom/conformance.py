@@ -68,12 +68,24 @@ def _mapped_integrity_problems(tests_dir, mapped_names):
         except Exception:
             continue  # unreadable files already reported by test_names
         _seen = {}
+        _shadowed = set()
+
+        def _target_names(_tgt):
+            if isinstance(_tgt, _ast.Name):
+                yield _tgt.id
+            elif isinstance(_tgt, (_ast.Tuple, _ast.List)):
+                for _e in _tgt.elts:
+                    yield from _target_names(_e)
+            elif isinstance(_tgt, _ast.Starred):
+                yield from _target_names(_tgt.value)
 
         def _collect(_stmts):
-            # Generic module-level walk (R170 F1): descend every compound
-            # statement body (If/Try/For/While/With/Match/...) but never
-            # into function/class scopes — a def there cannot rebind the
-            # module-level name pytest collects.
+            # Generic module-level walk (R170 F1/F1): descend every
+            # compound statement body (If/Try/For/While/With/Match/...)
+            # but never into function/class scopes — a def there cannot
+            # rebind the module-level name pytest collects. Non-def
+            # bindings of a mapped name (assign/annassign/namedexpr/
+            # class/import/delete) shadow it at runtime (R171 F1).
             _stack = list(_stmts)
             while _stack:
                 _node = _stack.pop()
@@ -83,10 +95,38 @@ def _mapped_integrity_problems(tests_dir, mapped_names):
                         _seen.setdefault(_node.name, []).append(_node)
                     continue
                 if isinstance(_node, _ast.ClassDef):
+                    if _node.name in mapped_names:
+                        _shadowed.add(_node.name)
                     continue
+                if isinstance(_node, _ast.Assign):
+                    for _t in _node.targets:
+                        for _nm in _target_names(_t):
+                            if _nm in mapped_names:
+                                _shadowed.add(_nm)
+                elif isinstance(_node, _ast.AnnAssign):
+                    for _nm in _target_names(_node.target):
+                        if _nm in mapped_names:
+                            _shadowed.add(_nm)
+                elif isinstance(_node, _ast.NamedExpr):
+                    for _nm in _target_names(_node.target):
+                        if _nm in mapped_names:
+                            _shadowed.add(_nm)
+                elif isinstance(_node, (_ast.Import, _ast.ImportFrom)):
+                    for _al in _node.names:
+                        _bound = _al.asname or _al.name.split(".")[0]
+                        if _bound in mapped_names:
+                            _shadowed.add(_bound)
+                elif isinstance(_node, _ast.Delete):
+                    for _t in _node.targets:
+                        for _nm in _target_names(_t):
+                            if _nm in mapped_names:
+                                _shadowed.add(_nm)
                 _stack.extend(_ast.iter_child_nodes(_node))
 
         _collect(_tree.body)
+        for _nm in sorted(_shadowed):
+            problems.append(
+                f"shadowed test {_nm} in {path.name} (non-def binding)")
 
         def _own_assert(_fn):
             _stack = list(_fn.body)
