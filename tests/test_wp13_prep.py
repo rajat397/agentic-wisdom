@@ -13127,3 +13127,146 @@ def test_perf_cpuinfo_memoryerror_tolerated(monkeypatch):
 
     monkeypatch.setattr(_P, "read_text", _boom)
     assert isinstance(_machine(), str)
+
+
+def test_handoff_write_memoryerror_storage(project, monkeypatch):
+    """Blob write_text MemoryError: STORAGE typed (R118 F1)."""
+    from pathlib import Path as _P
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import handoff
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    _real = _P.write_text
+
+    def _boom(self, *a, **k):
+        if "blobs" in str(self):
+            raise MemoryError("oom")
+        return _real(self, *a, **k)
+
+    monkeypatch.setattr(_P, "write_text", _boom)
+    with pytest.raises(WisdomError) as ei:
+        handoff(log, {**_valid_env("h1"), "task": "blob seed brief",
+                      "parent_session": "session:parent",
+                      "child": {"agent_role": "worker"}, "state": {},
+                      "decisions": [], "evidence": [], "next_move": "go",
+                      "open_questions": [], "budget": {"max_tokens": 1500}},
+                now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_export_write_memoryerror_storage(project, tmp_path, monkeypatch):
+    """log.jsonl write MemoryError: STORAGE typed (R118 F1)."""
+    from pathlib import Path as _P
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "export fact"}]}, now=NOW)
+    _real = _P.write_text
+
+    def _boom(self, *a, **k):
+        if self.name == "log.jsonl":
+            raise MemoryError("oom")
+        return _real(self, *a, **k)
+
+    monkeypatch.setattr(_P, "write_text", _boom)
+    with pytest.raises(WisdomError) as ei:
+        export_log(log, str(tmp_path / "out"))
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_profiles_install_write_memoryerror_storage(project, monkeypatch):
+    """Profile write_text MemoryError: STORAGE typed (R118 F1)."""
+    from pathlib import Path as _P
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.profiles import install_profile
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+    _real = _P.write_text
+
+    def _boom(self, *a, **k):
+        if self.name.endswith(".tmp"):
+            raise MemoryError("oom")
+        return _real(self, *a, **k)
+
+    monkeypatch.setattr(_P, "write_text", _boom)
+    with pytest.raises(WisdomError) as ei:
+        install_profile(str(project), "wisdom-min")
+    assert ei.value.code == "WISDOM_E_STORAGE"
+
+
+def test_differ_resolve_memoryerror_valueerror(project, monkeypatch):
+    """db.resolve MemoryError: ValueError family (R118 F1)."""
+    from pathlib import Path as _P
+
+    import pytest
+
+    from interop.differ import projections
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+    # db must be a symlink or projections() never calls resolve()
+    _db = project / ".wisdom" / "wisdom.db"
+    _copy = project / ".wisdom" / "wisdom-copy.db"
+    _db.rename(_copy)
+    _db.symlink_to(_copy)
+    _real_resolve = _P.resolve
+
+    def _boom(self, *a, **k):
+        if self.name == "wisdom.db":
+            raise MemoryError("oom")
+        return _real_resolve(self, *a, **k)
+
+    monkeypatch.setattr(_P, "resolve", _boom)
+    with pytest.raises(ValueError):
+        projections(str(project))
+
+
+def test_verify_iterdir_memoryerror_verdict(project, tmp_path, monkeypatch):
+    """iterdir MemoryError in verify: ok=False dict (R118 F1)."""
+    from pathlib import Path as _P
+
+    from wisdom.ops import checkpoint
+    from wisdom.portability import export_log, verify_export
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "export fact"}]}, now=NOW)
+    out = tmp_path / "exp"
+    export_log(log, str(out))
+    log.close()
+    (out / "blobs" / "sha256").mkdir(parents=True, exist_ok=True)
+    _real_iterdir = _P.iterdir
+
+    def _boom(self, *a, **k):
+        if self.name == "sha256":
+            raise MemoryError("oom")
+        return _real_iterdir(self, *a, **k)
+
+    monkeypatch.setattr(_P, "iterdir", _boom)
+    assert verify_export(str(out))["ok"] is False

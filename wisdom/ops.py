@@ -2358,20 +2358,20 @@ def handoff(log, req, now=None):
     except FileNotFoundError as _err:
         raise WisdomError(
             STORAGE, "store directory missing") from _err
-    except OSError as _err:
+    except (OSError, MemoryError) as _err:
         raise WisdomError(
             STORAGE, f"store directory stat failed: {_err}") from _err
     if not _stat_h.S_ISDIR(_wmode_h):
         raise WisdomError(STORAGE, "refusing non-directory .wisdom")
     try:
         _blobs_link = _blobs_dir.is_symlink()
-    except OSError as _err:
+    except (OSError, MemoryError) as _err:
         raise WisdomError(
             STORAGE, f"handoff blobs stat failed: {_err}") from _err
     if _blobs_link:
         try:
             _blobs_dir.unlink()  # intermediate component guard (R88 F2)
-        except OSError as _err:
+        except (OSError, MemoryError) as _err:
             raise WisdomError(
                 STORAGE, f"handoff blobs unlink failed: {_err}") from _err
     elif _blobs_dir.exists() and not _blobs_dir.is_dir():
@@ -2379,13 +2379,13 @@ def handoff(log, req, now=None):
             STORAGE, "handoff blobs path is not a directory")
     try:
         _blob_link = blob_dir.is_symlink()
-    except OSError as _err:
+    except (OSError, MemoryError) as _err:
         raise WisdomError(
             STORAGE, f"handoff blob dir stat failed: {_err}") from _err
     if _blob_link:
         try:
             blob_dir.unlink()
-        except OSError as _err:
+        except (OSError, MemoryError) as _err:
             raise WisdomError(
                 STORAGE, f"handoff blob dir unlink failed: {_err}") from _err
     elif blob_dir.exists() and not blob_dir.is_dir():
@@ -2393,19 +2393,19 @@ def handoff(log, req, now=None):
             STORAGE, "handoff blob dir path is not a directory")
     try:
         blob_dir.mkdir(parents=True, exist_ok=True)
-    except OSError as _err:
+    except (OSError, MemoryError) as _err:
         raise WisdomError(
             STORAGE, f"handoff blob dir failed: {_err}") from _err
     blob_path = blob_dir / blob
     try:
         _bp_link = blob_path.is_symlink()
-    except OSError as _err:
+    except (OSError, MemoryError) as _err:
         raise WisdomError(
             STORAGE, f"handoff blob stat failed: {_err}") from _err
     if _bp_link:
         try:
             blob_path.unlink()  # dangling link: replace, never write through (R87 F2)
-        except OSError as _err:
+        except (OSError, MemoryError) as _err:
             raise WisdomError(
                 STORAGE, f"handoff blob unlink failed: {_err}") from _err
     if blob_path.exists() and not blob_path.is_file():
@@ -2415,7 +2415,7 @@ def handoff(log, req, now=None):
             raise WisdomError(STORAGE, "handoff blob path is a directory")
         try:
             blob_path.unlink()
-        except OSError as _err:
+        except (OSError, MemoryError) as _err:
             raise WisdomError(
                 STORAGE, f"handoff blob unlink failed: {_err}") from _err
     if blob_path.exists():
@@ -2431,7 +2431,7 @@ def handoff(log, req, now=None):
     else:
         try:
             blob_path.write_text(brief, encoding="utf-8")
-        except OSError as _err:
+        except (OSError, MemoryError) as _err:
             raise WisdomError(
                 STORAGE, f"handoff blob write failed: {_err}") from _err
     return {
@@ -2772,7 +2772,7 @@ def forget(log, req, now=None):
     def _is_link(_p):
         try:
             return _p.is_symlink()
-        except OSError as _err:
+        except (OSError, MemoryError) as _err:
             raise WisdomError(
                 STORAGE, f"blob path stat failed: {_err}") from _err
 
@@ -2795,7 +2795,7 @@ def forget(log, req, now=None):
                 _mode = _fp.lstat().st_mode
             except FileNotFoundError:
                 continue
-            except OSError as _err:
+            except (OSError, MemoryError) as _err:
                 raise WisdomError(
                     STORAGE, f"blob path inaccessible: {_err}") from _err
             if _stat_r.S_ISDIR(_mode):
@@ -2886,7 +2886,7 @@ def forget(log, req, now=None):
     except FileNotFoundError as _err:
         raise WisdomError(
             STORAGE, "store directory missing") from _err
-    except OSError as _err:
+    except (OSError, MemoryError) as _err:
         raise WisdomError(
             STORAGE, f"store directory stat failed: {_err}") from _err
     if not _stat_w.S_ISDIR(_wmode):
@@ -2937,7 +2937,7 @@ def forget(log, req, now=None):
                 if _fp.exists() or _fp.is_symlink():
                     try:
                         _fp.unlink()
-                    except OSError as _err:
+                    except (OSError, MemoryError) as _err:
                         raise WisdomError(
                             STORAGE, f"blob unlink failed: {_err}") from _err
         _ver, _locs = _verify(_loaded_existing, list(existing), mode)
@@ -3037,7 +3037,7 @@ def forget(log, req, now=None):
             if _fp.exists() or _fp.is_symlink():
                 try:
                     _fp.unlink()
-                except OSError as _err:
+                except (OSError, MemoryError) as _err:
                     raise WisdomError(
                         STORAGE, f"blob unlink failed: {_err}") from _err
                 _deleted_files += 1
@@ -3162,7 +3162,7 @@ def forget(log, req, now=None):
             if _fp.exists() or _fp.is_symlink():
                 try:
                     _fp.unlink()
-                except OSError as _err:
+                except (OSError, MemoryError) as _err:
                     raise WisdomError(
                         STORAGE, f"blob unlink failed: {_err}") from _err
                 _deleted_r += 1

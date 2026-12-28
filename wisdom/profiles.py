@@ -69,7 +69,7 @@ def load_profile(name):
         _pmode = path.lstat().st_mode
     except FileNotFoundError:
         _pmode = None
-    except OSError as err:
+    except (OSError, MemoryError) as err:
         raise WisdomError(STORAGE, f"profile stat failed: {err}") from err
     if _pmode is not None and not stat.S_ISREG(_pmode):
         raise WisdomError(INVALID_REQUEST, f"profile {name} is not a regular file")
@@ -108,7 +108,7 @@ def _wisdom_dir(project_dir):
         _wmode = _wd.lstat().st_mode
     except FileNotFoundError:
         return _wd
-    except OSError as err:
+    except (OSError, MemoryError) as err:
         raise WisdomError(
             STORAGE, f".wisdom stat failed: {err}") from err
     if stat.S_ISLNK(_wmode):
@@ -124,7 +124,7 @@ def install_profile(project_dir, name):
     data = load_profile(name)
     try:
         dest_dir.mkdir(parents=True, exist_ok=True)
-    except OSError as err:
+    except (OSError, MemoryError) as err:
         raise WisdomError(STORAGE, f"profile dir failed: {err}") from err
     dest = dest_dir / "profile.json"
     tmp = dest.with_suffix(".json.tmp")
@@ -133,17 +133,17 @@ def install_profile(project_dir, name):
         _tmp_bad = stat.S_ISLNK(_tmode) or not stat.S_ISREG(_tmode)
     except FileNotFoundError:
         _tmp_bad = False
-    except OSError as err:
+    except (OSError, MemoryError) as err:
         raise WisdomError(STORAGE, f"profile tmp stat failed: {err}") from err
     if _tmp_bad:
         try:
             tmp.unlink()  # never write through a planted link/FIFO (R86 F5/R88 F5)
-        except OSError as err:
+        except (OSError, MemoryError) as err:
             raise WisdomError(STORAGE, f"profile tmp unlink failed: {err}") from err
     try:
         tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, dest)
-    except OSError as err:
+    except (OSError, MemoryError) as err:
         raise WisdomError(STORAGE, f"profile install failed: {err}") from err
     return dest
 
@@ -156,13 +156,13 @@ def remove_profile(project_dir, name):
         _dmode = dest.lstat().st_mode
     except FileNotFoundError:
         return False
-    except OSError as err:
+    except (OSError, MemoryError) as err:
         raise WisdomError(STORAGE, f"profile dest stat failed: {err}") from err
     if stat.S_ISLNK(_dmode) or not stat.S_ISREG(_dmode):
         return False
     try:
         installed = json.loads(dest.read_text(encoding="utf-8")).get("name")
-    except OSError as err:
+    except (OSError, MemoryError) as err:
         raise WisdomError(STORAGE, f"profile dest unreadable: {err}") from err
     except Exception:  # noqa: BLE001 - unreadable install: leave it alone
         return False
@@ -170,6 +170,6 @@ def remove_profile(project_dir, name):
         return False  # removing a different profile than installed: no-op
     try:
         dest.unlink()
-    except OSError as err:
+    except (OSError, MemoryError) as err:
         raise WisdomError(STORAGE, f"profile unlink failed: {err}") from err
     return True

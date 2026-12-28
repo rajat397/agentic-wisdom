@@ -33,7 +33,7 @@ def _read_regular_bytes(path):
 
     try:
         _mode = Path(path).lstat().st_mode
-    except OSError as err:
+    except (OSError, MemoryError) as err:
         raise WisdomError(STORAGE, f"unreadable artifact: {err}") from err
     if not _stat.S_ISREG(_mode):
         raise WisdomError(STORAGE, f"non-regular artifact file: {path}")
@@ -52,7 +52,7 @@ def _clear_dest_file(path):
         _mode = Path(path).lstat().st_mode
     except FileNotFoundError:
         return
-    except OSError as err:
+    except (OSError, MemoryError) as err:
         raise WisdomError(
             STORAGE, f"dest stat failed: {err}") from err
     if _stat.S_ISDIR(_mode):
@@ -60,7 +60,7 @@ def _clear_dest_file(path):
     if not _stat.S_ISREG(_mode):
         try:
             Path(path).unlink()
-        except OSError as err:
+        except (OSError, MemoryError) as err:
             raise WisdomError(
                 STORAGE, f"dest unlink failed: {err}") from err
 
@@ -73,7 +73,7 @@ def _clear_dest_dir(path):
         _mode = Path(path).lstat().st_mode
     except FileNotFoundError:
         return
-    except OSError as err:
+    except (OSError, MemoryError) as err:
         raise WisdomError(
             STORAGE, f"dest stat failed: {err}") from err
     if _stat.S_ISLNK(_mode) or not _stat.S_ISDIR(_mode):
@@ -81,7 +81,7 @@ def _clear_dest_dir(path):
             raise WisdomError(STORAGE, f"dest is not a directory: {path}")
         try:
             Path(path).unlink()
-        except OSError as err:
+        except (OSError, MemoryError) as err:
             raise WisdomError(
                 STORAGE, f"dest unlink failed: {err}") from err
 
@@ -279,7 +279,7 @@ def export_log(log, out_dir):
             _wmode = _wdir_src.lstat().st_mode
         except FileNotFoundError:
             _wmode = None
-        except OSError as err:
+        except (OSError, MemoryError) as err:
             raise WisdomError(
                 STORAGE, f"source .wisdom stat failed: {err}") from err
         if _wmode is not None and not _stat_src.S_ISDIR(_wmode):
@@ -293,7 +293,7 @@ def export_log(log, out_dir):
                 if _comp is _blob_src0:
                     break
                 continue
-            except OSError as err:
+            except (OSError, MemoryError) as err:
                 raise WisdomError(
                     STORAGE, f"source blobs stat failed: {err}") from err
             if not _stat_src.S_ISDIR(_cmode):
@@ -308,19 +308,19 @@ def export_log(log, out_dir):
                             and all(c in "0123456789abcdef" for c in p.name)
                             and (p.is_file() or p.is_symlink() or p.exists())}
                            if _blob_src0.exists() else set())
-        except OSError as err:
+        except (OSError, MemoryError) as err:
             raise WisdomError(
                 STORAGE, f"source blobs unreadable: {err}") from err
         out = Path(out_dir)
         try:
             _out_is_link = out.is_symlink()
-        except OSError as _err:
+        except (OSError, MemoryError) as _err:
             raise WisdomError(
                 STORAGE, f"export out stat failed: {_err}") from _err
         if _out_is_link:
             try:
                 out.unlink()  # never write through a planted link (R87 F2)
-            except OSError as _err:
+            except (OSError, MemoryError) as _err:
                 raise WisdomError(
                     STORAGE, f"export out unlink failed: {_err}") from _err
         elif out.exists() and not out.is_dir():
@@ -328,7 +328,7 @@ def export_log(log, out_dir):
                 STORAGE, "export out path is not a directory")
         try:
             out.mkdir(parents=True, exist_ok=True)
-        except OSError as _err:
+        except (OSError, MemoryError) as _err:
             raise WisdomError(
                 STORAGE, f"export out dir failed: {_err}") from _err
         # Dest preflight (R93 F3): clear/refuse dest blob dirs BEFORE the
@@ -719,13 +719,13 @@ def export_log(log, out_dir):
         if _dest_blobs_pf.is_dir():
             try:
                 _pf_entries = list(_dest_blobs_pf.iterdir())
-            except OSError as err:
+            except (OSError, MemoryError) as err:
                 raise WisdomError(
                     STORAGE, f"dest blobs unreadable: {err}") from err
             for _entry in _pf_entries:
                 try:
                     _entry_is_dir = _entry.is_dir()
-                except OSError as _err:
+                except (OSError, MemoryError) as _err:
                     raise WisdomError(
                         STORAGE, f"dest entry stat failed: {_err}") from _err
                 if _entry.name not in _planned_blobs \
@@ -744,20 +744,20 @@ def export_log(log, out_dir):
             try:
                 _dest_blobs.unlink()
                 _dest_blobs.mkdir(parents=True, exist_ok=True)
-            except OSError as _err:
+            except (OSError, MemoryError) as _err:
                 raise WisdomError(
                     STORAGE, f"dest blobs reset failed: {_err}") from _err
         elif _dest_blobs.is_dir():
             try:
                 _purge_entries = list(_dest_blobs.iterdir())
-            except OSError as err:
+            except (OSError, MemoryError) as err:
                 raise WisdomError(
                     STORAGE, f"dest blobs unreadable: {err}") from err
             for _entry in _purge_entries:
                 if _entry.name not in _planned_blobs:
                     try:
                         _entry_is_dir2 = _entry.is_dir()
-                    except OSError as _err:
+                    except (OSError, MemoryError) as _err:
                         raise WisdomError(
                             STORAGE, f"dest entry stat failed: {_err}") from _err
                     if _entry_is_dir2 and not _entry.is_symlink():
@@ -766,14 +766,14 @@ def export_log(log, out_dir):
                             f"stale blob dest is a directory: {_entry}")
                     try:
                         _entry.unlink()
-                    except OSError as _err:
+                    except (OSError, MemoryError) as _err:
                         raise WisdomError(
                             STORAGE, f"stale blob purge failed: {_err}") from _err
         _log_dest = out / "log.jsonl"
         _clear_dest_file(_log_dest)
         try:
             _log_dest.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
-        except OSError as _err:
+        except (OSError, MemoryError) as _err:
             raise WisdomError(
                 STORAGE, f"export log write failed: {_err}") from _err
         _keep_blobs = set()
@@ -798,7 +798,7 @@ def export_log(log, out_dir):
             _clear_dest_dir(dest)
             try:
                 dest.mkdir(parents=True, exist_ok=True)
-            except OSError as _err:
+            except (OSError, MemoryError) as _err:
                 raise WisdomError(
                     STORAGE, f"export dest mkdir failed: {_err}") from _err
             for name in sorted(_snap_blobs):
@@ -812,7 +812,7 @@ def export_log(log, out_dir):
                         STORAGE, f"source blob {name} content digest mismatch")
                 try:
                     _bdest.write_bytes(_src_bytes)
-                except OSError as _err:
+                except (OSError, MemoryError) as _err:
                     raise WisdomError(
                         STORAGE, f"export blob write failed: {_err}") from _err
                 blobs.append(name)
@@ -827,7 +827,7 @@ def export_log(log, out_dir):
                 "tokenizer": "approx:chars/4",
                 "blobs": blobs, "legal_holds": _holds,
             }, indent=2) + "\n", encoding="utf-8")
-        except OSError as _err:
+        except (OSError, MemoryError) as _err:
             raise WisdomError(
                 STORAGE, f"manifest write failed: {_err}") from _err
         return {"status": "ok", "txs": len(lines), "out": str(out)}
@@ -845,7 +845,7 @@ def verify_export(out_dir):
     try:
         _log_exists = path.exists()
         _man_exists = manifest_path.exists()
-    except OSError as err:
+    except (OSError, MemoryError) as err:
         return {"ok": False, "bad_tx": None,
                 "reason": f"export unreadable: {err}", "txs": 0}
     if not _log_exists:
@@ -1065,7 +1065,7 @@ def verify_export(out_dir):
         return {"ok": False, "bad_tx": None, "reason": "manifest log_head mismatch", "txs": len(lines)}
     try:
         on_disk = _blob_names(out)
-    except (OSError, WisdomError) as err:
+    except (OSError, WisdomError, MemoryError) as err:
         return {"ok": False, "bad_tx": None,
                 "reason": f"blobs unreadable: {err}", "txs": len(lines)}
     _blobs = manifest.get("blobs", [])
@@ -1169,7 +1169,7 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
     except FileNotFoundError as _err:
         raise WisdomError(
             STORAGE, "store directory missing") from _err
-    except OSError as _err:
+    except (OSError, MemoryError) as _err:
         raise WisdomError(
             STORAGE, f"store directory stat failed: {_err}") from _err
     _dest_blobs = Path(log.project_dir) / ".wisdom" / "blobs"
@@ -1180,7 +1180,7 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
             _cmode_ic = _comp.lstat().st_mode
         except FileNotFoundError:
             continue
-        except OSError as _err:
+        except (OSError, MemoryError) as _err:
             raise WisdomError(
                 STORAGE, f"import dest stat failed: {_err}") from _err
         if not _stat_ic.S_ISLNK(_cmode_ic) \
@@ -1199,7 +1199,7 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
             _bmode = _bp.lstat().st_mode
         except FileNotFoundError:
             continue
-        except OSError as _err:
+        except (OSError, MemoryError) as _err:
             raise WisdomError(
                 STORAGE, f"import dest blob stat failed: {_err}") from _err
         if _stat_pf.S_ISDIR(_bmode):
@@ -1256,14 +1256,14 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
         _clear_dest_dir(dest)
         try:
             dest.mkdir(parents=True, exist_ok=True)
-        except OSError as _err:
+        except (OSError, MemoryError) as _err:
             raise WisdomError(
                 STORAGE, f"import dest mkdir failed: {_err}") from _err
         try:
             _import_blob_names = _blob_names(out)
         except WisdomError:
             raise
-        except OSError as _err:
+        except (OSError, MemoryError) as _err:
             raise WisdomError(
                 STORAGE, f"blob inventory failed: {_err}") from _err
         for name in _import_blob_names:

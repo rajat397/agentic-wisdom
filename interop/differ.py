@@ -52,7 +52,7 @@ def projections(project_dir):
     # Symlinked db: wal/keys resolve beside the TARGET (R13 F1 secondary).
     try:
         real_db = db.resolve() if db.is_symlink() else db
-    except (OSError, RuntimeError) as _err:
+    except (OSError, RuntimeError, MemoryError) as _err:
         raise ValueError(f"db resolve failed: {_err}") from _err
     with tempfile.TemporaryDirectory() as td:
         copy_root = Path(td) / "proj"
@@ -153,7 +153,7 @@ def main(argv=None):
     try:
         print(json.dumps(result, ensure_ascii=True, sort_keys=True))
         sys.stdout.flush()
-    except OSError:
+    except (OSError, MemoryError):
         import contextlib
         import os
         with contextlib.suppress(Exception):
