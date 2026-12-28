@@ -2403,7 +2403,7 @@ def test_checkpoint_recall_typing_pinned(project):
     import pytest
 
     from wisdom.errors import WisdomError
-    from wisdom.ops import checkpoint, recall
+    from wisdom.ops import checkpoint, commit, recall
     from wisdom.txlog import TxLog
 
     log = TxLog.open(project)
