@@ -1229,6 +1229,7 @@ def recall(log, req, now=None, record_delivery=True):
                           "query is not canonicalizable") from err
     offset = 0
     watermark = None
+    _cursor_t_eval = None
     if req.get("cursor"):
         payload = decode_cursor(secret, req["cursor"])
         _exp = payload.get("exp")
@@ -1259,6 +1260,11 @@ def recall(log, req, now=None, record_delivery=True):
                 raise WisdomError(CURSOR, "cursor expired")
             watermark = payload.get("watermark")
             offset = int(payload.get("offset", 0))
+            _ct = payload.get("t_eval")
+            if _ct is not None:
+                if not isinstance(_ct, str) or _parse_ts(_ct) is None:
+                    raise WisdomError(CURSOR, "cursor t_eval malformed")
+                _cursor_t_eval = _ct
         else:  # legacy {q, o} cursor
             if payload.get("q") != text:
                 raise WisdomError(CURSOR, "cursor belongs to a different query")
@@ -1302,7 +1308,7 @@ def recall(log, req, now=None, record_delivery=True):
     if _snap_seq is not None and as_of_seq is not None:
         _snap_seq = min(_snap_seq, as_of_seq)
     # t_eval is the pinned valid_time when asked, else the request clock (8.10).
-    t_eval = (as_of or {}).get("valid_time") or now
+    t_eval = _cursor_t_eval or (as_of or {}).get("valid_time") or now
     imported = imported_ids(log)
     eff = effective_trusts(log, _snap_seq)
     # The projection is a pure function of the log prefix [1..s]: retracts and
@@ -1486,7 +1492,7 @@ def recall(log, req, now=None, record_delivery=True):
     ):
         if type(rule_seq) is not int:
             raise WisdomError(STORAGE, "corrupt datom tx_seq")
-        if as_of_seq is not None and rule_seq > as_of_seq:
+        if _snap_seq is not None and rule_seq > _snap_seq:
             continue
         rc = log.plain_content(ctext, _rid, _vj2)
         log.verify_datom_identity(_rid, rc, _vj2)
@@ -1649,6 +1655,7 @@ def recall(log, req, now=None, record_delivery=True):
     cursor_out = (
         encode_cursor(secret, {"query_hash": query_hash,
                                "watermark": watermark if watermark is not None else _head_seq,
+                               "t_eval": t_eval,
                                "offset": next_offset, "page_id": page_id,
                                "exp": _epoch_seconds(now) + 900})
         if next_offset < len(deliverable) else None

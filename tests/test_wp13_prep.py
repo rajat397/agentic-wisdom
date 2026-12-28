@@ -14080,3 +14080,42 @@ def test_ingest_decode_hostile_time_row_skipped_not_truncating(tmp_path):
     assert result["parts"] == 2
     assert result["skipped_bad_id"] == 1
     log.close()
+
+
+def test_ingest_hostile_int_rows_skipped_not_crash(tmp_path):
+    """'--1000'/superscript/huge-int time rows skip+count (R154 F3)."""
+    import json
+    import sqlite3
+
+    from wisdom.ingest import ingest
+    from wisdom.txlog import TxLog
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    dbp = tmp_path / "src3.db"
+    c = sqlite3.connect(dbp)
+    c.executescript(
+        "CREATE TABLE session(id TEXT, directory TEXT, time_updated INT);"
+        "CREATE TABLE message(id TEXT, session_id TEXT, time_created INT,"
+        " data TEXT);"
+        "CREATE TABLE part(id TEXT, session_id TEXT, message_id TEXT,"
+        " time_created, data TEXT);")
+    c.execute("INSERT INTO session VALUES ('s1', ?, 1)", (str(proj),))
+    c.execute("INSERT INTO message VALUES ('m1','s1',1,?)",
+              (json.dumps({"role": "user"}),))
+    c.execute("INSERT INTO part VALUES ('p1','s1','m1',1000,?)",
+              (json.dumps({"type": "text", "text": "good one here"}),))
+    for _pid, _bad in (("p2", "--1000"), ("p3", "²"), ("p4", "9" * 5000)):
+        c.execute(
+            "INSERT INTO part VALUES (?,?, 'm1', CAST(? AS BLOB), ?)",
+            (_pid, "s1", _bad.encode("utf-8"),
+             json.dumps({"type": "text", "text": "bad row here"})))
+    c.execute("INSERT INTO part VALUES ('p5','s1','m1',2000,?)",
+              (json.dumps({"type": "text", "text": "good five here"}),))
+    c.commit()
+    c.close()
+    log = TxLog.open(proj)
+    result = ingest(log, dbp, project_dir=proj)
+    assert result["parts"] == 2
+    assert result["skipped_bad_id"] == 3
+    log.close()

@@ -75,9 +75,6 @@
         "per_item_max_tokens": {
           "type": "integer",
           "minimum": 16
-        },
-        "erased_items": {
-          "type": "integer"
         }
       },
       "additionalProperties": false
@@ -437,6 +434,9 @@
               "type": "integer"
             },
             "deduped_items": {
+              "type": "integer"
+            },
+            "erased_items": {
               "type": "integer"
             }
           }

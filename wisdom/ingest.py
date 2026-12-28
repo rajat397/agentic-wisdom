@@ -154,10 +154,10 @@ def ingest(log, db_path, *, project_dir, limit=None, now=None):
                     continue
                 try:
                     _tc_s = bytes(p["tc_b"]).decode("utf-8")
+                    _ts = int(_tc_s) if _tc_s.lstrip("-").isdigit() else _tc_s
                 except (UnicodeDecodeError, TypeError, ValueError):
                     skipped_bad_id += 1
                     continue
-                _ts = int(_tc_s) if _tc_s.lstrip("-").isdigit() else _tc_s
                 try:
                     _valid_from = _iso(_ts)
                 except (TypeError, ValueError, OverflowError, OSError):

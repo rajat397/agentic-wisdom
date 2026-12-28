@@ -253,3 +253,89 @@ def test_cursor_erasure_upcoming_counted(project):
     assert page2["budget"]["erased_items"] == 1
     assert _c not in {d for i in page2["items"] for d in i["datom_ids"]}
     log.close()
+
+
+def test_cursor_clock_drift_no_loss(project):
+    """Page resume pins t_eval: expiry drift loses nothing (R154 F1)."""
+    log = TxLog.open(project)
+    from wisdom.ops import checkpoint as _cp
+
+    for _i in range(3):
+        _cp(log, {
+            "protocol_version": "0.1",
+            "idempotency_key": f"drift-{_i}-obs",
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1.18.35"},
+            "boundary": "stop", "channel": "user_message",
+            "observations": [{"e": f"fact:d{_i}", "a": "wisdom.fact.claim",
+                              "v": f"memory drift {_i}",
+                              "valid_to": "2026-12-23T00:05:00Z"}]},
+            now=NOW)
+    page1 = _recall(log, "memory", max_items=1)
+    assert len(page1["items"]) == 1 and page1["cursor"]
+
+    def _recall_at(text, cursor, now):
+        return recall(log, {
+            "protocol_version": "0.1",
+            "idempotency_key": "recall-drift-1",
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1.18.35"},
+            "query": {"text": text}, "tier": "on_demand",
+            "budget": {"max_tokens": 2000, "max_items": 1},
+            "cursor": cursor}, now=now)
+
+    page2 = _recall_at("memory", page1["cursor"], "2026-12-23T00:06:00Z")
+    page3 = _recall_at("memory", page2["cursor"], "2026-12-23T00:06:00Z")
+    _all = {i["text"] for p in (page1, page2, page3) for i in p["items"]}
+    assert _all == {f"memory drift {_i}" for _i in range(3)}
+    log.close()
+
+
+def test_cursor_rule_change_not_picked_up_mid_pagination(project):
+    """Post-watermark conflict rule does not alter resumed pages (R154 F2)."""
+    log = TxLog.open(project)
+    _seed(log, ["memory port alpha", "memory port beta"])
+    # Re-seed as conflicting pair on same entity via direct checkpoints.
+    from wisdom.ops import checkpoint as _cp
+
+    _cf_ids = set()
+    for _j, _v in enumerate((["memory port 8080"], ["memory port 9090"])):
+        _cf_ids.add(_cp(log, {
+            "protocol_version": "0.1",
+            "idempotency_key": f"rule-{_j}-obs",
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1.18.35"},
+            "boundary": "stop", "channel": "user_message",
+            "observations": [{"e": "fact:cf", "a": "wisdom.fact.claim",
+                              "v": _v}]}, now=NOW)["accepted"][0])
+    page1 = _recall(log, "memory port", max_items=2)
+    assert page1["cursor"]
+    log.append(op="checkpoint", writer_session_id="session:test",
+               datoms=[{"e": "fact:cf", "a": "wisdom.conflict.rule",
+                        "v": "merge-additive", "op": "assert",
+                        "trust": "user",
+                        "provenance": {"channel": "user_message",
+                                       "harness_id": "opencode",
+                                       "session_id": "session:test",
+                                       "actor": "user:o",
+                                       "source_ref": None},
+                        "valid_from": None, "valid_to": None}],
+               now=NOW, idempotency_key="rule-append-01")
+    page2 = _recall(log, "memory port", max_items=10, cursor=page1["cursor"])
+    _cf_page2 = [i for i in page2["items"] if i["datom_ids"][0] in _cf_ids]
+    assert _cf_page2
+    for _item in _cf_page2:
+        assert _item["conflict"]["conflicted"] is True
+    log.close()
+
+
+def test_page_budget_schema_erased_items_declared():
+    """erased_items lives on the RESPONSE budget def (R154 F4)."""
+    import json as _json
+    from pathlib import Path as _P
+
+    _defs = _json.loads((_P(__file__).resolve().parent.parent
+                         / "wisdom" / "schemas" / "defs.json").read_text())
+    _resp = _defs["$defs"]["page"]["properties"]["budget"]["properties"]
+    assert "erased_items" in _resp
+    assert "erased_items" not in _defs["$defs"]["budget"]["properties"]
