@@ -2661,3 +2661,4 @@ Re-review of `aa1a991` (839 tests): PARTIAL on three same-class empty-string ali
 ## Round 109 (PARTIAL, 0 P0/P1/P2 — 2 P3)
 
 Re-review of `6b72b29` (842 tests): PARTIAL on two P3 empty-string remainders; R108 fixes verified (session/env/dest gates present and sensitive; census otherwise clean — remaining coalesces are omitted-only fallbacks or recorded benign). Fixed same round: CLI endorse `--class ""` no longer silently omits the class and endorses at full recorded trust (empty class now passes through to the ops gate → INVALID_REQUEST; encode probe includes "" explicitly); measure(since="") added to the typed-rejection pin tuple (behavior already correct — txlog _parse_ts gates it — pin was the gap). Tests: +1 net. Full suite: 843 passed.
+Correction (same day): first full-suite run at ad852d4 flaked test_perf_p95_structure brief budget at 103.66ms vs 100ms (no hot-path change in this batch; standalone reruns 3/3 green). Clean rerun: 843 passed.
