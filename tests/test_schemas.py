@@ -353,6 +353,41 @@ def test_envelope_project_id_and_required_legs(project):
     assert _ei_pv2.value.code == "WISDOM_E_INVALID_REQUEST"
     from wisdom.ops import handoff as _handoff, recall as _recall
 
+    _secret = "sk-ant-" + "a" * 20
+    with pytest.raises(WisdomError) as _ei6:
+        _recall(log, {**_env(boundary="stop", channel="user_message",
+                             observations=[]),
+                      "query": {"text": "x"}, "tier": "on_demand",
+                      "budget": {"max_tokens": 2000},
+                      "harness": {"id": _secret, "version": "1"}}, now=NOW)
+    assert _ei6.value.code == "WISDOM_E_SECRET_BLOCKED"
+    with pytest.raises(WisdomError) as _ei7:
+        checkpoint(log, {**_env(boundary="stop", channel="user_message",
+                                observations=[{"e": "fact:port",
+                                               "a": "wisdom.fact.claim",
+                                               "v": "1"}]),
+                         "harness": {"id": "opencode",
+                                     "version": _secret}}, now=NOW)
+    assert _ei7.value.code == "WISDOM_E_SECRET_BLOCKED"
+    with pytest.raises(WisdomError) as _ei8:
+        checkpoint(log, {**_env(boundary="stop", channel="user_message",
+                                observations=[{"e": "fact:port",
+                                               "a": "wisdom.fact.claim",
+                                               "v": "1"}]),
+                         "idempotency_key": 12345678}, now=NOW)
+    assert _ei8.value.code == "WISDOM_E_INVALID_REQUEST"
+    for _bad_h in ({"id": "x"}, {"id": 123, "version": "1"},
+                   {"id": "x", "version": 123}):
+        with pytest.raises(WisdomError) as _ei9:
+            checkpoint(log, {**_env(boundary="stop",
+                                    channel="user_message",
+                                    observations=[{"e": "fact:port",
+                                                   "a": "wisdom.fact.claim",
+                                                   "v": "1"}]),
+                             "harness": _bad_h}, now=NOW)
+        assert _ei9.value.code == "WISDOM_E_INVALID_REQUEST"
+    from wisdom.ops import handoff as _handoff, recall as _recall
+
     with pytest.raises(WisdomError) as _ei5:
         checkpoint(log, {**_env(boundary="stop", channel="user_message",
                                 observations=[{"e": "fact:port",

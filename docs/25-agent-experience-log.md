@@ -2883,3 +2883,7 @@ Re-review of `7d36a56` (948 tests): R162 verified (all six legs discriminating; 
 ## Round 164 (PARTIAL, 0 P0/P1/P2 — 1 P3)
 
 Re-review of `d9af37e` (948 tests): R163 verified (session_id pins discriminating at recall/handoff via silent-success mutant traces); one P3 remained — harness-version encodable leg (ops:120) had no pin (harness-id leg pinned wp13:1392; version unused downstream so deletion mutant silently accepts surrogate versions). Fixed same round (pin-only): harness version surrogate probe in test_envelope_project_id_and_required_legs (checkpoint altitude); line-deletion mutant RED parent-run, restored GREEN. Full suite: 948 passed.
+
+## Round 165 (PARTIAL, 0 P0/P1/P2 — 4 P3 pin gaps)
+
+Re-review of `6270d70` (948 tests): R164 verified; four P3 envelope-gate pin gaps — harness-id secret-scan leg (ops:127) only masked-pinned at checkpoint (provenance scan backstops), sole-leg at recall/forget altitudes unpinned; harness-version secret-scan leg (ops:128) zero pins; idempotency_key non-string typing leg unpinned at envelope altitude (short-circuit makes it typed today, no crash); harness shape sub-legs missing-version/non-string id/non-string version unpinned. Fixed same round (pin-only): recall-altitude harness-id secret probe, checkpoint harness-version secret probe, int idempotency_key probe, harness shape probes ×3 — all in test_envelope_project_id_and_required_legs. Mutant parent-run: harness-id scan-line deletion RED (recall pin), restored GREEN. Full suite: 948 passed.
