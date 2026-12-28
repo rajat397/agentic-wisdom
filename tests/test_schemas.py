@@ -351,6 +351,24 @@ def test_envelope_project_id_and_required_legs(project):
                                                "v": "1"}]),
                          "protocol_version": ""}, now=NOW)
     assert _ei_pv2.value.code == "WISDOM_E_INVALID_REQUEST"
+    from wisdom.ops import handoff as _handoff, recall as _recall
+
+    for _bad_sid in (123, "\ud800"):
+        with pytest.raises(WisdomError) as _ei3:
+            _recall(log, {**_env(boundary="stop", channel="user_message",
+                                 observations=[]),
+                          "query": {"text": "x"}, "tier": "on_demand",
+                          "budget": {"max_tokens": 2000},
+                          "session_id": _bad_sid}, now=NOW)
+        assert _ei3.value.code == "WISDOM_E_INVALID_REQUEST"
+        with pytest.raises(WisdomError) as _ei4:
+            _handoff(log, {**_env(boundary="stop", channel="user_message",
+                                  observations=[]),
+                           "task": "t", "parent_session": "session:p",
+                           "child": {"agent_role": "w"},
+                           "budget": {"max_tokens": 2000},
+                           "session_id": _bad_sid}, now=NOW)
+        assert _ei4.value.code == "WISDOM_E_INVALID_REQUEST"
     for _del in ("idempotency_key", "harness"):
         _req = _env(boundary="stop", channel="user_message",
                     observations=[{"e": "fact:port", "a": "wisdom.fact.claim",
