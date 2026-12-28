@@ -411,11 +411,17 @@ def test_ts_adapter_argv_accepted_by_cli_parsers():
     # delineated segment; legitimate edits update hashes in-commit.
     import hashlib as _hl
 
+    def _norm(_text):
+        # Line-preserving (R140 F1): strip each line, keep line boundaries
+        # and intra-line runs — a newline merged into a comment changes
+        # the line structure and REDs.
+        return "\n".join(
+            _line.strip() for _line in _text.splitlines()).strip()
+
     def _seg_hash(_a, _b=None):
         _i = _src.index(_a)
         _text = _src[_i:] if _b is None else _src[_i:_src.index(_b, _i)]
-        return _hl.sha256(
-            re.sub(r"\s+", " ", _text).strip().encode()).hexdigest()
+        return _hl.sha256(_norm(_text).encode()).hexdigest()
 
     assert {
         "demarcate": _seg_hash("function demarcate", "function log("),
@@ -431,15 +437,17 @@ def test_ts_adapter_argv_accepted_by_cli_parsers():
         "tool_before": _seg_hash('"tool.execute.before"',
                                 '"tool.execute.after"'),
         "tool_after": _seg_hash('"tool.execute.after"'),
+        "whole": _hl.sha256(_norm(_src).encode()).hexdigest(),
     } == {
-        "demarcate": "c46623096a2060211ce01fd58324134cbbbef97203db66fdd2da0273be1a4812",
-        "call": "b0ded1af92d6d729722a3cb81836416a92e962429a70cd0aad036fdbeef59920",
-        "recordExposure": "87800e5720d1affae4486c40806a177398988a50f4c7bcb8e3f090f4f13bb070",
-        "primeBrief": "65fcffc26a6a34ed1a97b32d9dd5d6ac3e0b1b80f4f00b9ecdb38591e5128663",
-        "checkpoint": "5d7fbd986a88cc1be696e174c84620b6f2bf3e42ad1a96b817a3bd5e231a7969",
-        "compacting": "96b368eaaf4e1e7ba35a70437111fb32119585f3b7b84e012f6397e0b94b5257",
-        "tool_before": "dbcd196e18a0179c963d14927afa6250339a8f8f8e0f6e778e174b858dbf8111",
-        "tool_after": "5b208a7c14acfc3ea569ae10028834d56229dd3d122fe0c268747ad9209cc347",
+        "demarcate": "59e03c979f3b9cd635babc5de1a535e439abdd2724116ae45e5a58818157e376",
+        "call": "8c38fc6f0391c54cc3fbee78ab50ff615ecf6badac066c782ea0827d7e4b8e26",
+        "recordExposure": "4a43b841aecce33395b02691536be2ff0552ad805f2cedbf7a2c64b1f91ae126",
+        "primeBrief": "e1b68294cec8c05b394c605bd9346a973eda2bad6bbfb36e1e950873d86624c9",
+        "checkpoint": "70c1f092fca12fa31327667a746c10eddf1ea99a63de20cb4817485d209c6d34",
+        "compacting": "897b80ccbd86a6ea08a4049a4c0250575497b612e04bdfab959ba541bc9fb8d6",
+        "tool_before": "23e4b7b0a265358b17425a44f9dd756c5ab812d04138526608df5637b8d37f21",
+        "tool_after": "d177645069797ee653a20465ae5e6588970f91fa4c95f648a8774e273d86a547",
+        "whole": "513a556cbcbb0b94e1913cbc79a41eaa83507240cd8326e49913b504a797b1d9",
     }
     # Anchored lines + parity + handler wiring (R138 F1-F4).
     assert 'return _res?.status === "ok"\n' in _ck_seg

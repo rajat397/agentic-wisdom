@@ -338,3 +338,18 @@ def test_mcp_denied_commit_is_error(client):
         "rationale": "exit pin"}})
     assert r2["result"]["structuredContent"]["status"] == "denied"
     assert r2["result"]["isError"] is True
+
+
+def test_mcp_partial_commit_is_error(client):
+    """Partial commit receipt maps to MCP isError (R140 F3)."""
+    r = client.call("tools/call", {"name": "wisdom_checkpoint",
+                                   "arguments": REQ})
+    tid = r["result"]["structuredContent"]["accepted"][0]
+    r2 = client.call("tools/call", {"name": "wisdom_commit", "arguments": {
+        "protocol_version": "0.1", "idempotency_key": "mcp-part-0001",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [tid, "datom:bogus"],
+        "target_rung": "belief", "rationale": "parity pin"}})
+    assert r2["result"]["structuredContent"]["status"] == "partial"
+    assert r2["result"]["isError"] is True

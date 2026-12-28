@@ -197,3 +197,31 @@ def test_cli_partial_receipt_exit_5(project):
                                        key="cli-commit-002")))
     assert json.loads(r.stdout)["status"] == "partial"
     assert r.returncode == 5
+
+
+def test_cli_forget_partial_receipt_exit_5(project):
+    """Forget partial receipt (not shreddable) exits 5 (R140 F3)."""
+    from wisdom.txlog import TxLog
+
+    assert run_cli(["init", "--project", str(project)]).returncode == 0
+    r = run_cli(["checkpoint", "--project", str(project),
+                 "--session", "session:test", "--json"],
+                json.dumps(_checkpoint_request()))
+    assert r.returncode == 0, r.stderr
+    tid = json.loads(r.stdout)["accepted"][0]
+    _log = TxLog.open(project)
+    _log.destroy_key(tid)
+    _log.close()
+    req = {
+        "protocol_version": "0.1", "idempotency_key": "cli-fgt-0001",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "mode": "shred", "reason_code": "user_request",
+        "authorization": {"principal": "user:o", "role": "owner"},
+        "selectors": {"datom_ids": [tid]},
+    }
+    r2 = run_cli(["forget", "--project", str(project),
+                  "--session", "session:test", "--json"],
+                 json.dumps(req))
+    assert json.loads(r2.stdout)["status"] == "partial"
+    assert r2.returncode == 5
