@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .canonical import canonical_bytes
 from .ops import checkpoint, recall, record_exposure
+from .paging import QUOTE_PREFIX
 from .txlog import TxLog, normalize_now
 from .errors import INVALID_REQUEST, WisdomError
 
@@ -120,7 +121,7 @@ def handle(harness, event, doc, now=None):
             else:
                 _brief_name = f"{_safe(session)}.txt"
             brief = root / ".wisdom" / "briefs" / _brief_name
-            if brief.exists():
+            if brief.exists() and not brief.is_symlink():
                 try:
                     _first = brief.read_text(encoding="utf-8").splitlines()[:1]
                 except OSError:
@@ -143,9 +144,25 @@ def handle(harness, event, doc, now=None):
                                             query=query, tier=tier,
                                             budget=budget), now=now)
                 _expose_ids = [i["datom_ids"][0] for i in page["items"]]
-                body = "\n".join(item["text"] for item in page["items"]) or "memory empty"
+
+                def _demarcate(_t):
+                    # Every line of a quote-prefixed (untrusted) item keeps
+                    # the prefix: embedded newlines must not forge lines
+                    # outside the quote frame (R85 F4).
+                    if _t.startswith(QUOTE_PREFIX):
+                        return _t.replace("\n", "\n" + QUOTE_PREFIX)
+                    return _t
+
+                body = "\n".join(_demarcate(item["text"])
+                                  for item in page["items"]) or "memory empty"
                 text = f"{identity}\n{body}"
+            # Refuse planted symlinks (R85 F3): replace the link itself,
+            # never write through it (mirrors cli adapter posture).
+            if brief.parent.is_symlink():
+                brief.parent.unlink()
             brief.parent.mkdir(parents=True, exist_ok=True)
+            if brief.is_symlink():
+                brief.unlink()
             brief.write_text(text, encoding="utf-8")
             if _expose_ids:
                 record_exposure(log, session, _expose_ids)

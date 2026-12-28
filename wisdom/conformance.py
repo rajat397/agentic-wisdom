@@ -5,13 +5,24 @@ source consumed by tests/test_conformance.py (meta-tests) and the
 renders as pass.
 """
 
+import os
 import re
+import stat
 from pathlib import Path
+
+
+def _read_regular(path):
+    """Read a regular file only (R85 F9): FIFOs/devices/symlink-to-
+    special files are unreadable rather than blocking readers."""
+    _mode = path.lstat().st_mode
+    if not stat.S_ISREG(_mode):
+        raise OSError(f"non-regular file: {path}")
+    return path.read_text()
 
 
 def spec_ids(root):
     """C-IDs declared in <root>/docs/09-protocol-spec.md section 15."""
-    text = (Path(root) / "docs" / "09-protocol-spec.md").read_text()
+    text = _read_regular(Path(root) / "docs" / "09-protocol-spec.md")
     section15 = text.split("## 15. Conformance")[1].split("## 16.")[0]
     return sorted(set(re.findall(r"\*\*(C-\d+[a-z]?)\b", section15)))
 
@@ -22,7 +33,7 @@ def test_names(root, problems=None):
     names = set()
     for path in (Path(root) / "tests").glob("test_*.py"):
         try:
-            text = path.read_text()
+            text = _read_regular(path)
         except (OSError, UnicodeDecodeError) as err:
             if problems is not None:
                 problems.append(f"unreadable test file {path.name}: {err}")
@@ -40,6 +51,8 @@ def verify_registry(root):
     Returns (ok, problems). Used by `wisdom conformance verify` and by the
     meta-tests (via the dicts below) so both check the same registry.
     """
+    if not isinstance(root, (str, os.PathLike)):
+        return False, [f"root must be a path: {root!r}"]
     root = Path(root)
     problems = []
     try:

@@ -51,6 +51,12 @@ def projections(project_dir):
         dest_dir = copy_root / ".wisdom"
         dest_dir.mkdir(parents=True)
         shutil.copy2(db, dest_dir / "wisdom.db")
+        # Hot rollback journal: fail closed like a non-regular -wal
+        # (R85 F8) — projecting without it reports stale state as current.
+        _journal = real_db.with_name(real_db.name + "-journal")
+        if _journal.exists() or _journal.is_symlink():
+            raise ValueError(f"hot journal present at {_journal}: "
+                             "quiesce or checkpoint first")
         wal = real_db.with_name(real_db.name + "-wal")
         if wal.exists() or wal.is_symlink():
             if not wal.is_file():
@@ -106,7 +112,16 @@ def main(argv=None):
     parser.add_argument("b")
     args = parser.parse_args(argv)
     result = differ(args.a, args.b)
-    print(json.dumps(result, ensure_ascii=True, sort_keys=True))
+    try:
+        print(json.dumps(result, ensure_ascii=True, sort_keys=True))
+        sys.stdout.flush()
+    except OSError:
+        import contextlib
+        import os
+        with contextlib.suppress(Exception):
+            _fd = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(_fd, sys.stdout.fileno())
+        return 1
     return 0 if result["equal"] else 1
 
 

@@ -132,7 +132,17 @@ def _request(args):
 def _out(document):
     # ensure_ascii=True: surrogate-bearing echoes (e.g. denied targets)
     # escape as \udXXX instead of crashing print (R24 F1).
-    print(json.dumps(document, ensure_ascii=True))
+    # BrokenPipe: dup devnull over stdout and return silently so a
+    # completed op does not traceback through a closed pipe (R85 F5).
+    try:
+        print(json.dumps(document, ensure_ascii=True))
+        sys.stdout.flush()
+    except OSError:
+        try:
+            _fd = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(_fd, sys.stdout.fileno())
+        except OSError:
+            pass
 
 
 def main(argv=None):
@@ -143,7 +153,8 @@ def main(argv=None):
         pinned_now = os.environ.get("WISDOM_NOW") or None
         if pinned_now and args.command in (
                 "checkpoint", "recall", "commit", "handoff", "forget",
-                "endorse", "import", "bench"):
+                "endorse", "import", "bench", "ingest",
+                "record-outcome", "record-exposure"):
             import datetime as _dt
 
             try:
@@ -278,6 +289,13 @@ def main(argv=None):
             return 0
         if args.command == "endorse":
             bound = log.get_meta("project_id") or f"project:{Path(args.project).name or 'local'}"
+            try:
+                for _v in list(args.datom or []) + ([args.cls] if args.cls else []):
+                    str(_v).encode("utf-8")
+            except UnicodeEncodeError as err:
+                raise WisdomError(
+                    INVALID_REQUEST,
+                    "endorse arguments must be UTF-8 encodable") from err
             req = {"protocol_version": "0.1", "targets": args.datom, "role": args.role,
                    "principal": args.principal, "session_id": args.session,
                    "harness": {"id": "cli", "version": "0.1"},
@@ -334,6 +352,7 @@ def main(argv=None):
                 os.path.expanduser(args.db),
                 project_dir=args.source_project or args.project,
                 limit=args.limit,
+                now=pinned_now,
             )})
             return 0
         request = _request(args)

@@ -705,6 +705,26 @@ def _check_report_impl(results, *, repro_command, corpus=None, corpus_sha256=Non
     }
 
 
+def _loads_no_dup(text):
+    """Strict JSON loads rejecting duplicate keys (R85 F7): parser-
+    differential smuggling must not pin a different value than reviewed."""
+    def _hook(pairs):
+        obj = {}
+        for _k, _v in pairs:
+            if _k in obj:
+                raise ValueError(f"duplicate JSON key: {_k!r}")
+            obj[_k] = _v
+        return obj
+    return json.loads(text, object_pairs_hook=_hook)
+
+
+def _read_capped(path, limit=16 * 1024 * 1024):
+    data = Path(path).read_bytes()
+    if len(data) > limit:
+        raise ValueError(f"artifact too large: {path}")
+    return data.decode("utf-8")
+
+
 def main(argv=None):
     try:
         argv = list(sys.argv[1:] if argv is None else argv)
@@ -730,12 +750,15 @@ def main(argv=None):
         # results parsing crashes. Supplied-but-empty paths are errors
         # (OSError -> guard), never silently absent (R10 F4).
         if args.corpus is not None:
-            corpus_sha = hashlib.sha256(
-                Path(args.corpus).read_bytes()).hexdigest()
-        results = json.loads(Path(args.results).read_text(encoding="utf-8"))
-        prereg = json.loads(Path(args.prereg).read_text(encoding="utf-8")) \
+            _h = hashlib.sha256()
+            with open(args.corpus, "rb") as _cf:
+                for _chunk in iter(lambda: _cf.read(65536), b""):
+                    _h.update(_chunk)
+            corpus_sha = _h.hexdigest()
+        results = _loads_no_dup(_read_capped(Path(args.results)))
+        prereg = _loads_no_dup(_read_capped(Path(args.prereg))) \
             if args.prereg is not None else None
-        baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8")) \
+        baseline = _loads_no_dup(_read_capped(Path(args.baseline))) \
             if args.baseline is not None else None
         report = check_report(
             results, repro_command=repro_command, corpus=args.corpus,
