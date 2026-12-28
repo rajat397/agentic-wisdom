@@ -2346,8 +2346,12 @@ def handoff(log, req, now=None):
         )
     blob = hashlib.sha256(brief.encode("utf-8")).hexdigest()
     blob_dir = log.project_dir / ".wisdom" / "blobs" / "sha256"
+    if blob_dir.is_symlink():
+        blob_dir.unlink()
     blob_dir.mkdir(parents=True, exist_ok=True)
     blob_path = blob_dir / blob
+    if blob_path.is_symlink():
+        blob_path.unlink()  # dangling link: replace, never write through (R87 F2)
     if not blob_path.exists():
         blob_path.write_text(brief, encoding="utf-8")
     return {

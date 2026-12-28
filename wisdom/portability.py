@@ -195,6 +195,8 @@ def export_log(log, out_dir):
         _snap_blobs = ({p.name for p in _blob_src0.iterdir() if p.is_file()}
                        if _blob_src0.exists() else set())
         out = Path(out_dir)
+        if out.is_symlink():
+            out.unlink()  # never write through a planted link (R87 F2)
         out.mkdir(parents=True, exist_ok=True)
         _holds = []
         for (_k,) in log.conn.execute(
@@ -547,7 +549,10 @@ def export_log(log, out_dir):
                     f"corrupt tx envelope in export: {err}") from err
             _prev_expected = digest
             _expected_seq += 1
-        (out / "log.jsonl").write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+        _log_dest = out / "log.jsonl"
+        if _log_dest.is_symlink():
+            _log_dest.unlink()
+        _log_dest.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
         _keep_blobs = set()
         for _ln in lines:
             for _d in json.loads(_ln)["datoms"]:
@@ -566,13 +571,21 @@ def export_log(log, out_dir):
         blob_src = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256"
         if blob_src.exists():
             dest = out / "blobs" / "sha256"
+            if dest.is_symlink():
+                dest.unlink()
             dest.mkdir(parents=True, exist_ok=True)
             for name in sorted(_snap_blobs):
                 if name in _ref_all and name not in _keep_blobs:
                     continue  # referenced only by erased datoms: stays out (11.3)
-                shutil.copy2(blob_src / name, dest / name)
+                _bdest = dest / name
+                if _bdest.is_symlink():
+                    _bdest.unlink()
+                shutil.copy2(blob_src / name, _bdest)
                 blobs.append(name)
-        (out / "manifest.json").write_text(json.dumps({
+        _mdest = out / "manifest.json"
+        if _mdest.is_symlink():
+            _mdest.unlink()
+        _mdest.write_text(json.dumps({
             "project_id": _project_id(log),
             "log_head": _last_digest,
             "tx_count": len(lines),
@@ -946,9 +959,14 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
     blob_src = out / "blobs" / "sha256"
     if blob_src.exists():
         dest = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256"
+        if dest.is_symlink():
+            dest.unlink()
         dest.mkdir(parents=True, exist_ok=True)
         for name in _blob_names(out):
-            shutil.copy2(blob_src / name, dest / name)
+            _bdest2 = dest / name
+            if _bdest2.is_symlink():
+                _bdest2.unlink()
+            shutil.copy2(blob_src / name, _bdest2)
 
     from .ops import effective_trusts, imported_ids
 

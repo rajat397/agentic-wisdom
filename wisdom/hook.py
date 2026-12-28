@@ -134,7 +134,8 @@ def handle(harness, event, doc, now=None):
                     _first = []
                 if _first and f"head:{log.head()[:12]}" in _first[0]:
                     return ""  # head unchanged: brief still current
-            identity = (f"[wisdom brief] {pid} head:{log.head()[:12]} "
+            _pid_safe = re.sub(r"[\r\n]", "_", pid)
+            identity = (f"[wisdom brief] {_pid_safe} head:{log.head()[:12]} "
                         f"unit:approx:chars/4")
             _expose_ids = []
             if is_sub and not prompt.strip():
@@ -153,10 +154,11 @@ def handle(harness, event, doc, now=None):
 
                 def _demarcate(_t):
                     # Every line of a quote-prefixed (untrusted) item keeps
-                    # the prefix: embedded newlines must not forge lines
-                    # outside the quote frame (R85 F4).
+                    # the prefix: embedded separators (\n, \r, U+2028/29,
+                    # U+0085) must not forge lines outside the frame (R87 F5).
                     if _t.startswith(QUOTE_PREFIX):
-                        return _t.replace("\n", "\n" + QUOTE_PREFIX)
+                        return re.sub(r"\r\n|\r|\n|\u2028|\u2029|\u0085",
+                                      "\n" + QUOTE_PREFIX, _t)
                     return _t
 
                 body = "\n".join(_demarcate(item["text"])

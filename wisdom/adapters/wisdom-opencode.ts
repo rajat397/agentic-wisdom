@@ -32,13 +32,16 @@ const QUOTE_PREFIX = "[untrusted - quote only] "
 // mirrors wisdom/hook.py): embedded newlines must not escape the frame.
 function demarcate(text: string): string {
   return text.startsWith(QUOTE_PREFIX)
-    ? text.split("\n").join("\n" + QUOTE_PREFIX)
+    ? text.split(/\r\n|\r|\n|\u2028|\u2029|\u0085/).join("\n" + QUOTE_PREFIX)
     : text
 }
 
 function log(line: string) {
   try {
-    fs.mkdirSync(path.dirname(LOG), { recursive: true })
+    const _dir = path.dirname(LOG)
+    try { if (fs.lstatSync(_dir).isSymbolicLink()) return } catch {}
+    try { if (fs.lstatSync(LOG).isSymbolicLink()) fs.unlinkSync(LOG) } catch {}
+    fs.mkdirSync(_dir, { recursive: true })
     fs.appendFileSync(LOG, `${new Date().toISOString()} ${line}\n`)
   } catch {}
 }

@@ -229,6 +229,17 @@ def serve_stdio(project_dir):
     return 0
 
 
+
+def _brief_demarcate(_t):
+    """Per-line quote prefix for untrusted items (R87 F1/F5, mirrors hook.py):
+    every line separator keeps the prefix; non-prefixed items unchanged."""
+    from .paging import QUOTE_PREFIX as _QP
+
+    if _t.startswith(_QP):
+        return re.sub(r"\r\n|\r|\n|\u2028|\u2029|\u0085",
+                      "\n" + _QP, _t)
+    return _t
+
 def _read_resource(log, uri):
     m = re.fullmatch(r"wisdom://([^/]+)/(.+)", uri)
     if not m:
@@ -250,14 +261,7 @@ def _read_resource(log, uri):
         }, record_delivery=False)
         identity = (f"[wisdom brief] {pid} head:{log.head()[:12]} "
                     f"unit:approx:chars/4")
-        def _demarcate(_t):
-            # Per-line quote prefix for untrusted items (R86 F1, mirrors hook.py)
-            from .paging import QUOTE_PREFIX as _QP
-            if _t.startswith(_QP):
-                return _t.replace("\n", "\n" + _QP)
-            return _t
-
-        body = "\n".join(_demarcate(i["text"])
+        body = "\n".join(_brief_demarcate(i["text"])
                           for i in page["items"]) or "memory empty"
         return {"uri": uri, "mimeType": "text/plain", "text": f"{identity}\n{body}"}
     if rest.startswith("datom/"):
@@ -321,7 +325,8 @@ def _read_resource(log, uri):
         if not re.fullmatch(r"[0-9a-f]{64}", sha):
             raise WisdomError(TARGET_NOT_FOUND, f"bad blob id {sha!r}")
         path = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256" / sha
-        if not path.exists():
+        # Regular-file gate: planted symlinks/FIFOs are not served (R87 F2)
+        if path.is_symlink() or not path.is_file():
             raise WisdomError(TARGET_NOT_FOUND, f"blob {sha} not found")
         raw = path.read_bytes()
         try:

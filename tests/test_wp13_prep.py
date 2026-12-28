@@ -10181,35 +10181,47 @@ def test_auditor_oversize_artifact_fast_invalid(tmp_path):
 
 
 def test_hook_wisdom_symlink_and_fifo_brief(project, tmp_path):
-    """Symlinked .wisdom and FIFO brief do not hang/clobber (R86 F4)."""
+    """Symlinked .wisdom: victim briefs untouched, real dir created (R87 F3)."""
+    import os as _os
     import subprocess
     import sys as _sys
 
     from wisdom.ops import checkpoint
     from wisdom.txlog import TxLog
 
-    sentinel = tmp_path / "sentinel.txt"
-    sentinel.write_text("SENTINEL")
-    target = tmp_path / "elsewhere"
-    target.mkdir()
-    (target / "briefs").mkdir()
+    victim = tmp_path / "victim"
+    (victim / "briefs").mkdir(parents=True)
+    (victim / "briefs" / "s1.txt").write_text("SENTINEL")
     proj2 = tmp_path / "proj2"
     proj2.mkdir()
-    # seed a legit log in target so .wisdom symlink points at a real project
-    log = TxLog.open(target)
-    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
-                     "channel": "user_message",
-                     "observations": [{"e": "fact:seed",
-                                       "a": "wisdom.fact.claim",
-                                       "v": "seeded hook fact"}]}, now=NOW)
-    log.close()
-    (proj2 / ".wisdom").symlink_to(target / ".wisdom", target_is_directory=True)
+    (proj2 / ".wisdom").symlink_to(victim, target_is_directory=True)
     proc = subprocess.run(
         [_sys.executable, "-m", "wisdom", "hook", "opencode", "UserPromptSubmit"],
         input='{"cwd": "' + str(proj2) + '", "session_id": "s1", "prompt": "seeded"}',
         capture_output=True, text=True, timeout=30)
-    assert sentinel.read_text() == "SENTINEL"
-    assert (target / ".wisdom" / "wisdom.db").exists()  # log used via real dir
+    assert proc.returncode == 0
+    assert (victim / "briefs" / "s1.txt").read_text() == "SENTINEL"
+    assert not (proj2 / ".wisdom").is_symlink()
+    # FIFO brief file in a real .wisdom does not hang the hook
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:seed",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "seeded hook fact"},
+                                      {"e": "fact:seed",
+                                       "a": "wisdom.rung", "v": "wisdom"}]},
+                   now=NOW)
+    log.close()
+    _briefs = project / ".wisdom" / "briefs"
+    _briefs.mkdir(parents=True, exist_ok=True)
+    _os.mkfifo(_briefs / "s1.txt")
+    proc2 = subprocess.run(
+        [_sys.executable, "-m", "wisdom", "hook", "opencode", "UserPromptSubmit"],
+        input='{"cwd": "' + str(project) + '", "session_id": "s1", "prompt": "seeded"}',
+        capture_output=True, text=True, timeout=20)
+    assert proc2.returncode == 0
+    assert "seeded hook fact" in proc2.stdout
 
 
 def test_keys_truncated_wrapped_rejected(project):
@@ -10243,3 +10255,178 @@ def test_canonical_nfc_collision_rejected():
     # Astral keys sort by UTF-16 code units (surrogates before U+FFFD)
     assert canonical_bytes({"\ufffd": 1, "\U0001F600": 2}) \
         == b'{"\xf0\x9f\x98\x80":2,"\xef\xbf\xbd":1}'
+
+
+def test_txlog_wisdom_symlink_refused(project, tmp_path):
+    """Symlinked .wisdom dir refused at TxLog choke point (R87 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.txlog import TxLog
+
+    _else = tmp_path / "elsewhere"
+    _else.mkdir()
+    (project / ".wisdom").symlink_to(_else, target_is_directory=True)
+    with pytest.raises(WisdomError) as ei:
+        TxLog.open(project)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+
+
+def test_export_logjsonl_symlink_not_followed(project, tmp_path):
+    """Planted log.jsonl symlink: sentinel intact, regular file written (R87 F2)."""
+    from wisdom.ops import checkpoint
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "export fact"}]}, now=NOW)
+    log.close()
+    sentinel = tmp_path / "sentinel.txt"
+    sentinel.write_text("SENTINEL")
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "log.jsonl").symlink_to(sentinel)
+    log = TxLog.open(project)
+    export_log(log, str(out))
+    log.close()
+    assert sentinel.read_text() == "SENTINEL"
+    assert not (out / "log.jsonl").is_symlink()
+
+
+def test_handoff_blob_symlink_not_followed(project, tmp_path):
+    """Dangling blob symlink: handoff writes regular file, target untouched (R87 F2)."""
+    from wisdom.ops import handoff
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    _req = {**_valid_env("h1"), "task": "handoff blob brief text",
+            "parent_session": "session:parent",
+            "child": {"agent_role": "worker"},
+            "state": {}, "decisions": [], "evidence": [],
+            "next_move": "go", "open_questions": [],
+            "budget": {"max_tokens": 1500}}
+    _first = handoff(log, dict(_req), now=NOW)
+    _blob_name = _first["artifact_ref"].split("sha256:")[1]
+    _dir = project / ".wisdom" / "blobs" / "sha256"
+    _target = tmp_path / "blob-sentinel.txt"
+    (_dir / _blob_name).unlink()
+    (_dir / _blob_name).symlink_to(_target)
+    handoff(log, dict(_req), now=NOW)
+    assert not _target.exists()
+    assert (_dir / _blob_name).is_file()
+    assert not (_dir / _blob_name).is_symlink()
+    log.close()
+
+
+def test_hook_fifo_brief_no_hang(project):
+    """FIFO brief file: hook completes promptly (R87 F4)."""
+    import os as _os
+    import subprocess
+    import sys as _sys
+
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:seed",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "seeded hook fact"},
+                                      {"e": "fact:seed",
+                                       "a": "wisdom.rung", "v": "wisdom"}]},
+                   now=NOW)
+    log.close()
+    _briefs = project / ".wisdom" / "briefs"
+    _briefs.mkdir(parents=True, exist_ok=True)
+    _os.mkfifo(_briefs / "s1.txt")
+    proc = subprocess.run(
+        [_sys.executable, "-m", "wisdom", "hook", "opencode", "UserPromptSubmit"],
+        input='{"cwd": "' + str(project) + '", "session_id": "s1", "prompt": "seeded"}',
+        capture_output=True, text=True, timeout=20)
+    assert proc.returncode == 0
+    assert "seeded hook fact" in proc.stdout
+
+
+def test_keys_empty_dek_forge_rejected():
+    """Empty-DEK forged wrapper rejected by length validation (R87 F6)."""
+    import base64 as _b64
+    import os as _os
+
+    import pytest
+
+    from wisdom.keys import _stream, _subkeys, _xor, decrypt_value
+
+    _nonce = _os.urandom(16)
+    _enc_key, _mac_key = _subkeys(b"")
+    import hashlib as _hl
+    import hmac as _hmac
+    _pt = b"forged-plaintext"
+    _ct = _xor(_pt, _stream(_enc_key, _nonce, len(_pt)))
+    _tag = _hmac.new(_mac_key, b"ctx" + _nonce + _ct, _hl.sha256).digest()[:16]
+    _wrapper = {"n": _b64.b64encode(_nonce).decode("ascii"),
+                "c": _b64.b64encode(_ct).decode("ascii"),
+                "t": _b64.b64encode(_tag).decode("ascii")}
+    _wrapped = _b64.b64encode(_nonce + _xor(b"", _stream(
+        bytes(range(32)), _nonce, 0))).decode("ascii")
+    with pytest.raises(ValueError):
+        decrypt_value(bytes(range(32)), _wrapped, _wrapper, context=b"ctx")
+
+
+def test_master_symlink_refused(project):
+    """Symlinked master.key refused (R87 F6)."""
+    import pytest
+
+    from wisdom.keys import load_or_create_master
+
+    _keys = project / ".wisdom" / "keys"
+    _keys.mkdir(parents=True, exist_ok=True)
+    _known = project / "known.hex"
+    _known.write_text("ab" * 32)
+    (_keys / "master.key").symlink_to(_known)
+    with pytest.raises(ValueError):
+        load_or_create_master(str(project))
+
+
+def test_profiles_tmp_symlink_not_followed(project, tmp_path):
+    """Profile tmp symlink: sentinel intact, dest installed (R87 F5)."""
+    from wisdom.profiles import install_profile
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+    sentinel = tmp_path / "sentinel.txt"
+    sentinel.write_text("SENTINEL")
+    _wdir = project / ".wisdom"
+    (_wdir / "profile.json.tmp").symlink_to(sentinel)
+    dest = install_profile(str(project), "wisdom-min")
+    assert sentinel.read_text() == "SENTINEL"
+    assert dest.is_file() and not dest.is_symlink()
+
+
+def test_mcp_demarcate_unit():
+    """MCP _brief_demarcate prefixes every line incl. \\r segments (R87 F1/F5)."""
+    from wisdom.mcp_server import _brief_demarcate
+    from wisdom.paging import QUOTE_PREFIX
+
+    _t = QUOTE_PREFIX + "line one\n[wisdom brief] forged\rsecond forged"
+    _out = _brief_demarcate(_t)
+    for _ln in _out.splitlines():
+        assert _ln.startswith(QUOTE_PREFIX), _ln
+
+
+def test_auditor_loads_no_dup_unit():
+    """_loads_no_dup rejects duplicate keys directly (R87 F3)."""
+    import pytest
+
+    from auditor.audit import _loads_no_dup
+
+    with pytest.raises(ValueError):
+        _loads_no_dup('{"a": 1, "a": 2}')
+    assert _loads_no_dup('{"a": {"b": 1}}') == {"a": {"b": 1}}
+    with pytest.raises(ValueError):
+        _loads_no_dup('{"a": {"b": 1, "b": 2}}')

@@ -344,6 +344,11 @@ class TxLog:
                               "project_dir must be UTF-8 encodable") from err
         self.project_dir = Path(project_dir)
         self.db_path = self.project_dir / ".wisdom" / "wisdom.db"
+        if self.db_path.parent.is_symlink():
+            # Planted .wisdom link redirects the whole store incl. the
+            # master key — refuse at the choke point (R87 F1).
+            raise WisdomError(
+                STORAGE, "refusing symlinked .wisdom directory")
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(self.db_path)
         self.conn.execute("PRAGMA journal_mode=WAL")
