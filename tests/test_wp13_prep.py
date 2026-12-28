@@ -9243,3 +9243,28 @@ def test_cli_bench_corrupt_typed_error(project, tmp_path):
     assert r.returncode != 0
     assert "Traceback" not in r.stderr
     assert _json.loads(r.stdout)["error"]["code"] == "WISDOM_E_STORAGE"
+
+
+def test_mcp_export_cache_legal_hold_toggle(project):
+    """MCP export cache reflects legal-hold toggles (R78 F1)."""
+    import json as _json
+
+    from wisdom.mcp_server import _read_resource
+    from wisdom.ops import checkpoint, set_legal_hold
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "held fact"}]}, now=NOW)
+    tid = s["accepted"][0]
+    _pid = log.get_meta("project_id")
+    _uri = f"wisdom://{_pid}/export/head"
+    _first = _json.loads(_read_resource(log, _uri)["text"])
+    assert _first["legal_holds"] == []
+    set_legal_hold(log, [tid])
+    _second = _json.loads(_read_resource(log, _uri)["text"])
+    assert _second["legal_holds"] == [tid]
+    log.close()

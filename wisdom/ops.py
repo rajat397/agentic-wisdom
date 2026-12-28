@@ -2177,6 +2177,9 @@ def commit(log, req, now=None):
                 _row = log.conn.execute(
                     "SELECT op, a FROM datom WHERE id = ?",
                     (did,)).fetchone()
+                if _row is None:
+                    raise WisdomError(
+                        STORAGE, "corrupt datom row missing")
                 if _row[0] == "assert" and _row[1] not in (
                         "wisdom.conflict.rule", "wisdom.evidence",
                         "wisdom.rationale"):

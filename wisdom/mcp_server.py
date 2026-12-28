@@ -330,6 +330,22 @@ def _read_resource(log, uri):
                     _part, (bytes, bytearray)) else str(_part).encode("utf-8"))
                 _sig.update(b"\x01")
             _sig.update(b"\x00")
+        # Meta-derived manifest fields + blob inventory (R78 F1): legal
+        # holds and project_id live in meta (no tx), blobs on disk.
+        for (_mk, _mv) in log.conn.execute(
+                "SELECT key, CAST(value AS BLOB) FROM meta"
+                " WHERE key = 'project_id' OR key LIKE 'legal_hold:%'"
+                " ORDER BY key"):
+            _sig.update(str(_mk).encode("utf-8"))
+            _sig.update(b"\x01")
+            _sig.update(bytes(_mv) if isinstance(
+                _mv, (bytes, bytearray)) else str(_mv).encode("utf-8"))
+            _sig.update(b"\x00")
+        _blob_dir = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256"
+        if _blob_dir.is_dir():
+            for _bp in sorted(_blob_dir.iterdir(), key=lambda q: q.name):
+                _sig.update(_bp.name.encode("utf-8"))
+                _sig.update(b"\x00")
         _head = _sig.hexdigest()
         _cached = _EXPORT_CACHE.get(_head)
         if _cached is None:
