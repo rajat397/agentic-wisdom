@@ -1040,6 +1040,24 @@ def test_bench_field_root_depth_parity(tmp_path):
         ("recall-extra101", {"steps": [{"recall": {
             "query": "x",
             "budget": {"max_tokens": 2000, "x": nested(101)}}}]}, True),
+        ("handoff-task101", {"steps": [{"handoff": {
+            "task": nested(101)}}]}, False),
+        ("handoff-decisions101", {"steps": [{"handoff": {
+            "task": "t", "decisions": nested(101)}}]}, False),
+        ("handoff-evidence101", {"steps": [{"handoff": {
+            "task": "t", "evidence": nested(101)}}]}, False),
+        ("handoff-nextmove101", {"steps": [{"handoff": {
+            "task": "t", "next_move": nested(101)}}]}, False),
+        ("handoff-openq101", {"steps": [{"handoff": {
+            "task": "t", "open_questions": nested(101)}}]}, False),
+        ("commit-action101", {"steps": [{"commit": {
+            "action": nested(101), "target": "last",
+            "target_rung": "belief"}}]}, False),
+        ("commit-rung101", {"steps": [{"commit": {
+            "action": "promote", "target": "last",
+            "target_rung": nested(101)}}]}, False),
+        ("recall-budget123", {"steps": [{"recall": {
+            "query": "x", "budget": 123}}]}, False),
     ]
     for label, scenario, ok in cases:
         sc = tmp_path / f"{label}.json"
@@ -3167,6 +3185,16 @@ def test_append_inner_datom_gates(project):
                            parent_tx={"a": "\ud800"}, now=NOW),
         lambda: log.append(op="checkpoint", writer_session_id="s", datoms=[],
                            destroy_keys=["\ud800"], now=NOW),
+        lambda: log.append(op="checkpoint", writer_session_id="s",
+                           datoms=[{**base, "e": 123}], now=NOW),
+        lambda: log.append(op="checkpoint", writer_session_id="s",
+                           datoms=[{**base, "e": ""}], now=NOW),
+        lambda: log.append(op="checkpoint", writer_session_id="s",
+                           datoms=[{**base, "a": 123}], now=NOW),
+        lambda: log.append(op="checkpoint", writer_session_id="s",
+                           datoms=[{**base, "a": ""}], now=NOW),
+        lambda: log.append(op="checkpoint", writer_session_id="s", datoms=[],
+                           destroy_keys=[123], now=NOW),
     ]
     for fn in probes:
         with pytest.raises(WisdomError) as ei:

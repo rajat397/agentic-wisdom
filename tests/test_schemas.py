@@ -318,3 +318,31 @@ def test_schema_fixtures_accept_reject_exactly(tmp_path):
             with pytest.raises(WisdomError):
                 _ops_accept(op, row, log)
             log.close()
+
+
+def test_envelope_project_id_and_required_legs(project):
+    """project_id type leg + missing-only required legs (R160 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    for _bad_pid in (123, ["p"], "\ud800"):
+        with pytest.raises(WisdomError) as _ei:
+            checkpoint(log, {**_env(boundary="stop", channel="user_message",
+                                    observations=[{"e": "fact:port",
+                                                   "a": "wisdom.fact.claim",
+                                                   "v": "1"}]),
+                             "project_id": _bad_pid}, now=NOW)
+        assert _ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    for _del in ("idempotency_key", "harness"):
+        _req = _env(boundary="stop", channel="user_message",
+                    observations=[{"e": "fact:port", "a": "wisdom.fact.claim",
+                                   "v": "1"}])
+        del _req[_del]
+        with pytest.raises(WisdomError) as _ei2:
+            checkpoint(log, _req, now=NOW)
+        assert _ei2.value.code == "WISDOM_E_INVALID_REQUEST"
+    log.close()
