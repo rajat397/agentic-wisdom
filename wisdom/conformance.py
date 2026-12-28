@@ -68,25 +68,23 @@ def _mapped_integrity_problems(tests_dir, mapped_names):
         except Exception:
             continue  # unreadable files already reported by test_names
         _seen = {}
-        _TRY_TYPES = tuple(
-            _t for _t in (getattr(_ast, "Try", None),
-                          getattr(_ast, "TryStar", None)) if _t)
 
         def _collect(_stmts):
-            for _node in _stmts:
+            # Generic module-level walk (R170 F1): descend every compound
+            # statement body (If/Try/For/While/With/Match/...) but never
+            # into function/class scopes — a def there cannot rebind the
+            # module-level name pytest collects.
+            _stack = list(_stmts)
+            while _stack:
+                _node = _stack.pop()
                 if isinstance(_node, (_ast.FunctionDef,
                                       _ast.AsyncFunctionDef)):
                     if _node.name in mapped_names:
                         _seen.setdefault(_node.name, []).append(_node)
-                elif isinstance(_node, _ast.If):
-                    _collect(_node.body)
-                    _collect(_node.orelse)
-                elif isinstance(_node, _TRY_TYPES):
-                    _collect(_node.body)
-                    for _h in _node.handlers:
-                        _collect(_h.body)
-                    _collect(_node.orelse)
-                    _collect(_node.finalbody)
+                    continue
+                if isinstance(_node, _ast.ClassDef):
+                    continue
+                _stack.extend(_ast.iter_child_nodes(_node))
 
         _collect(_tree.body)
 

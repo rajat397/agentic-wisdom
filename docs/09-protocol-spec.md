@@ -1092,7 +1092,9 @@ source_ref), `freshness {state, valid_from, valid_to, tx_seq, tx_time, age_secon
 
 Every **page** carries: `page_id`, `tier`, `as_of`, `log_head`, `index_head`,
 `degraded {flag, reason}`, `budget {unit, max, used, dropped_items, deduped_items}`,
-`items`, `cursor`.
+`items`, `cursor`. `budget.deduped_items` counts near-duplicate
+collapses generated while producing this page (a resumed page
+regenerates its prefix, so predecessor hits reappear in its count).
 
 `trust` is the recorded channel class (display and audit); `effective_trust` is the
 class the authority verdict consumes after the import cap and endorsement of §8.2.

@@ -808,3 +808,32 @@ def test_rank_candidates_iter_lazy_prefix_fast():
     _first = [next(_gen)[0]["did"] for _ in range(8)]
     assert time.time() - _t0 < 1.0
     assert len(set(_first)) == 8
+
+
+def test_tail_dedupe_reported_counts(project):
+    """deduped_items = hits generated producing this page (R170 F2)."""
+    log = TxLog.open(project)
+    from wisdom.ops import commit as _commit
+
+    _seed(log, text="port wisdom unique fact", key="td9x", entity="fact:td9x")
+    _tid = log.conn.execute(
+        "SELECT id FROM datom WHERE e='fact:td9x'").fetchone()[0]
+    _commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-tail-commit-2",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [_tid], "target_rung": "wisdom",
+        "owner": "user:you", "rationale": "test",
+    }, now=NOW)
+    _shared = "port shared " + " ".join(f"w{i}" for i in range(19))
+    _seed(log, text=_shared, key="td10x", entity="fact:td10x")
+    _seed(log, text=_shared + " extra", key="td11x", entity="fact:td11x")
+    page1 = _recall(log, "port", idempotency_key="wp4-tail3-001",
+                    budget={"max_tokens": 2000, "max_items": 1})
+    assert page1["budget"]["deduped_items"] == 0
+    page2 = _recall(log, "port", idempotency_key="wp4-tail3-002",
+                    budget={"max_tokens": 2000, "max_items": 1},
+                    cursor=page1["cursor"])
+    assert page2["budget"]["deduped_items"] == 1
+    assert page2["cursor"] is None
+    log.close()

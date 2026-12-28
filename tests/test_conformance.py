@@ -114,3 +114,12 @@ def test_mapped_integrity_detects_shadow_and_hollow(tmp_path):
     _probs3 = _mapped_integrity_problems(
         _td, {"test_chain_detects_tamper"})
     assert any("hollow" in p for p in _probs3)
+    (_td / "test_x.py").write_text(
+        "def test_chain_detects_tamper():\n"
+        "    assert True\n"
+        "for _x in (1,):\n"
+        "    def test_chain_detects_tamper():\n"
+        "        pass\n")
+    _probs4 = _mapped_integrity_problems(
+        _td, {"test_chain_detects_tamper"})
+    assert any("duplicate" in p for p in _probs4)
