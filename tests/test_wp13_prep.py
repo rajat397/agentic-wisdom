@@ -9133,10 +9133,14 @@ def test_live_conflict_prov_flip_dead_row_storage(project):
     log.close()
 
 
-def test_latest_rung_column_flip_storage(project):
-    """Rung e-column flip is STORAGE at _latest_rung itself (R76 F4)."""
+def test_latest_rung_column_flip_storage(project, monkeypatch):
+    """Rung e-column flip is STORAGE at _latest_rung itself (R76 F4).
+
+    Companion _dead_and_superseded is stubbed out so the firing site is
+    _latest_rung's own content-filtered scan (R77 F1 pin isolation)."""
     import pytest
 
+    import wisdom.ops as _ops
     from wisdom.errors import WisdomError
     from wisdom.ops import _latest_rung, checkpoint, commit
     from wisdom.txlog import TxLog
@@ -9160,6 +9164,8 @@ def test_latest_rung_column_flip_storage(project):
     log.conn.execute(
         "UPDATE datom SET e='fact:other' WHERE id=?", (rid,))
     log.conn.commit()
+    monkeypatch.setattr(_ops, "_dead_and_superseded",
+                        lambda _log: (set(), set()))
     with pytest.raises(WisdomError) as ei:
         _latest_rung(log, "fact:x")
     assert ei.value.code == "WISDOM_E_STORAGE"
@@ -9201,3 +9207,39 @@ def test_bench_corrupt_row_valueerror_family(project):
     ]}
     with pytest.raises(ValueError):
         run_scenario(scenario, project, now=NOW)
+
+
+def test_cli_bench_corrupt_typed_error(project, tmp_path):
+    """CLI bench on corrupt store: typed JSON error, no traceback (R77 F2)."""
+    import json as _json
+
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:seed",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "unrelated seeded text"}]},
+                   now=NOW)
+    seed_id = s["accepted"][0]
+    log.close()
+    log = TxLog.open(project)
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE datom SET v_json=? WHERE id=?",
+        (_json.dumps({"enc": "00"}), seed_id))
+    log.conn.commit()
+    log.close()
+    scenario = tmp_path / "scenario.json"
+    scenario.write_text(_json.dumps({"name": "corrupt-baseline", "steps": [
+        {"recall": {"query": "absenttoken", "tier": "on_demand",
+                    "budget": {"max_tokens": 500, "max_items": 10}}}]}))
+    r = _cli("bench", "--project", str(project), "--scenario", str(scenario))
+    assert r.returncode != 0
+    assert "Traceback" not in r.stderr
+    assert _json.loads(r.stdout)["error"]["code"] == "WISDOM_E_STORAGE"

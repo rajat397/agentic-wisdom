@@ -186,8 +186,14 @@ def main(argv=None):
             except (ValueError, TypeError, AttributeError, RecursionError) as err:
                 raise WisdomError(INVALID_REQUEST,
                                   f"malformed scenario: {err}")
-            _out({"status": "ok", **run_scenario(scenario, args.project,
-                                                  now=pinned_now)})
+            try:
+                _bench_result = run_scenario(
+                    scenario, args.project, now=pinned_now)
+            except ValueError as err:
+                # Bench corrupt-data family -> typed CLI error (R77 F2)
+                raise WisdomError(
+                    STORAGE, f"corrupt bench data: {err}") from err
+            _out({"status": "ok", **_bench_result})
             return 0
         if args.command == "verify":
             from .portability import verify_export
