@@ -96,7 +96,8 @@ def ingest(log, db_path, *, project_dir, limit=None, now=None):
                 continue
             datoms = []
             _parts_cursor = conn.execute(
-                "SELECT CAST(p.id AS BLOB) AS part_id_b, p.time_created,"
+                "SELECT CAST(p.id AS BLOB) AS part_id_b,"
+                " CAST(p.time_created AS BLOB) AS tc_b,"
                 " CAST(p.data AS BLOB) AS part_data_b,"
                 " CAST(m.data AS BLOB) AS message_data_b"
                 "  FROM part p JOIN message m ON m.id = p.message_id"
@@ -108,9 +109,6 @@ def ingest(log, db_path, *, project_dir, limit=None, now=None):
                 try:
                     p = next(_parts_iter)
                 except StopIteration:
-                    break
-                except (UnicodeDecodeError, sqlite3.OperationalError):
-                    skipped_bad_id += 1
                     break
                 if limit is not None and parts >= limit:
                     break
@@ -155,7 +153,13 @@ def ingest(log, db_path, *, project_dir, limit=None, now=None):
                 if channel is None:
                     continue
                 try:
-                    _valid_from = _iso(p["time_created"])
+                    _tc_s = bytes(p["tc_b"]).decode("utf-8")
+                except (UnicodeDecodeError, TypeError, ValueError):
+                    skipped_bad_id += 1
+                    continue
+                _ts = int(_tc_s) if _tc_s.lstrip("-").isdigit() else _tc_s
+                try:
+                    _valid_from = _iso(_ts)
                 except (TypeError, ValueError, OverflowError, OSError):
                     continue
                 parts += 1

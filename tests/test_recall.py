@@ -207,3 +207,49 @@ def test_cursor_tampered(project):
     with _pytest.raises(WisdomError) as err:
         _recall(log, "memory", cursor=bad)
     assert err.value.code == "WISDOM_E_CURSOR"
+
+
+def _expire(log, did, key):
+    from wisdom.ops import forget
+
+    forget(log, {
+        "protocol_version": "0.1", "idempotency_key": key,
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1.18.35"},
+        "mode": "expire", "reason_code": "user_request",
+        "authorization": {"principal": "user:o", "role": "owner"},
+        "selectors": {"datom_ids": [did]}}, now=NOW)
+
+
+def test_cursor_erasure_delivered_no_loss(project):
+    """Erasing a delivered item mid-pagination loses nothing (R153 F1)."""
+    log = TxLog.open(project)
+    _seed(log, [f"memory item {i}" for i in range(5)])
+    page1 = _recall(log, "memory", max_items=2)
+    assert len(page1["items"]) == 2 and page1["cursor"]
+    _a = page1["items"][0]["datom_ids"][0]
+    _expire(log, _a, "c407-expire-a1")
+    page2 = _recall(log, "memory", max_items=2, cursor=page1["cursor"])
+    assert {i["text"] for i in page1["items"]}.isdisjoint(
+        {i["text"] for i in page2["items"]})
+    page3 = _recall(log, "memory", max_items=2, cursor=page2["cursor"])
+    assert len(page3["items"]) == 1
+    _all = {i["text"] for p in (page1, page2, page3) for i in p["items"]}
+    assert len(_all) == 5  # A delivered page1 counts; nothing else lost
+    log.close()
+
+
+def test_cursor_erasure_upcoming_counted(project):
+    """Erasing an upcoming item counts it skipped (R153 F1)."""
+    log = TxLog.open(project)
+    _seed(log, [f"memory item {i}" for i in range(5)])
+    page1 = _recall(log, "memory", max_items=2)
+    assert len(page1["items"]) == 2 and page1["cursor"]
+    _page2_peek = _recall(log, "memory", max_items=2, cursor=page1["cursor"])
+    _c = _page2_peek["items"][0]["datom_ids"][0]
+    _expire(log, _c, "c407-expire-c1")
+    page2 = _recall(log, "memory", max_items=2, cursor=page1["cursor"])
+    assert len(page2["items"]) == 2
+    assert page2["budget"]["erased_items"] == 1
+    assert _c not in {d for i in page2["items"] for d in i["datom_ids"]}
+    log.close()

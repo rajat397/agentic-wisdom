@@ -14044,3 +14044,39 @@ def test_validate_datom_blob_refs_entry_gate():
           "valid_from": None, "valid_to": None}
     _problem = _validate_datom(_d, set())
     assert _problem is not None and "blob_refs" in _problem
+
+
+def test_ingest_decode_hostile_time_row_skipped_not_truncating(tmp_path):
+    """Decode-hostile time_created row skipped; later parts ingest (R153 F2)."""
+    import json
+    import sqlite3
+
+    from wisdom.ingest import ingest
+    from wisdom.txlog import TxLog
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    dbp = tmp_path / "src2.db"
+    c = sqlite3.connect(dbp)
+    c.executescript(
+        "CREATE TABLE session(id TEXT, directory TEXT, time_updated INT);"
+        "CREATE TABLE message(id TEXT, session_id TEXT, time_created INT,"
+        " data TEXT);"
+        "CREATE TABLE part(id TEXT, session_id TEXT, message_id TEXT,"
+        " time_created, data TEXT);")
+    c.execute("INSERT INTO session VALUES ('s1', ?, 1)", (str(proj),))
+    c.execute("INSERT INTO message VALUES ('m1','s1',1,?)",
+              (json.dumps({"role": "user"}),))
+    c.execute("INSERT INTO part VALUES ('p1','s1','m1',1000,?)",
+              (json.dumps({"type": "text", "text": "good one here"}),))
+    c.execute("INSERT INTO part VALUES ('p2','s1','m1',CAST(x'FFFE' AS TEXT),?)",
+              (json.dumps({"type": "text", "text": "bad time row here"}),))
+    c.execute("INSERT INTO part VALUES ('p3','s1','m1',2000,?)",
+              (json.dumps({"type": "text", "text": "good three here"}),))
+    c.commit()
+    c.close()
+    log = TxLog.open(proj)
+    result = ingest(log, dbp, project_dir=proj)
+    assert result["parts"] == 2
+    assert result["skipped_bad_id"] == 1
+    log.close()

@@ -1295,35 +1295,51 @@ def recall(log, req, now=None, record_delivery=True):
                                   f"as_of tx_seq {as_of_seq} is beyond log head {max_seq}")
     else:
         as_of_seq = None
+    # C-407 snapshot: resumed pages rank the watermark snapshot, then
+    # revalidate each candidate against the current log (erased items
+    # are skipped + counted, never shifting the window).
+    _snap_seq = watermark if watermark is not None else as_of_seq
+    if _snap_seq is not None and as_of_seq is not None:
+        _snap_seq = min(_snap_seq, as_of_seq)
     # t_eval is the pinned valid_time when asked, else the request clock (8.10).
     t_eval = (as_of or {}).get("valid_time") or now
     imported = imported_ids(log)
-    eff = effective_trusts(log, as_of_seq)
+    eff = effective_trusts(log, _snap_seq)
     # The projection is a pure function of the log prefix [1..s]: retracts and
     # redactions appended after s must not leak into an as-of answer.
     retracted = set()
     for _did, vtext, tseq, _cbody in log.conn.execute("SELECT id, CAST(v_json AS BLOB), tx_seq, CAST(content AS BLOB) FROM datom WHERE op='retract'"):
         if type(tseq) is not int:
             raise WisdomError(STORAGE, "corrupt datom tx_seq")
-        if as_of_seq is None or tseq <= as_of_seq:
+        if _snap_seq is None or tseq <= _snap_seq:
             _tt = _verified_tombstone(log, _did, _cbody, vtext, op="retract")
             if _tt:
                 retracted.add(_tt)
     for _did, vtext, tseq, _cbody in log.conn.execute("SELECT id, CAST(v_json AS BLOB), tx_seq, CAST(content AS BLOB) FROM datom WHERE op='redact'"):
         if type(tseq) is not int:
             raise WisdomError(STORAGE, "corrupt datom tx_seq")
-        if as_of_seq is not None and tseq > as_of_seq:
+        if _snap_seq is not None and tseq > _snap_seq:
             continue
         _t = _verified_tombstone(log, _did, _cbody, vtext, op="redact")
         if _t:
             retracted.add(_t)
+    _erased_now = set()
+    if watermark is not None:
+        for _op_e in ("retract", "redact"):
+            for _did_e, _vt_e, _ts_e, _cb_e in log.conn.execute(
+                    "SELECT id, CAST(v_json AS BLOB), tx_seq,"
+                    " CAST(content AS BLOB) FROM datom WHERE op=?", (_op_e,)):
+                _t_e = _verified_tombstone(
+                    log, _did_e, _cb_e, _vt_e, op=_op_e)
+                if _t_e:
+                    _erased_now.add(_t_e)
     rungs = {}
     for _rid, ctext, rung_seq, _rce, _rca, _rcop, _vj2 in log.conn.execute(
         "SELECT id, CAST(content AS BLOB), tx_seq, CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"
     ):
         if type(rung_seq) is not int:
             raise WisdomError(STORAGE, "corrupt datom tx_seq")
-        if as_of_seq is not None and rung_seq > as_of_seq:
+        if _snap_seq is not None and rung_seq > _snap_seq:
             continue
         c = log.plain_content(ctext, _rid, _vj2)
         log.verify_datom_identity(_rid, c, _vj2)
@@ -1340,10 +1356,10 @@ def recall(log, req, now=None, record_delivery=True):
     superseded = set()
     for _sdid, _sseq, _targets in _load_supersedes(
             log, skip_ids=retracted,
-            max_seq=as_of_seq):
+            max_seq=_snap_seq):
         superseded.update(_targets)
     match = fts_query(text) if text else None
-    if text and as_of_seq is not None:
+    if text and _snap_seq is not None:
         # An as-of answer is a pure function of the log prefix, but the FTS
         # view reflects current erasure - so query the log directly (scan;
         # fine at slice scale).
@@ -1353,7 +1369,7 @@ def recall(log, req, now=None, record_delivery=True):
             # Content is encrypted at rest; decrypt-filter in Python (slice scale).
             for _did, _ctext, _trust, _prov, _tseq, _ce2, _ca2, _cop2, _cvf2, _cvt2, _vj2 in log.conn.execute(
                     "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB), CAST(provenance AS BLOB), tx_seq, CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(valid_from AS BLOB), CAST(valid_to AS BLOB), CAST(v_json AS BLOB) FROM datom"
-                    " WHERE op='assert' AND tx_seq <= ?", (as_of_seq,)):
+                    " WHERE op='assert' AND tx_seq <= ?", (_snap_seq,)):
                 _pcont = log.plain_content(_ctext, _did, _vj2)
                 log.verify_datom_identity(_did, _pcont, _vj2)
                 _plain = _canon_bytes(_pcont).decode("utf-8").lower()
@@ -1379,9 +1395,9 @@ def recall(log, req, now=None, record_delivery=True):
         if query.get("attributes"):
             _conds.append(f"a IN ({_ph_list(query['attributes'])})")
             _params += list(query["attributes"])
-        if as_of_seq is not None:
+        if _snap_seq is not None:
             _conds.append("tx_seq <= ?")
-            _params.append(as_of_seq)
+            _params.append(_snap_seq)
         rows = log.conn.execute(
             "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB), CAST(provenance AS BLOB), tx_seq, 0, CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(valid_from AS BLOB), CAST(valid_to AS BLOB), CAST(v_json AS BLOB) FROM datom"
             " WHERE " + " AND ".join(_conds) + " ORDER BY tx_seq",
@@ -1400,7 +1416,7 @@ def recall(log, req, now=None, record_delivery=True):
     for did, content_text, trust, prov_text, tx_seq, bm25, _ce2, _ca2, _cop2, _cvf2, _cvt2, _vj2 in rows:
         if type(tx_seq) is not int:
             raise WisdomError(STORAGE, "corrupt datom tx_seq")
-        if as_of_seq is not None and tx_seq > as_of_seq:
+        if _snap_seq is not None and tx_seq > _snap_seq:
             continue
         if watermark is not None and tx_seq > watermark:
             continue  # cursor snapshot: newer writes wait for a fresh query
@@ -1514,12 +1530,12 @@ def recall(log, req, now=None, record_delivery=True):
         for c in candidates)
     if _needs_corr:
         _corr_best, _src_verified = _corroboration_map(
-            log, candidates, eff, retracted, superseded, as_of_seq, watermark,
+            log, candidates, eff, retracted, superseded, _snap_seq, watermark,
             tx_times)
     else:
         _corr_best = {}
         _checks_s = _source_checks(log, eff, retracted, superseded,
-                                   as_of_seq, watermark) if candidates else {}
+                                   _snap_seq, watermark) if candidates else {}
         for _c in candidates:
             _prov_complete(_c["provenance"])
         _src_verified = {c["did"]: True for c in candidates
@@ -1555,12 +1571,15 @@ def recall(log, req, now=None, record_delivery=True):
     deduped += _dd
     items = []
     _audit_ids = []
-    used = dropped = 0
+    used = dropped = erased_items = 0
     consumed = 0
     for c, rung in deliverable[offset:]:
         if len(items) >= max_items:
             break
         consumed += 1
+        if c["did"] in _erased_now:
+            erased_items += 1
+            continue
         tokens = item_tokens(c["delivered"])
         if used + tokens > eff_max_tokens or (
                 per_item_cap is not None and tokens > per_item_cap):
@@ -1628,7 +1647,8 @@ def recall(log, req, now=None, record_delivery=True):
     _head_seq = log.conn.execute(
         "SELECT COALESCE(MAX(tx_seq), 0) FROM tx").fetchone()[0]
     cursor_out = (
-        encode_cursor(secret, {"query_hash": query_hash, "watermark": _head_seq,
+        encode_cursor(secret, {"query_hash": query_hash,
+                               "watermark": watermark if watermark is not None else _head_seq,
                                "offset": next_offset, "page_id": page_id,
                                "exp": _epoch_seconds(now) + 900})
         if next_offset < len(deliverable) else None
@@ -1644,7 +1664,8 @@ def recall(log, req, now=None, record_delivery=True):
                      "reason": "view behind log" if index_head != log_head else None},
         "budget": {"unit": "approx:chars/4", "max": max_tokens, "used": used,
                    "reserve": _RESERVE[tier],
-                   "dropped_items": dropped, "deduped_items": deduped},
+                   "dropped_items": dropped, "deduped_items": deduped,
+                   "erased_items": erased_items},
         "items": items,
         "cursor": cursor_out,
     }
