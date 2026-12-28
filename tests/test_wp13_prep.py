@@ -12086,3 +12086,69 @@ def test_perf_machine_decode_tolerated(monkeypatch):
 
     monkeypatch.setattr(_P, "read_text", _boom)
     assert isinstance(_machine(), str)
+
+
+def test_hook_briefs_eacces_returns_text(project):
+    """chmod-000 briefs dir: cache miss, brief still returned (R102 F1)."""
+    import os as _os
+
+    from wisdom import hook
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:seed",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "seeded hook fact"},
+                                      {"e": "fact:seed",
+                                       "a": "wisdom.rung", "v": "wisdom"}]},
+                   now=NOW)
+    log.close()
+    _briefs = project / ".wisdom" / "briefs"
+    _briefs.mkdir(parents=True, exist_ok=True)
+    _os.chmod(_briefs, 0o000)
+    try:
+        out = hook.handle("opencode", "UserPromptSubmit",
+                          {"cwd": str(project), "session_id": "s1",
+                           "prompt": "seeded hook fact"})
+        assert "seeded hook fact" in out
+    finally:
+        _os.chmod(_briefs, 0o755)
+
+
+def test_hook_nul_pathlike_typed(project):
+    """PathLike NUL cwd: INVALID_REQUEST typed (R102 F4)."""
+    from pathlib import Path as _P
+
+    import pytest
+
+    from wisdom import hook
+    from wisdom.errors import WisdomError
+
+    with pytest.raises(WisdomError) as ei:
+        hook.handle("opencode", "SessionStart",
+                    {"cwd": _P("/tmp/a\x00b"), "session_id": "s"})
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+
+
+def test_txlog_parent_eacces_storage(project, tmp_path):
+    """chmod-000 project root: STORAGE not raw PermissionError (R102 F2)."""
+    import os as _os
+    import subprocess
+    import sys as _sys
+
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+    _os.chmod(project, 0o000)
+    try:
+        _code = ("from wisdom.txlog import TxLog; TxLog.open(%r)" % str(project))
+        proc = subprocess.run([_sys.executable, "-c", _code],
+                              capture_output=True, text=True, timeout=30)
+        assert proc.returncode != 0
+        assert "WISDOM_E_STORAGE" in proc.stderr
+    finally:
+        _os.chmod(project, 0o755)

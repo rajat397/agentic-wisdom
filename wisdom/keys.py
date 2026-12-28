@@ -79,7 +79,11 @@ def decrypt_value(master, wrapped_b64, wrapper, context=b""):
 
 
 def _read_master(key_path):
-    if key_path.is_symlink():
+    try:
+        _is_link2 = key_path.is_symlink()
+    except OSError as err:
+        raise ValueError(f"master key stat failed: {err}") from err
+    if _is_link2:
         raise ValueError("refusing symlinked master key")
     # A concurrent creator may be mid-write: retry brief reads before
     # declaring corruption (O_EXCL winner writes promptly, then fsyncs).
@@ -130,7 +134,11 @@ def load_or_create_master(project_dir):
     key_dir = _wdir_k / "keys"
     key_path = key_dir / "master.key"
     # Refuse symlinked master (known-key plant / chmod through link, R86 F6)
-    if key_dir.is_symlink() or key_path.is_symlink():
+    try:
+        _is_link = key_dir.is_symlink() or key_path.is_symlink()
+    except OSError as err:
+        raise ValueError(f"master key stat failed: {err}") from err
+    if _is_link:
         raise ValueError("refusing symlinked master key path")
     if key_path.exists():
         return _read_master(key_path)

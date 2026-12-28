@@ -311,7 +311,12 @@ def export_log(log, out_dir):
             raise WisdomError(
                 STORAGE, f"source blobs unreadable: {err}") from err
         out = Path(out_dir)
-        if out.is_symlink():
+        try:
+            _out_is_link = out.is_symlink()
+        except OSError as _err:
+            raise WisdomError(
+                STORAGE, f"export out stat failed: {_err}") from _err
+        if _out_is_link:
             try:
                 out.unlink()  # never write through a planted link (R87 F2)
             except OSError as _err:

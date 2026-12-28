@@ -76,7 +76,7 @@ def handle(harness, event, doc, now=None):
         cwd = doc.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     except OSError as err:
         raise WisdomError(STORAGE, f"cwd unavailable: {err}") from err
-    if isinstance(cwd, str) and "\x00" in cwd:
+    if "\x00" in str(cwd):
         raise WisdomError(INVALID_REQUEST, "cwd must not contain NUL")
     try:
         root = Path(cwd).resolve()
@@ -145,15 +145,15 @@ def handle(harness, event, doc, now=None):
             else:
                 _brief_name = f"{_safe(session)}.txt"
             brief = root / ".wisdom" / "briefs" / _brief_name
-            if brief.exists() and not brief.is_symlink():
-                try:
-                    if not stat.S_ISREG(os.lstat(brief).st_mode):
-                        raise OSError("brief is not a regular file")
-                    _first = brief.read_text(encoding="utf-8").splitlines()[:1]
-                except (OSError, UnicodeDecodeError):
-                    _first = []
-                if _first and f"head:{log.head()[:12]}" in _first[0]:
-                    return ""  # head unchanged: brief still current
+            _first = []
+            try:
+                if stat.S_ISREG(os.lstat(brief).st_mode):
+                    _first = brief.read_text(
+                        encoding="utf-8").splitlines()[:1]
+            except (OSError, UnicodeDecodeError):
+                _first = []
+            if _first and f"head:{log.head()[:12]}" in _first[0]:
+                return ""  # head unchanged: brief still current
             _pid_safe = re.sub(r"[\r\n\u2028\u2029\u0085]", "_", pid)
             identity = (f"[wisdom brief] {_pid_safe} head:{log.head()[:12]} "
                         f"unit:approx:chars/4")

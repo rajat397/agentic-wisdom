@@ -2360,7 +2360,12 @@ def handoff(log, req, now=None):
             STORAGE, f"store directory stat failed: {_err}") from _err
     if not _stat_h.S_ISDIR(_wmode_h):
         raise WisdomError(STORAGE, "refusing non-directory .wisdom")
-    if _blobs_dir.is_symlink():
+    try:
+        _blobs_link = _blobs_dir.is_symlink()
+    except OSError as _err:
+        raise WisdomError(
+            STORAGE, f"handoff blobs stat failed: {_err}") from _err
+    if _blobs_link:
         try:
             _blobs_dir.unlink()  # intermediate component guard (R88 F2)
         except OSError as _err:
@@ -2369,7 +2374,12 @@ def handoff(log, req, now=None):
     elif _blobs_dir.exists() and not _blobs_dir.is_dir():
         raise WisdomError(
             STORAGE, "handoff blobs path is not a directory")
-    if blob_dir.is_symlink():
+    try:
+        _blob_link = blob_dir.is_symlink()
+    except OSError as _err:
+        raise WisdomError(
+            STORAGE, f"handoff blob dir stat failed: {_err}") from _err
+    if _blob_link:
         try:
             blob_dir.unlink()
         except OSError as _err:
@@ -2384,7 +2394,12 @@ def handoff(log, req, now=None):
         raise WisdomError(
             STORAGE, f"handoff blob dir failed: {_err}") from _err
     blob_path = blob_dir / blob
-    if blob_path.is_symlink():
+    try:
+        _bp_link = blob_path.is_symlink()
+    except OSError as _err:
+        raise WisdomError(
+            STORAGE, f"handoff blob stat failed: {_err}") from _err
+    if _bp_link:
         try:
             blob_path.unlink()  # dangling link: replace, never write through (R87 F2)
         except OSError as _err:
@@ -2751,6 +2766,13 @@ def forget(log, req, now=None):
                 _stack.extend(_o)
         return _out
 
+    def _is_link(_p):
+        try:
+            return _p.is_symlink()
+        except OSError as _err:
+            raise WisdomError(
+                STORAGE, f"blob path stat failed: {_err}") from _err
+
     def _remaining_blob_refs(exclude_ids):
         _refs = set()
         for _oid, _ovtext in log.conn.execute(
@@ -2877,7 +2899,7 @@ def forget(log, req, now=None):
             # Heal orphaned blob files (crash-window / prior post-commit
             # refusal): unlink now-unreferenced refs (R95 F1).
             _bdir_h = Path(log.project_dir) / ".wisdom" / "blobs"
-            if _bdir_h.is_symlink() or (_bdir_h / "sha256").is_symlink():
+            if _is_link(_bdir_h) or _is_link(_bdir_h / "sha256"):
                 raise WisdomError(
                     STORAGE, "refusing symlinked blobs directory in heal")
             _refs_ex = set()
@@ -2968,7 +2990,7 @@ def forget(log, req, now=None):
             f"SELECT count(*) FROM fts_doc WHERE datom_id IN ({_ph_s})",
             _shredded_all).fetchone()[0]
         _bdir_s = Path(log.project_dir) / ".wisdom" / "blobs"
-        if _bdir_s.is_symlink() or (_bdir_s / "sha256").is_symlink():
+        if _is_link(_bdir_s) or _is_link(_bdir_s / "sha256"):
             raise WisdomError(
                 STORAGE, "refusing symlinked blobs directory in shred")
         _refs_pre_s = set()
@@ -3003,7 +3025,7 @@ def forget(log, req, now=None):
                     STORAGE,
                     f"corrupt datom value: {err}") from err
         _bdir = Path(log.project_dir) / ".wisdom" / "blobs"
-        if _bdir.is_symlink() or (_bdir / "sha256").is_symlink():
+        if _is_link(_bdir) or _is_link(_bdir / "sha256"):
             raise WisdomError(
                 STORAGE, "refusing symlinked blobs directory in shred")
         _deleted_files = 0
@@ -3086,8 +3108,8 @@ def forget(log, req, now=None):
                 },
             })
     _bdir_r = Path(log.project_dir) / ".wisdom" / "blobs"
-    if mode == "redact" and (_bdir_r.is_symlink()
-                             or (_bdir_r / "sha256").is_symlink()):
+    if mode == "redact" and (_is_link(_bdir_r)
+                             or _is_link(_bdir_r / "sha256")):
         raise WisdomError(
             STORAGE, "refusing symlinked blobs directory in forget")
     if mode == "redact":
@@ -3129,7 +3151,7 @@ def forget(log, req, now=None):
                     STORAGE,
                     f"corrupt datom value: {err}") from err
         _bdir = Path(log.project_dir) / ".wisdom" / "blobs"
-        if _bdir.is_symlink() or (_bdir / "sha256").is_symlink():
+        if _is_link(_bdir) or _is_link(_bdir / "sha256"):
             raise WisdomError(
                 STORAGE, "refusing symlinked blobs directory in shred")
         for _h in sorted(_refs_r - _remaining_r):

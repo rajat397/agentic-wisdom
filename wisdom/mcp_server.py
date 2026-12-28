@@ -332,7 +332,16 @@ def _read_resource(log, uri):
             raise WisdomError(TARGET_NOT_FOUND, f"bad blob id {sha!r}")
         path = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256" / sha
         # Regular-file gate: planted symlinks/FIFOs are not served (R87 F2)
-        if path.is_symlink() or not path.is_file():
+        try:
+            _bmode = path.lstat().st_mode
+        except FileNotFoundError:
+            raise WisdomError(TARGET_NOT_FOUND, f"blob {sha} not found") from None
+        except OSError as _err:
+            raise WisdomError(
+                STORAGE, f"blob stat failed: {_err}") from _err
+        import stat as _stat_b
+
+        if _stat_b.S_ISLNK(_bmode) or not _stat_b.S_ISREG(_bmode):
             raise WisdomError(TARGET_NOT_FOUND, f"blob {sha} not found")
         try:
             raw = path.read_bytes()

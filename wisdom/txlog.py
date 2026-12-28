@@ -344,13 +344,21 @@ class TxLog:
                               "project_dir must be UTF-8 encodable") from err
         self.project_dir = Path(project_dir)
         self.db_path = self.project_dir / ".wisdom" / "wisdom.db"
-        if self.db_path.parent.is_symlink():
+        try:
+            import stat as _stat_pm
+
+            _pmode = self.db_path.parent.lstat().st_mode
+        except FileNotFoundError:
+            _pmode = None
+        except OSError as err:
+            raise WisdomError(
+                STORAGE, f"store dir stat failed: {err}") from err
+        if _pmode is not None and _stat_pm.S_ISLNK(_pmode):
             # Planted .wisdom link redirects the whole store incl. the
             # master key — refuse at the choke point (R87 F1).
             raise WisdomError(
                 STORAGE, "refusing symlinked .wisdom directory")
-        if self.db_path.parent.exists() \
-                and not self.db_path.parent.is_dir():
+        if _pmode is not None and not _stat_pm.S_ISDIR(_pmode):
             raise WisdomError(STORAGE, ".wisdom is not a directory")
         _db_ok = True
         try:

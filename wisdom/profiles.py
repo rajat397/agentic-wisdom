@@ -96,11 +96,18 @@ def _project_dir(project_dir):
 
 def _wisdom_dir(project_dir):
     _wd = _project_dir(project_dir) / ".wisdom"
-    if _wd.exists() and not _wd.is_dir() and not _wd.is_symlink():
-        raise WisdomError(STORAGE, ".wisdom is not a directory")
-    if _wd.is_symlink():
+    try:
+        _wmode = _wd.lstat().st_mode
+    except FileNotFoundError:
+        return _wd
+    except OSError as err:
+        raise WisdomError(
+            STORAGE, f".wisdom stat failed: {err}") from err
+    if stat.S_ISLNK(_wmode):
         # Planted .wisdom redirect: refuse like TxLog (R88 F1)
         raise WisdomError(STORAGE, "refusing symlinked .wisdom directory")
+    if not stat.S_ISDIR(_wmode):
+        raise WisdomError(STORAGE, ".wisdom is not a directory")
     return _wd
 
 

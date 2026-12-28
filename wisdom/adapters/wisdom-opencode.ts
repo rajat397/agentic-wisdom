@@ -43,6 +43,9 @@ function log(line: string) {
     try {
       const _st = fs.lstatSync(LOG)
       if (_st.isSymbolicLink() || !_st.isFile()) fs.unlinkSync(LOG)
+      // unlink failure must not fall through to append-through (R102 F3)
+      const _st2 = fs.lstatSync(LOG)
+      if (_st2.isSymbolicLink() || !_st2.isFile()) return
     } catch {}
     fs.mkdirSync(_dir, { recursive: true })
     fs.appendFileSync(LOG, `${new Date().toISOString()} ${line}\n`)
