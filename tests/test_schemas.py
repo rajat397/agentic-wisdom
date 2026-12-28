@@ -412,6 +412,19 @@ def test_envelope_project_id_and_required_legs(project):
                            "budget": {"max_tokens": 2000},
                            "session_id": _bad_sid}, now=NOW)
         assert _ei4.value.code == "WISDOM_E_INVALID_REQUEST"
+    with pytest.raises(WisdomError) as _ei10:
+        checkpoint(log, {**_env(boundary="stop", channel="user_message",
+                                observations=[{"e": "fact:port",
+                                               "a": "wisdom.fact.claim",
+                                               "v": "1"}]),
+                         "harness": {"id": "", "version": "1"}}, now=NOW)
+    assert _ei10.value.code == "WISDOM_E_INVALID_REQUEST"
+    with pytest.raises(WisdomError) as _ei11:
+        checkpoint(log, [], now=NOW)
+    assert _ei11.value.code == "WISDOM_E_INVALID_REQUEST"
+    with pytest.raises(WisdomError) as _ei12:
+        _recall(log, "x", now=NOW)
+    assert _ei12.value.code == "WISDOM_E_INVALID_REQUEST"
     for _del in ("idempotency_key", "harness"):
         _req = _env(boundary="stop", channel="user_message",
                     observations=[{"e": "fact:port", "a": "wisdom.fact.claim",
