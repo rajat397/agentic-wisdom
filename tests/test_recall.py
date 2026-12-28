@@ -416,3 +416,109 @@ def test_cursor_valid_time_mode_added_on_resume_keeps_item(project):
     assert _fid in _seen
     assert len(_seen) == 3
     log.close()
+
+
+def _seed_expired_mix(log):
+    from wisdom.ops import checkpoint as _cp
+
+    _ids = {}
+    for _key, _entity, _text, _vt in (
+            ("exp-e", "fact:expe", "memory memory expired item",
+             "2020-01-01T00:00:00Z"),
+            ("exp-n1", "fact:n1", "memory normal one", None),
+            ("exp-n2", "fact:n2", "memory normal two", None)):
+        _obs = {"e": _entity, "a": "wisdom.fact.claim", "v": _text}
+        if _vt:
+            _obs["valid_to"] = _vt
+        _ids[_entity] = _cp(log, {
+            "protocol_version": "0.1", "idempotency_key": f"{_key}-obs",
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1.18.35"},
+            "boundary": "stop", "channel": "user_message",
+            "observations": [_obs]}, now=NOW)["accepted"][0]
+    return _ids
+
+
+def _recall_inc(log, cursor=None, include=None, max_items=1):
+    _req = {
+        "protocol_version": "0.1",
+        "idempotency_key": "recall-inc-001",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1.18.35"},
+        "query": {"text": "memory"}, "tier": "on_demand",
+        "budget": {"max_tokens": 2000, "max_items": max_items}}
+    if cursor:
+        _req["cursor"] = cursor
+    if include is not None:
+        _req["include"] = include
+    import hashlib as _hl
+
+    _req["idempotency_key"] = "recall-inc-" + _hl.sha256(
+        repr((cursor, include, max_items)).encode()).hexdigest()[:8]
+    return recall(log, _req, now=NOW)
+
+
+def _drain(log, first, **kw):
+    _seen = [i["datom_ids"][0] for i in first["items"]]
+    _cur = first["cursor"]
+    while _cur:
+        _p = _recall_inc(log, cursor=_cur, **kw)
+        _seen += [i["datom_ids"][0] for i in _p["items"]]
+        _cur = _p["cursor"]
+    return _seen
+
+
+def test_cursor_include_expired_omitted_on_resume(project):
+    """expired included page1, omitted page2: no loss (R156 F1)."""
+    log = TxLog.open(project)
+    _ids = _seed_expired_mix(log)
+    page1 = _recall_inc(log, include={"expired": True})
+    assert page1["cursor"]
+    _seen = _drain(log, page1)
+    assert set(_seen) == set(_ids.values()) and len(_seen) == 3
+    log.close()
+
+
+def test_cursor_include_expired_added_on_resume_no_repeat(project):
+    """expired excluded page1, added page2: no repeat/entry (R156 F1)."""
+    log = TxLog.open(project)
+    _ids = _seed_expired_mix(log)
+    page1 = _recall_inc(log)
+    assert page1["cursor"]
+    _p1 = {i["datom_ids"][0] for i in page1["items"]}
+    _seen = _drain(log, page1, include={"expired": True})
+    assert _ids["fact:expe"] not in _seen
+    assert len(_seen) == len(set(_seen)) == 2
+    assert _p1 <= set(_seen)
+    log.close()
+
+
+def test_cursor_include_summaries_toggle_pinned(project):
+    """summaries mode pinned across pages both directions (R156 F1)."""
+    from wisdom.ops import checkpoint as _cp
+
+    def _setup(log):
+        _cp(log, {
+            "protocol_version": "0.1", "idempotency_key": "sum-001-obs",
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1.18.35"},
+            "boundary": "stop", "channel": "user_message",
+            "observations": [{"e": "fact:sum", "a": "wisdom.summary",
+                              "v": "memory summary text"}]}, now=NOW)
+        _seed(log, ["memory normal one", "memory normal two"])
+
+    log = TxLog.open(project)
+    _setup(log)
+    page1 = _recall_inc(log, include={})
+    _seen = _drain(log, page1, include={"summaries": False})
+    _texts = {i for i in _seen}
+    assert len(_seen) == 3 and len(_texts) == 3
+    log.close()
+    log = TxLog.open(project / "b")
+    _setup(log)
+    page1 = _recall_inc(log, include={"summaries": False})
+    _seen = _drain(log, page1)
+    _sum_id = log.conn.execute(
+        "SELECT id FROM datom WHERE a='wisdom.summary'").fetchone()[0]
+    assert _sum_id not in _seen and len(_seen) == 2
+    log.close()

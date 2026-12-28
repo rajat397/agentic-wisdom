@@ -1231,6 +1231,8 @@ def recall(log, req, now=None, record_delivery=True):
     watermark = None
     _cursor_t_eval = None
     _cursor_vt = None
+    _cursor_exp = None
+    _cursor_sum = None
     if req.get("cursor"):
         payload = decode_cursor(secret, req["cursor"])
         _exp = payload.get("exp")
@@ -1271,6 +1273,16 @@ def recall(log, req, now=None, record_delivery=True):
                 if not isinstance(_vtm, bool):
                     raise WisdomError(CURSOR, "cursor vt_mode malformed")
                 _cursor_vt = _vtm
+            for _mk, _mn in (("expired_mode", "_cursor_exp"),
+                             ("summaries_mode", "_cursor_sum")):
+                _mv = payload.get(_mk)
+                if _mv is not None:
+                    if not isinstance(_mv, bool):
+                        raise WisdomError(CURSOR, f"cursor {_mk} malformed")
+                    if _mn == "_cursor_exp":
+                        _cursor_exp = _mv
+                    else:
+                        _cursor_sum = _mv
         else:  # legacy {q, o} cursor
             if payload.get("q") != text:
                 raise WisdomError(CURSOR, "cursor belongs to a different query")
@@ -1416,6 +1428,10 @@ def recall(log, req, now=None, record_delivery=True):
             _params,
         ).fetchall()
 
+    _inc_exp = _cursor_exp if _cursor_exp is not None else bool(
+        (_include or {}).get("expired"))
+    _inc_sum = _cursor_sum if _cursor_sum is not None else (
+        (_include or {}).get("summaries") is not False)
     # Pass 1: live, deduplicated candidates (conflict sides differ in v, so
     # they never collapse), with conflicts computed over the whole set.
     candidates = []
@@ -1453,7 +1469,7 @@ def recall(log, req, now=None, record_delivery=True):
                 STORAGE, "column/content mismatch")
         if did in retracted:
             continue  # dead rows verified above, then excluded (R71 F6)
-        if (_include or {}).get("summaries") is False and (
+        if not _inc_sum and (
                 content.get("derived_summary")
                 or str(content.get("a", "")) == "wisdom.summary"
                 or str(content.get("a", "")).startswith("wisdom.summary.")):
@@ -1573,8 +1589,7 @@ def recall(log, req, now=None, record_delivery=True):
         if _trust_min_rank is not None and trust_rank(
                 eff.get(c["did"], c["trust"])) < _trust_min_rank:
             continue
-        if c["fresh"]["state"] == "expired" and not (
-                req.get("include") or {}).get("expired"):
+        if c["fresh"]["state"] == "expired" and not _inc_exp:
             continue  # expired excluded by default (10.3/11.1)
         if tier == "always" and not (rung == "wisdom" and eff.get(c["did"], c["trust"]) in ("system", "user")):
             continue
@@ -1665,6 +1680,8 @@ def recall(log, req, now=None, record_delivery=True):
                                "watermark": watermark if watermark is not None else _head_seq,
                                "t_eval": t_eval,
                                "vt_mode": _vt_active,
+                               "expired_mode": _inc_exp,
+                               "summaries_mode": _inc_sum,
                                "offset": next_offset, "page_id": page_id,
                                "exp": _epoch_seconds(now) + 900})
         if next_offset < len(deliverable) else None
