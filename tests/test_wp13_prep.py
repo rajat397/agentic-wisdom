@@ -2404,6 +2404,17 @@ def test_checkpoint_recall_typing_pinned(project):
                              "query": {"rungs": ["bogus"]},
                              "tier": "on_demand",
                              "budget": {"max_tokens": 2000}}, now=NOW),
+        lambda: recall(log, {**_valid_env("q8"), "query": {"attributes": 123},
+                             "tier": "on_demand",
+                             "budget": {"max_tokens": 2000}}, now=NOW),
+        lambda: recall(log, {**_valid_env("q9"),
+                             "query": {"attributes": "wisdom.fact.claim"},
+                             "tier": "on_demand",
+                             "budget": {"max_tokens": 2000}}, now=NOW),
+        lambda: recall(log, {**_valid_env("q10"),
+                             "query": {"attributes": [123]},
+                             "tier": "on_demand",
+                             "budget": {"max_tokens": 2000}}, now=NOW),
     ]
     for fn in probes:
         with pytest.raises(WisdomError) as ei:
@@ -2862,6 +2873,16 @@ def test_handoff_include_focus_semantics(project):
     assert out["included"]["decisions"] is False
     assert "constraints" not in out["included"]
     assert out["focus"] == ["fact:x"]
+    for _k in ("evidence", "open_questions"):
+        _out2 = handoff(log, {**base, "include": {_k: False}}, now=NOW)
+        assert _out2["fields"][_k]["text"] == ""
+        assert _out2["included"][_k] is False
+        _out3 = handoff(log, {**base, _k: "\ud800x",
+                              "include": {_k: False}}, now=NOW)
+        assert _out3["fields"][_k]["text"] == ""
+    _out4 = handoff(log, dict(base), now=NOW)
+    assert _out4["included"]["evidence"] is True
+    assert _out4["included"]["open_questions"] is True
     with pytest.raises(WisdomError) as ei:
         handoff(log, {**base, "child": {"agent_role": "w",
                                         "context_window_tokens": "1500"}},

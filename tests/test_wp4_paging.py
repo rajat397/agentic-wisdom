@@ -366,12 +366,20 @@ def test_valid_time_unparseable_rejected(project):
 
 
 def test_cursor_legacy_and_watermark(project):
+    import pytest as _pt
+
+    from wisdom.errors import WisdomError
     from wisdom.paging import encode_cursor
     log = TxLog.open(project)
     for i in range(3):
         _seed(log, text=f"port legacy {i}", key=f"lg{i}", entity=f"fact:lg{i}")
     secret = log.conn.execute(
         "SELECT value FROM meta WHERE key='cursor_secret'").fetchone()[0]
+    for _bad_o in ("1", True, 1.5, -1, ["x"]):
+        _forged_o = encode_cursor(secret, {"q": "port", "o": _bad_o})
+        with _pt.raises(WisdomError) as _err_o:
+            _recall_raw(log, query={"text": "port"}, cursor=_forged_o)
+        assert _err_o.value.code == "WISDOM_E_CURSOR"
     legacy = encode_cursor(secret, {"q": "port", "o": 1})
     page = _recall_raw(log, query={"text": "port"}, cursor=legacy)
     assert len(page["items"]) >= 1
