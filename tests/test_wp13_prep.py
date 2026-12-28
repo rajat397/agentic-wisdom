@@ -11514,6 +11514,95 @@ def test_forget_heal_symlinked_blobs_refused(project, tmp_path):
     log.close()
 
 
+def _chain_repair_tombstone(log, old_id):
+    """Chain-valid id repair after _forge_row: recompute datom_id, swap PK,
+    rewrite envelope datoms + tx_digest so identity checks pass (R126 F1)."""
+    import json as _json
+
+    from wisdom.datom import datom_id as _datom_id
+    from wisdom.txlog import tx_digest as _tx_digest
+
+    _row = log.conn.execute(
+        "SELECT CAST(content AS BLOB), tx_seq FROM datom WHERE id=?",
+        (old_id,)).fetchone()
+    _plain = log.plain_content(_row[0], old_id)
+    _new_id = _datom_id(_plain)
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='tx'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE datom SET id=? WHERE id=?", (_new_id, old_id))
+    _env = _json.loads(log.conn.execute(
+        "SELECT CAST(envelope AS BLOB) FROM tx WHERE tx_seq=?",
+        (_row[1],)).fetchone()[0].decode("utf-8"))
+    _env["datoms"] = [
+        _new_id if _x == old_id else _x for _x in _env["datoms"]]
+    from wisdom.canonical import canonical_bytes as _cb2
+
+    log.conn.execute(
+        "UPDATE tx SET envelope=?, tx_digest=? WHERE tx_seq=?",
+        (_cb2(_env).decode("utf-8"), _tx_digest(_env), _row[1]))
+    log.conn.commit()
+    return _new_id
+
+
+def _heal_craft_setup(project, mutate):
+    from wisdom.ops import forget
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    ids = _two_blob_setup(log)
+    _req = {**_valid_env("f1"), "mode": "shred",
+            "reason_code": "user_request",
+            "authorization": {"principal": "user:o", "role": "owner"},
+            "selectors": {"datom_ids": ids}}
+    forget(log, dict(_req), now=NOW)
+    _bdir = project / ".wisdom" / "blobs" / "sha256"
+    _bdir.mkdir(parents=True, exist_ok=True)
+    (_bdir / ("aa" * 32)).write_bytes(b"orphaned")
+    _tomb = log.conn.execute(
+        "SELECT id FROM datom WHERE op='redact' ORDER BY tx_seq LIMIT 1"
+    ).fetchone()[0]
+    _forge_row(log, _tomb, mutate)
+    _chain_repair_tombstone(log, _tomb)
+    return log, _req, _bdir
+
+
+def test_forget_heal_blob_refs_null_refused(project):
+    """Present-null blob_refs: heal STORAGE shape, orphan survives (R126 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import forget
+
+    log, _req, _bdir = _heal_craft_setup(
+        project, lambda c: c["v"].__setitem__("blob_refs", None))
+    with pytest.raises(WisdomError) as ei:
+        forget(log, {**_req, "idempotency_key": "key-f2-xxxxxxxx"}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    assert "corrupt redact blob_refs shape" in str(ei.value)
+    assert (_bdir / ("aa" * 32)).exists()
+    log.close()
+
+
+def test_forget_heal_blob_refs_garbage_entry_refused(project):
+    """Garbage blob_refs entry: heal STORAGE entry (R126 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import forget
+
+    log, _req, _bdir = _heal_craft_setup(
+        project, lambda c: c["v"].__setitem__("blob_refs", ["not-hex"]))
+    with pytest.raises(WisdomError) as ei:
+        forget(log, {**_req, "idempotency_key": "key-f2-xxxxxxxx"}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    assert "corrupt redact blob_refs entry" in str(ei.value)
+    assert (_bdir / ("aa" * 32)).exists()
+    log.close()
+
+
 def test_forget_redact_blob_dir_preflight_no_append(project, tmp_path):
     """Redact branch: dir at blob path refuses pre-append (R96 F5a)."""
     import pytest

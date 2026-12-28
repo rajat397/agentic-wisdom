@@ -2726,3 +2726,7 @@ Re-review of `65ce8a2` (838 tests): PARTIAL; R123 fixes verified (whole-content 
 ## Round 125 (PARTIAL, 0 P0/P1/P2 — 2 P3)
 
 Re-review of `2faf250` (887 tests): PARTIAL on two P3s; R124 fixes verified (retract keep exclusion — expire's own target still ships by design via its assert walk; grammar alignment traced at all four boundaries). Fixed same round: heal blob_refs gate aligned to presence form (present-null now STORAGEs like its three sibling gates instead of silently skipping validation); pins completed — _validate_datom entry-grammar unit pin (garbage entry → problem string) and append-gate pin now asserts INVALID_REQUEST code. Full suite: 888 passed.
+
+## Round 126 (PARTIAL, 0 P0/P1/P2 — 1 P3)
+
+Re-review of `a674196` (888 tests): PARTIAL on one P3 — heal blob_refs gates (ops:2930-2943) code-verified but test-unpinned; census FINAL on ref-recognition, checker-integrity, FS surfaces. Fixed same round: chain-valid heal-craft pins — forge (null / garbage entry) + datom_id re-computation + PK swap + canonical envelope rewrite with recomputed tx_digest (raw-bytes digest check first draft caught: json.dumps store failed, canonical store passes); forget noop-retry STORAGEs shape/entry, orphan survives. Mutation check: reverting gate to pre-R125 truthiness form turns null pin RED; restored GREEN. Full suite: 890 passed.
