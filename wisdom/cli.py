@@ -269,6 +269,9 @@ def main(argv=None):
                     _dest.lstat()
                 except FileNotFoundError:
                     _dest_absent = True
+                except ValueError as err:
+                    raise WisdomError(
+                        INVALID_REQUEST, f"adapter dest invalid: {err}") from err
                 except OSError as err:
                     raise WisdomError(
                         STORAGE, f"adapter dest stat failed: {err}") from err

@@ -12392,3 +12392,103 @@ def test_hook_custom_pathlike_typed():
         with pytest.raises(WisdomError):
             hook.handle("opencode", "SessionStart",
                         {"cwd": _bad, "session_id": "s"})
+
+
+def test_export_dest_readonly_preserves_prior(project, tmp_path):
+    """0555 dest sha256 + stale entry: refused BEFORE log overwrite (R106 F1)."""
+    import os as _os
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, handoff
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "export fact"}]}, now=NOW)
+    handoff(log, {**_valid_env("h1"), "task": "blob seed brief",
+                  "parent_session": "session:parent",
+                  "child": {"agent_role": "worker"}, "state": {},
+                  "decisions": [], "evidence": [], "next_move": "go",
+                  "open_questions": [], "budget": {"max_tokens": 1500}},
+            now=NOW)
+    out = tmp_path / "out"
+    export_log(log, str(out))
+    _prior_log = (out / "log.jsonl").read_bytes()
+    _prior_manifest = (out / "manifest.json").read_bytes()
+    _dest = out / "blobs" / "sha256"
+    (_dest / ("ef" * 32)).write_bytes(b"stale")
+    _os.chmod(_dest, 0o555)
+    checkpoint(log, {**_valid_env("seed2"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:y",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "changed fact"}]}, now=NOW)
+    try:
+        with pytest.raises(WisdomError) as ei:
+            export_log(log, str(out))
+        assert ei.value.code == "WISDOM_E_STORAGE"
+        assert (out / "log.jsonl").read_bytes() == _prior_log
+        assert (out / "manifest.json").read_bytes() == _prior_manifest
+        assert (_dest / ("ef" * 32)).exists()
+    finally:
+        _os.chmod(_dest, 0o755)
+        log.close()
+
+
+def test_cli_adapter_remove_nul_dest_typed(project, capsys):
+    """NUL --dest on remove: typed INVALID JSON, no traceback (R106 F2)."""
+    import json as _json
+
+    from wisdom.cli import main
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+    rc = main(["adapter", "remove", "opencode", "--dest", "/tmp/a\x00b",
+               "--force"])
+    _out = capsys.readouterr().out
+    assert rc != 0
+    assert _json.loads(_out)["error"]["code"] == "WISDOM_E_INVALID_REQUEST"
+
+
+def test_differ_projections_chmod_db_valueerror(project, tmp_path):
+    """chmod-000 db: projections() ValueError, not raw PermissionError (R106 F3)."""
+    import os as _os
+    import shutil as _sh
+
+    import pytest
+
+    from interop.differ import projections
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+    _db = project / ".wisdom" / "wisdom.db"
+    _os.chmod(_db, 0o000)
+    try:
+        with pytest.raises(ValueError):
+            projections(str(project))
+    finally:
+        _os.chmod(_db, 0o644)
+
+
+def test_hook_pathlike_runtime_typed(project):
+    """PathLike __fspath__ raising RuntimeError: typed WisdomError (R106 F4)."""
+    import pytest
+
+    from wisdom import hook
+    from wisdom.errors import WisdomError
+
+    class _Bad:
+        def __fspath__(self):
+            raise RuntimeError("boom")
+
+    with pytest.raises(WisdomError):
+        hook.handle("opencode", "SessionStart",
+                    {"cwd": _Bad(), "session_id": "s"})

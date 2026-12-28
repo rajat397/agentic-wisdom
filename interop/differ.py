@@ -63,18 +63,36 @@ def projections(project_dir):
         # quiesced log: the copy is point-in-time, not a live snapshot.
         dest_dir = copy_root / ".wisdom"
         dest_dir.mkdir(parents=True)
-        shutil.copy2(db, dest_dir / "wisdom.db")
+        try:
+            shutil.copy2(db, dest_dir / "wisdom.db")
+        except OSError as _err:
+            raise ValueError(f"db copy failed: {_err}") from _err
         # Hot rollback journal: fail closed like a non-regular -wal
         # (R85 F8) — projecting without it reports stale state as current.
         _journal = real_db.with_name(real_db.name + "-journal")
-        if _journal.exists() or _journal.is_symlink():
+        try:
+            _journal_hit = _journal.exists() or _journal.is_symlink()
+        except OSError as _err:
+            raise ValueError(f"journal stat failed: {_err}") from _err
+        if _journal_hit:
             raise ValueError(f"hot journal present at {_journal}: "
                              "quiesce or checkpoint first")
         wal = real_db.with_name(real_db.name + "-wal")
-        if wal.exists() or wal.is_symlink():
-            if not wal.is_file():
+        try:
+            _wal_hit = wal.exists() or wal.is_symlink()
+        except OSError as _err:
+            raise ValueError(f"wal stat failed: {_err}") from _err
+        if _wal_hit:
+            try:
+                _wal_isfile = wal.is_file()
+            except OSError as _err:
+                raise ValueError(f"wal stat failed: {_err}") from _err
+            if not _wal_isfile:
                 raise ValueError(f"non-regular wal entry at {wal}")
-            shutil.copy2(wal, dest_dir / (db.name + "-wal"))
+            try:
+                shutil.copy2(wal, dest_dir / (db.name + "-wal"))
+            except OSError as _err:
+                raise ValueError(f"wal copy failed: {_err}") from _err
         # Master key lives beside the PROJECT (link side), matching
         # TxLog/keys.py — not beside a symlinked db target (R14 F3).
         master = db.parent / "keys" / "master.key"
@@ -83,8 +101,11 @@ def projections(project_dir):
         except OSError as _err:
             raise ValueError(f"master stat failed: {_err}") from _err
         if _master_isfile:
-            (dest_dir / "keys").mkdir(parents=True, exist_ok=True)
-            shutil.copy2(master, dest_dir / "keys" / "master.key")
+            try:
+                (dest_dir / "keys").mkdir(parents=True, exist_ok=True)
+                shutil.copy2(master, dest_dir / "keys" / "master.key")
+            except OSError as _err:
+                raise ValueError(f"master copy failed: {_err}") from _err
         log = TxLog.open(copy_root)
         try:
             return {row["id"]: row for row in canonical_projections(log)}

@@ -732,6 +732,42 @@ def export_log(log, out_dir):
                     raise WisdomError(
                         STORAGE,
                         f"stale blob dest is a directory: {_entry}")
+        # Purge stale dest blobs (reused --out dir): erased/absent source
+        # blobs must not survive a successful re-export (R91 F2).
+        # Intermediate components cleared first (R92 F1/F2): a planted
+        # out/blobs symlink must not redirect the purge outside dest.
+        _clear_dest_dir(out / "blobs")
+        _dest_blobs = out / "blobs" / "sha256"
+        _clear_dest_dir(_dest_blobs)
+        if _dest_blobs.is_symlink():
+            try:
+                _dest_blobs.unlink()
+                _dest_blobs.mkdir(parents=True, exist_ok=True)
+            except OSError as _err:
+                raise WisdomError(
+                    STORAGE, f"dest blobs reset failed: {_err}") from _err
+        elif _dest_blobs.is_dir():
+            try:
+                _purge_entries = list(_dest_blobs.iterdir())
+            except OSError as err:
+                raise WisdomError(
+                    STORAGE, f"dest blobs unreadable: {err}") from err
+            for _entry in _purge_entries:
+                if _entry.name not in _planned_blobs:
+                    try:
+                        _entry_is_dir2 = _entry.is_dir()
+                    except OSError as _err:
+                        raise WisdomError(
+                            STORAGE, f"dest entry stat failed: {_err}") from _err
+                    if _entry_is_dir2 and not _entry.is_symlink():
+                        raise WisdomError(
+                            STORAGE,
+                            f"stale blob dest is a directory: {_entry}")
+                    try:
+                        _entry.unlink()
+                    except OSError as _err:
+                        raise WisdomError(
+                            STORAGE, f"stale blob purge failed: {_err}") from _err
         _log_dest = out / "log.jsonl"
         _clear_dest_file(_log_dest)
         try:
@@ -779,42 +815,6 @@ def export_log(log, out_dir):
                     raise WisdomError(
                         STORAGE, f"export blob write failed: {_err}") from _err
                 blobs.append(name)
-        # Purge stale dest blobs (reused --out dir): erased/absent source
-        # blobs must not survive a successful re-export (R91 F2).
-        # Intermediate components cleared first (R92 F1/F2): a planted
-        # out/blobs symlink must not redirect the purge outside dest.
-        _clear_dest_dir(out / "blobs")
-        _dest_blobs = out / "blobs" / "sha256"
-        _clear_dest_dir(_dest_blobs)
-        if _dest_blobs.is_symlink():
-            try:
-                _dest_blobs.unlink()
-                _dest_blobs.mkdir(parents=True, exist_ok=True)
-            except OSError as _err:
-                raise WisdomError(
-                    STORAGE, f"dest blobs reset failed: {_err}") from _err
-        elif _dest_blobs.is_dir():
-            try:
-                _purge_entries = list(_dest_blobs.iterdir())
-            except OSError as err:
-                raise WisdomError(
-                    STORAGE, f"dest blobs unreadable: {err}") from err
-            for _entry in _purge_entries:
-                if _entry.name not in blobs:
-                    try:
-                        _entry_is_dir2 = _entry.is_dir()
-                    except OSError as _err:
-                        raise WisdomError(
-                            STORAGE, f"dest entry stat failed: {_err}") from _err
-                    if _entry_is_dir2 and not _entry.is_symlink():
-                        raise WisdomError(
-                            STORAGE,
-                            f"stale blob dest is a directory: {_entry}")
-                    try:
-                        _entry.unlink()
-                    except OSError as _err:
-                        raise WisdomError(
-                            STORAGE, f"stale blob purge failed: {_err}") from _err
         _mdest = out / "manifest.json"
         _clear_dest_file(_mdest)
         try:

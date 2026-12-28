@@ -50,7 +50,7 @@ def handle(harness, event, doc, now=None):
     if doc.get("cwd") is not None:
         try:
             _fs = os.fspath(doc["cwd"])
-        except TypeError as err:
+        except (TypeError, ValueError, RuntimeError, OSError) as err:
             raise WisdomError(INVALID_REQUEST, "cwd must be a path") from err
         if isinstance(_fs, bytes):
             try:
