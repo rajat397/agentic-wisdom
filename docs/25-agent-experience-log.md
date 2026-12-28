@@ -2742,3 +2742,7 @@ Re-review of `2fa8531` (892 tests): PARTIAL — main mixed shred/redact heal tra
 ## Round 129 (PARTIAL, 0 P0/P1/P2 — 2 P3)
 
 Re-review of `3f22481` (898 tests): PARTIAL on two P3 receipt-count residuals — noop heal receipt discarded its unlink count (adjacent branch of R128 F2, always reported blobs_shredded=0), and mixed shred/redact heal count paths were unpinned. Census clean: every ops.py unlink site now symlink-guarded + dir-refused. Fixed same round (TDD: noop count pin RED 0 pre-fix; mixed exact-count pins green on traced-correct code): noop loop counts unlinks into blobs_shredded; pins assert exact values — noop retry ==2 (aa+bb), mixed shred ==2 (shredded C + healed aa), mixed redact ==1 (healed aa). Full suite: 898 passed.
+
+## Round 130 (PASS, 0 findings)
+
+Re-review of `60e84e0` (898 tests): PASS, no P0/P1/P2/P3. R129 claims verified by trace (noop count increment post-unlink only, expire/dry truthful 0, _partial raises before any false-ok receipt; mixed count decompositions exact and mutant-sensitive). Census: all 6 forget _receipt sites carry performed-work counts/ids; all 21 repo unlink sites guarded (symlink/dir/MemoryError typing; hook+keys in recorded fail-open residuals); ref-recognition + checker-integrity intact. No code change; docs-only record. Operator gates (rename/publication, WP11 first report, WP13 sends) remain external.
