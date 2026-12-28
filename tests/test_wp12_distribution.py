@@ -272,3 +272,21 @@ def test_ts_adapter_argv_accepted_by_cli_parsers():
             _argv = [_op, "--project", "/tmp/proj",
                      "--session", "session:t", "--json"]
         _parser_obj.parse_args(_argv)  # SystemExit here = argv drift
+    # Extracted-template parity (R132 F1): argv arrays as written in TS.
+    def _tokens(_text):
+        return [t.strip().strip('"') for t in _text.split(",") if t.strip()]
+
+    _arrays = [_tokens(_m) for _m in re.findall(r"\[(op,[^\]]*)\]", _src)]
+    assert len(_arrays) == 2
+    _measure_arr = [a for a in _arrays if "--session" not in a]
+    _else_arr = [a for a in _arrays if "--session" in a]
+    assert len(_measure_arr) == 1 and len(_else_arr) == 1
+    assert "--json" not in _measure_arr[0]
+    assert "--json" in _else_arr[0]
+    _re_text = re.search(r'\["record-exposure",[^\]]*\]', _src, re.S).group(0)
+    for _flag in ('"--project"', '"--session"', '"--datom"'):
+        assert _flag in _re_text
+    assert '"--json"' not in _re_text
+    _parser_obj.parse_args(
+        ["record-exposure", "--project", "/tmp/proj",
+         "--session", "session:t", "--datom", "datom:x"])
