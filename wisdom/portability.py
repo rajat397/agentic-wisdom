@@ -88,8 +88,12 @@ def _clear_dest_dir(path):
 
 def _loads_strict(text):
     """Strict JSON for untrusted export files: no NaN/Infinity (R20 F4)."""
-    return json.loads(text, parse_constant=reject_nonfinite_constant,
-                      parse_float=strict_float)
+    try:
+        return json.loads(text, parse_constant=reject_nonfinite_constant,
+                          parse_float=strict_float)
+    except (ValueError, TypeError, RecursionError, MemoryError) as err:
+        raise WisdomError(
+            STORAGE, f"corrupt export JSON: {err}") from err
 
 _OPS = ("assert", "retract", "redact")
 _REQUIRED = ("e", "a", "v", "op", "trust", "provenance")
@@ -356,6 +360,7 @@ def export_log(log, out_dir):
         _holds.sort()
         _redacted_ids = set()
         _ref_all = set()
+        _keep_blobs_all = set()
         for _did2, _vtext, _cbody, _cop2 in log.conn.execute(
                 "SELECT id, CAST(v_json AS BLOB), CAST(content AS BLOB), CAST(op AS BLOB) FROM datom WHERE op='retract'"
                 " AND tx_seq <= ?", (_snap_seq,)):
@@ -676,6 +681,17 @@ def export_log(log, out_dir):
                         STORAGE,
                         "export datom id mismatch")
                 full.append(content)
+                _kstack = [content.get("v")]
+                while _kstack:
+                    _ko = _kstack.pop()
+                    if isinstance(_ko, str):
+                        _km = re.fullmatch(r"blob:sha256:([0-9a-f]{64})", _ko)
+                        if _km:
+                            _keep_blobs_all.add(_km.group(1))
+                    elif isinstance(_ko, dict):
+                        _kstack.extend(_ko.values())
+                    elif isinstance(_ko, list):
+                        _kstack.extend(_ko)
             line = {**envelope, "datoms": full, "tx_digest": digest}
             try:
                 lines.append(canonical_bytes(line).decode("utf-8"))
@@ -688,20 +704,7 @@ def export_log(log, out_dir):
             _expected_seq += 1
         # Dest preflight (R94 F1): dir/digest refusals BEFORE log write so
         # a refused re-export never destroys the prior good artifact.
-        _keep_blobs_pf = set()
-        for _ln in lines:
-            for _d in json.loads(_ln)["datoms"]:
-                _stack = [_d.get("v")]
-                while _stack:
-                    _o = _stack.pop()
-                    if isinstance(_o, str):
-                        _m = re.fullmatch(r"blob:sha256:([0-9a-f]{64})", _o)
-                        if _m:
-                            _keep_blobs_pf.add(_m.group(1))
-                    elif isinstance(_o, dict):
-                        _stack.extend(_o.values())
-                    elif isinstance(_o, list):
-                        _stack.extend(_o)
+        _keep_blobs_pf = _keep_blobs_all
         _planned_blobs = [n for n in sorted(_snap_blobs)
                           if not (n in _ref_all and n not in _keep_blobs_pf)]
         _clear_dest_dir(out / "blobs")
@@ -776,20 +779,7 @@ def export_log(log, out_dir):
         except (OSError, MemoryError) as _err:
             raise WisdomError(
                 STORAGE, f"export log write failed: {_err}") from _err
-        _keep_blobs = set()
-        for _ln in lines:
-            for _d in json.loads(_ln)["datoms"]:
-                _stack = [_d.get("v")]
-                while _stack:
-                    _o = _stack.pop()
-                    if isinstance(_o, str):
-                        _m = re.fullmatch(r"blob:sha256:([0-9a-f]{64})", _o)
-                        if _m:
-                            _keep_blobs.add(_m.group(1))
-                    elif isinstance(_o, dict):
-                        _stack.extend(_o.values())
-                    elif isinstance(_o, list):
-                        _stack.extend(_o)
+        _keep_blobs = _keep_blobs_all
         blobs = []
         blob_src = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256"
         if blob_src.exists():

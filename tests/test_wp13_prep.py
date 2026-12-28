@@ -13270,3 +13270,54 @@ def test_verify_iterdir_memoryerror_verdict(project, tmp_path, monkeypatch):
 
     monkeypatch.setattr(_P, "iterdir", _boom)
     assert verify_export(str(out))["ok"] is False
+
+
+def test_export_no_reparse_memoryerror_ok(project, tmp_path, monkeypatch):
+    """Export with bare-loads MemoryError raiser: completes (no reparse) (R119 F1)."""
+    import json as _json
+
+    from wisdom.ops import checkpoint, handoff
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "export fact"}]}, now=NOW)
+    handoff(log, {**_valid_env("h1"), "task": "blob seed brief",
+                  "parent_session": "session:parent",
+                  "child": {"agent_role": "worker"}, "state": {},
+                  "decisions": [], "evidence": [], "next_move": "go",
+                  "open_questions": [], "budget": {"max_tokens": 1500}},
+            now=NOW)
+    _real_loads = _json.loads
+
+    def _boom(_s, *a, **k):
+        if "parse_constant" not in k:
+            raise MemoryError("oom")
+        return _real_loads(_s, *a, **k)
+
+    monkeypatch.setattr(_json, "loads", _boom)
+    _result = export_log(log, str(tmp_path / "out"))
+    assert _result["status"] == "ok"
+    log.close()
+
+
+def test_loads_strict_memoryerror_typed(monkeypatch):
+    """_loads_strict MemoryError -> WisdomError STORAGE (R119 F1)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.portability import _loads_strict
+
+    def _boom(_s, *a, **k):
+        raise MemoryError("oom")
+
+    monkeypatch.setattr(_json, "loads", _boom)
+    with pytest.raises(WisdomError) as ei:
+        _loads_strict("{}")
+    assert ei.value.code == "WISDOM_E_STORAGE"
