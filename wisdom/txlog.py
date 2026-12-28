@@ -536,8 +536,9 @@ class TxLog:
                 log.conn.execute("ALTER TABLE datom ADD COLUMN v_hash TEXT")
                 log.conn.commit()
             _needs_mig = log.get_meta("enc_version") != "1" or log.conn.execute(
-                "SELECT 1 FROM datom WHERE v_hash IS NULL AND"
-                " id IN (SELECT datom_id FROM datom_keys) LIMIT 1").fetchone()
+                "SELECT 1 FROM datom d JOIN datom_keys k"
+                " ON CAST(k.datom_id AS BLOB) = CAST(d.id AS BLOB)"
+                " WHERE d.v_hash IS NULL LIMIT 1").fetchone()
             if _needs_mig:
                 log._migrate_encrypt()
             if not log.conn.execute("SELECT 1 FROM view_head WHERE view='fts'").fetchone():
@@ -1082,7 +1083,9 @@ class TxLog:
                 row = self.conn.execute(
                     "SELECT CAST(payload_digest AS BLOB),"
                     " CAST(response_json AS BLOB) FROM idempotency"
-                    " WHERE key = ? AND op = ?", (idempotency_key, op),
+                    " WHERE CAST(key AS BLOB) = CAST(? AS BLOB)"
+                    " AND CAST(op AS BLOB) = CAST(? AS BLOB)",
+                    (idempotency_key, op),
                 ).fetchone()
                 if row is not None:
                     try:

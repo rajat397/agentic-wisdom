@@ -367,3 +367,38 @@ def test_migration_null_datom_id_fails_loudly(project):
     with pytest.raises(WisdomError) as ei:
         TxLog.open(project)
     assert ei.value.code == "WISDOM_E_STORAGE"
+
+
+def test_migration_probe_blob_key_heals(project):
+    """enc_version=1 + v_hash NULL + BLOB key row still migrates (R151 F1)."""
+    from wisdom.canonical import canonical_bytes
+
+    for _sub, _blob in (("a", False), ("b", True)):
+        _dir = project / _sub
+        log = TxLog.open(_dir)
+        tid = _seed(log)
+        plain = log.plain_content(
+            log.conn.execute("SELECT content FROM datom WHERE id = ?",
+                             (tid,)).fetchone()[0], tid)
+        log.conn.execute("DROP TRIGGER IF EXISTS datom_no_update")
+        log.conn.execute(
+            "UPDATE datom SET content = ?, v_json = ?, v_hash = NULL"
+            " WHERE id = ?",
+            (canonical_bytes(plain).decode("utf-8"),
+             canonical_bytes(plain.get("v")).decode("utf-8"), tid))
+        log.conn.execute("DELETE FROM datom_keys")
+        if _blob:
+            log.conn.execute(
+                "INSERT INTO datom_keys (datom_id, wrapped)"
+                " VALUES (CAST(? AS BLOB), 'dummy')", (tid,))
+        else:
+            log.conn.execute(
+                "INSERT INTO datom_keys (datom_id, wrapped)"
+                " VALUES (?, 'dummy')", (tid,))
+        log.conn.commit()
+        log.close()
+        log2 = TxLog.open(_dir)
+        _vh = log2.conn.execute(
+            "SELECT v_hash FROM datom WHERE id=?", (tid,)).fetchone()[0]
+        assert _vh is not None
+        log2.close()

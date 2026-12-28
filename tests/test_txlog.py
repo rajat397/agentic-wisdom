@@ -168,3 +168,42 @@ def test_stored_checkable_blob_key_row_not_skipped(project):
         log.verify_datom_identity(_did, _fplain, _row[1])
     assert ei2.value.code == "WISDOM_E_STORAGE"
     log.close()
+
+
+def test_idempotency_probe_blob_key_mismatch(project):
+    """BLOB-flipped idempotency key still detects payload mismatch (R151 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+
+    log = TxLog.open(project)
+    log.append(op="checkpoint", writer_session_id="s1",
+               datoms=[_datom("one")], now=FIXED_NOW,
+               idempotency_key="idem-blob-001")
+    log.conn.execute(
+        "UPDATE idempotency SET key=CAST(key AS BLOB)")
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        log.append(op="checkpoint", writer_session_id="s1",
+                   datoms=[_datom("two")], now=FIXED_NOW,
+                   idempotency_key="idem-blob-001")
+    assert ei.value.code == "WISDOM_E_IDEMPOTENCY_MISMATCH"
+    log.close()
+
+
+def test_plain_v_cache_revalidation_blob_key(project):
+    """Cached DEK revalidates against BLOB-class key row (R151 F3)."""
+    log = TxLog.open(project)
+    _r = log.append(op="checkpoint", writer_session_id="s1",
+                    datoms=[_datom("one")], now=FIXED_NOW)
+    _did = _r["datom_ids"][0]
+    _row = log.conn.execute(
+        "SELECT CAST(content AS BLOB), CAST(v_json AS BLOB) FROM datom"
+        " WHERE id=?", (_did,)).fetchone()
+    assert log.plain_content(_row[0], _did, _row[1])["v"] == "one"
+    log.conn.execute(
+        "UPDATE datom_keys SET datom_id=CAST(datom_id AS BLOB)"
+        " WHERE datom_id=?", (_did,))
+    log.conn.commit()
+    assert log.plain_content(_row[0], _did, _row[1])["v"] == "one"
+    log.close()
