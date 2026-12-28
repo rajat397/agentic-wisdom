@@ -277,6 +277,8 @@ def _blob_refs(v):
             m = re.fullmatch(r"blob:sha256:([0-9a-f]{64})", o)
             if m:
                 out.add(m.group(1))
+            elif re.fullmatch(r"[0-9a-f]{64}", o):
+                out.add(o)
         elif isinstance(o, dict):
             stack.extend(o.keys())
             stack.extend(o.values())

@@ -2771,6 +2771,8 @@ def forget(log, req, now=None):
                 _m = re.fullmatch(r"blob:sha256:([0-9a-f]{64})", _o)
                 if _m:
                     _out.add(_m.group(1))
+                elif re.fullmatch(r"[0-9a-f]{64}", _o):
+                    _out.add(_o)
             elif isinstance(_o, dict):
                 _stack.extend(_o.keys())
                 _stack.extend(_o.values())

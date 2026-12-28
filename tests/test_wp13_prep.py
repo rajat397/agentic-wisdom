@@ -13564,3 +13564,82 @@ def test_export_tombstone_prefixed_form_excluded(project, tmp_path):
     _manifest = _json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     assert _h not in _manifest["blobs"]
     assert not (out / "blobs" / "sha256" / _h).exists()
+
+
+def _plant_blob_file(project, _h, _data):
+    _bdir = project / ".wisdom" / "blobs" / "sha256"
+    _bdir.mkdir(parents=True, exist_ok=True)
+    (_bdir / _h).write_bytes(_data)
+
+
+def test_export_tombstone_nested_refs_excluded(project, tmp_path):
+    """Nested/note tombstone refs don't resurrect erased blob (R123 F1)."""
+    import hashlib as _hl
+    import json as _json
+
+    from wisdom.ops import checkpoint
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    _h1 = _hl.sha256(b"nested-blob").hexdigest()
+    _h2 = _hl.sha256(b"note-blob").hexdigest()
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [
+                             {"e": "fact:dead1", "a": "wisdom.fact.claim",
+                              "v": f"blob:sha256:{_h1}"},
+                             {"e": "fact:dead2", "a": "wisdom.fact.claim",
+                              "v": f"blob:sha256:{_h2}"}]}, now=NOW)
+    _plant_blob_file(project, _h1, b"nested-blob")
+    _plant_blob_file(project, _h2, b"note-blob")
+    for _dead, _h, _shape in (
+            (s["accepted"][0], _h1, {"x": {"blob_refs": [f"blob:sha256:{_h1}"]}}),
+            (s["accepted"][1], _h2, {"note": f"blob:sha256:{_h2}"})):
+        log.append(op="forget", writer_session_id="session:test",
+                   datoms=[{"e": "fact:dead", "a": "wisdom.fact.claim",
+                            "v": {"redacted": True,
+                                  "redaction_id": "redaction:testx",
+                                  "original_id": _dead,
+                                  "reason_class": "user_request", **_shape},
+                            "valid_from": NOW, "valid_to": None,
+                            "op": "redact", "trust": "user",
+                            "provenance": {"channel": "user_message",
+                                           "harness_id": "opencode",
+                                           "session_id": "session:test",
+                                           "actor": "user:o",
+                                           "source_ref": None}}], now=NOW)
+    out = tmp_path / "out"
+    export_log(log, str(out))
+    log.close()
+    _manifest = _json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert _h1 not in _manifest["blobs"]
+    assert _h2 not in _manifest["blobs"]
+
+
+def test_forget_artifact_bare_ref_erased(project, tmp_path):
+    """Bare sha256 artifact ref: selector erases artifact datom (R123 F2)."""
+    import hashlib as _hl
+
+    from wisdom.ops import checkpoint, forget
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    _h = _hl.sha256(b"artifact-bytes").hexdigest()
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "artifact fact"}],
+                         "artifacts": [{"uri": "file:///tmp/x.bin",
+                                        "sha256": _h}]}, now=NOW)
+    _plant_blob_file(project, _h, b"artifact-bytes")
+    _bdir = project / ".wisdom" / "blobs" / "sha256"
+    _receipt = forget(log, {**_valid_env("f1"), "mode": "redact",
+                            "reason_code": "user_request",
+                            "authorization": {"principal": "user:o",
+                                              "role": "owner"},
+                            "selectors": {"blob_hashes": [_h]}}, now=NOW)
+    assert _receipt["targets"]
+    assert not (_bdir / _h).exists()
+    log.close()
