@@ -10747,3 +10747,111 @@ def test_forget_shred_blobs_symlink_no_append(project, tmp_path):
     assert ei.value.code == "WISDOM_E_STORAGE"
     assert log.head() == _head
     log.close()
+
+
+def test_cli_bench_fifo_scenario_typed(project, tmp_path):
+    """FIFO scenario file: typed STORAGE, no hang (R90 F1)."""
+    import json as _json
+    import os as _os
+    import subprocess
+    import sys as _sys
+
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+    _fifo = tmp_path / "scenario.json"
+    _os.mkfifo(_fifo)
+    proc = subprocess.run(
+        [_sys.executable, "-m", "wisdom", "bench", "--project", str(project),
+         "--scenario", str(_fifo)],
+        capture_output=True, text=True, timeout=30)
+    assert proc.returncode != 0
+    assert "Traceback" not in proc.stderr
+    assert _json.loads(proc.stdout)["error"]["code"] == "WISDOM_E_STORAGE"
+
+
+def test_txlog_wal_symlink_refused(project, tmp_path):
+    """Symlinked -wal sidecar refused at open, sentinel intact (R90 F3)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+    _sentinel = tmp_path / "sentinel-wal"
+    _sentinel.write_text("SENTINEL")
+    (_sentinel.parent / "x").write_text("x")
+    _wal = project / ".wisdom" / "wisdom.db-wal"
+    if _wal.exists():
+        _wal.unlink()
+    _wal.symlink_to(_sentinel)
+    with pytest.raises(WisdomError) as ei:
+        TxLog.open(project)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    assert _sentinel.read_text() == "SENTINEL"
+
+
+def test_export_fifo_source_blob_storage(project, tmp_path):
+    """FIFO source blob (hex name): STORAGE, no hang (R90 F4)."""
+    import json as _json
+    import os as _os
+    import subprocess
+    import sys as _sys
+
+    from wisdom.ops import checkpoint, handoff
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "export fact"}]}, now=NOW)
+    handoff(log, {**_valid_env("h1"), "task": "blob seed brief",
+                  "parent_session": "session:parent",
+                  "child": {"agent_role": "worker"}, "state": {},
+                  "decisions": [], "evidence": [], "next_move": "go",
+                  "open_questions": [], "budget": {"max_tokens": 1500}},
+            now=NOW)
+    _bdir = project / ".wisdom" / "blobs" / "sha256"
+    _name = next(p.name for p in _bdir.iterdir() if p.is_file())
+    (_bdir / _name).unlink()
+    _os.mkfifo(_bdir / _name)
+    log.close()
+    proc = subprocess.run(
+        [_sys.executable, "-m", "wisdom", "export", "--project", str(project),
+         "--out", str(tmp_path / "out")],
+        capture_output=True, text=True, timeout=30)
+    assert proc.returncode != 0
+    assert "Traceback" not in proc.stderr
+    assert _json.loads(proc.stdout)["error"]["code"] == "WISDOM_E_STORAGE"
+
+def test_forget_expire_blobs_symlink_ok(project, tmp_path):
+    """Expire forget unaffected by symlinked blobs dir (R90 F6)."""
+    import shutil as _sh
+
+    from wisdom.ops import checkpoint, forget
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "x fact"}]}, now=NOW)
+    _victim = tmp_path / "victim-blobs"
+    (_victim / "sha256").mkdir(parents=True)
+    _sh.rmtree(project / ".wisdom" / "blobs", ignore_errors=True)
+    (project / ".wisdom" / "blobs").symlink_to(_victim, target_is_directory=True)
+    _head = log.head()
+    receipt = forget(log, {**_valid_env("f1"), "mode": "expire",
+                           "reason_code": "user_request",
+                           "authorization": {"principal": "user:o",
+                                             "role": "owner"},
+                           "selectors": {"datom_ids": s["accepted"]}},
+                     now=NOW)
+    assert receipt["status"] in ("ok", "partial")
+    assert log.head() != _head
+    log.close()

@@ -2351,6 +2351,9 @@ def handoff(log, req, now=None):
         _blobs_dir.unlink()  # intermediate component guard (R88 F2)
     if blob_dir.is_symlink():
         blob_dir.unlink()
+    elif blob_dir.exists() and not blob_dir.is_dir():
+        raise WisdomError(
+            STORAGE, "handoff blob dir path is not a directory")
     blob_dir.mkdir(parents=True, exist_ok=True)
     blob_path = blob_dir / blob
     if blob_path.is_symlink():
@@ -2875,7 +2878,11 @@ def forget(log, req, now=None):
         for _h in sorted(_refs_s - _remaining_refs):
             _fp = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256" / _h
             if _fp.exists():
-                _fp.unlink()
+                try:
+                    _fp.unlink()
+                except OSError as _err:
+                    raise WisdomError(
+                        STORAGE, f"blob unlink failed: {_err}") from _err
                 _deleted_files += 1
         _ver_s, _locs_s = _verify(_loaded_s, _shredded_all, mode)
         if _locs_s:
@@ -2947,7 +2954,8 @@ def forget(log, req, now=None):
                 },
             })
     _bdir_r = Path(log.project_dir) / ".wisdom" / "blobs"
-    if _bdir_r.is_symlink() or (_bdir_r / "sha256").is_symlink():
+    if mode == "redact" and (_bdir_r.is_symlink()
+                             or (_bdir_r / "sha256").is_symlink()):
         raise WisdomError(
             STORAGE, "refusing symlinked blobs directory in forget")
     _lease = log.acquire_lease(f"forget:{req['session_id']}", ttl_seconds=30)
@@ -2989,7 +2997,11 @@ def forget(log, req, now=None):
         for _h in sorted(_refs_r - _remaining_r):
             _fp = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256" / _h
             if _fp.exists():
-                _fp.unlink()
+                try:
+                    _fp.unlink()
+                except OSError as _err:
+                    raise WisdomError(
+                        STORAGE, f"blob unlink failed: {_err}") from _err
                 _deleted_r += 1
     verification, locations = _verify(loaded, todo, mode)
     if locations:

@@ -120,7 +120,10 @@ def load_or_create_master(project_dir):
         raise ValueError("refusing symlinked master key path")
     if key_path.exists():
         return _read_master(key_path)
-    key_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        key_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as err:
+        raise ValueError(f"corrupt master key path: {err}") from err
     master = os.urandom(32)
     try:
         fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

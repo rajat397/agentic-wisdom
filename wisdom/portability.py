@@ -40,6 +40,34 @@ def _read_regular_bytes(path):
     return Path(path).read_bytes()
 
 
+def _clear_dest_file(path):
+    """Unlink symlink/non-regular dest files; refuse directories (R90 F3)."""
+    import stat as _stat
+
+    try:
+        _mode = Path(path).lstat().st_mode
+    except (FileNotFoundError, OSError):
+        return
+    if _stat.S_ISDIR(_mode):
+        raise WisdomError(STORAGE, f"dest is a directory: {path}")
+    if not _stat.S_ISREG(_mode):
+        Path(path).unlink()
+
+
+def _clear_dest_dir(path):
+    """Unlink symlink/non-dir dest dirs; refuse regular-file dirs (R90 F3)."""
+    import stat as _stat
+
+    try:
+        _mode = Path(path).lstat().st_mode
+    except (FileNotFoundError, OSError):
+        return
+    if _stat.S_ISLNK(_mode) or not _stat.S_ISDIR(_mode):
+        if _stat.S_ISREG(_mode):
+            raise WisdomError(STORAGE, f"dest is not a directory: {path}")
+        Path(path).unlink()
+
+
 def _loads_strict(text):
     """Strict JSON for untrusted export files: no NaN/Infinity (R20 F4)."""
     return json.loads(text, parse_constant=reject_nonfinite_constant,
@@ -209,8 +237,9 @@ def export_log(log, out_dir):
             raise WisdomError(
                 STORAGE, "refusing symlinked source blobs directory")
         _snap_blobs = ({p.name for p in _blob_src0.iterdir()
-                        if p.is_file() and len(p.name) == 64
-                        and all(c in "0123456789abcdef" for c in p.name)}
+                        if len(p.name) == 64
+                        and all(c in "0123456789abcdef" for c in p.name)
+                        and (p.is_file() or p.is_symlink() or p.exists())}
                        if _blob_src0.exists() else set())
         out = Path(out_dir)
         if out.is_symlink():
@@ -568,9 +597,7 @@ def export_log(log, out_dir):
             _prev_expected = digest
             _expected_seq += 1
         _log_dest = out / "log.jsonl"
-        if _log_dest.is_symlink() or (_log_dest.exists()
-                                      and not _log_dest.is_file()):
-            _log_dest.unlink()
+        _clear_dest_file(_log_dest)
         _log_dest.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
         _keep_blobs = set()
         for _ln in lines:
@@ -590,18 +617,14 @@ def export_log(log, out_dir):
         blob_src = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256"
         if blob_src.exists():
             dest = out / "blobs" / "sha256"
-            if (out / "blobs").is_symlink():
-                (out / "blobs").unlink()
-            if dest.is_symlink():
-                dest.unlink()
+            _clear_dest_dir(out / "blobs")
+            _clear_dest_dir(dest)
             dest.mkdir(parents=True, exist_ok=True)
             for name in sorted(_snap_blobs):
                 if name in _ref_all and name not in _keep_blobs:
                     continue  # referenced only by erased datoms: stays out (11.3)
                 _bdest = dest / name
-                if _bdest.is_symlink() or (_bdest.exists()
-                                            and not _bdest.is_file()):
-                    _bdest.unlink()
+                _clear_dest_file(_bdest)
                 _src_bytes = _read_regular_bytes(blob_src / name)
                 if hashlib.sha256(_src_bytes).hexdigest() != name:
                     raise WisdomError(
@@ -609,9 +632,7 @@ def export_log(log, out_dir):
                 _bdest.write_bytes(_src_bytes)
                 blobs.append(name)
         _mdest = out / "manifest.json"
-        if _mdest.is_symlink() or (_mdest.exists()
-                                    and not _mdest.is_file()):
-            _mdest.unlink()
+        _clear_dest_file(_mdest)
         _mdest.write_text(json.dumps({
             "project_id": _project_id(log),
             "log_head": _last_digest,
@@ -987,17 +1008,17 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
     if blob_src.exists():
         dest = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256"
         _blobs_root = dest.parent
-        if _blobs_root.is_symlink():
-            _blobs_root.unlink()
-        if dest.is_symlink():
-            dest.unlink()
+        _clear_dest_dir(_blobs_root)
+        _clear_dest_dir(dest)
         dest.mkdir(parents=True, exist_ok=True)
         for name in _blob_names(out):
             _bdest2 = dest / name
-            if _bdest2.is_symlink() or (_bdest2.exists()
-                                        and not _bdest2.is_file()):
-                _bdest2.unlink()
-            shutil.copy2(blob_src / name, _bdest2)
+            _clear_dest_file(_bdest2)
+            try:
+                shutil.copy2(blob_src / name, _bdest2)
+            except OSError as _err:
+                raise WisdomError(
+                    STORAGE, f"blob copy failed: {_err}") from _err
 
     from .ops import effective_trusts, imported_ids
 

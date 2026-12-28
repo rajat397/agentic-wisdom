@@ -110,7 +110,10 @@ def install_profile(project_dir, name):
     tmp = dest.with_suffix(".json.tmp")
     if tmp.is_symlink() or (tmp.exists()
                              and not stat.S_ISREG(tmp.lstat().st_mode)):
-        tmp.unlink()  # never write through a planted link/FIFO (R86 F5/R88 F5)
+        try:
+            tmp.unlink()  # never write through a planted link/FIFO (R86 F5/R88 F5)
+        except OSError as err:
+            raise WisdomError(STORAGE, f"profile tmp unlink failed: {err}") from err
     tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, dest)
     return dest

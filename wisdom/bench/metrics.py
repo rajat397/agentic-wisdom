@@ -372,6 +372,10 @@ def _strict_float(s):
 
 
 def load_scenario_jsonl(path):
+    import stat as _stat
+
+    if not _stat.S_ISREG(Path(path).lstat().st_mode):
+        raise ValueError("non-regular scenario file")
     steps, ground_truth, name = [], {}, Path(path).stem
     for line in Path(path).read_text(encoding="utf-8").splitlines():
         if not line.strip():

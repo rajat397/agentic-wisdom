@@ -185,6 +185,9 @@ def main(argv=None):
             from .bench import run_scenario
 
             try:
+                import stat as _stat
+                if not _stat.S_ISREG(Path(args.scenario).lstat().st_mode):
+                    raise OSError("non-regular scenario file")
                 if str(args.scenario).lower().endswith(".jsonl"):
                     from .bench.metrics import load_scenario_jsonl
 
@@ -255,15 +258,16 @@ def main(argv=None):
                         raise WisdomError(INVALID_REQUEST,
                                           "refusing to overwrite a symlink dest (pass --force)")
                     if (_dest.exists() and not _dest.is_symlink()
-                            and not _dest.is_file()):
+                            and not _dest.is_file() and not args.force):
                         raise WisdomError(INVALID_REQUEST,
                                           "refusing non-regular dest (pass --force)")
                     if (_dest.exists() and not _dest.is_symlink() and not args.force
                             and _dest.read_bytes() != _src.read_bytes()):
                         raise WisdomError(INVALID_REQUEST,
                                           "refusing to overwrite differing file (pass --force)")
-                    if _dest.is_symlink():
-                        _dest.unlink()  # --force: replace the link itself, never its target
+                    if _dest.is_symlink() or (_dest.exists()
+                                              and not _dest.is_file()):
+                        _dest.unlink()  # --force: replace link/FIFO itself, never its target
                     _dest.parent.mkdir(parents=True, exist_ok=True)
                     _shutil.copy2(_src, _dest)
                     _out({"status": "ok", "harness": "opencode", "dest": str(_dest)})
@@ -271,7 +275,13 @@ def main(argv=None):
                     if _dest.is_symlink() and not args.force:
                         raise WisdomError(INVALID_REQUEST,
                                           "refusing to remove a symlink dest (pass --force)")
-                    elif (not _dest.is_symlink() and not args.force
+                    elif (_dest.exists() and not _dest.is_symlink()
+                            and not _dest.is_file() and not args.force):
+                        raise WisdomError(INVALID_REQUEST,
+                                          "refusing to remove non-regular dest (pass --force)")
+                    elif (not _dest.is_symlink()
+                            and not ( _dest.exists() and not _dest.is_file())
+                            and not args.force
                             and _dest.read_bytes() != _src.read_bytes()):
                         raise WisdomError(INVALID_REQUEST,
                                           "refusing to remove differing file (pass --force)")

@@ -349,6 +349,13 @@ class TxLog:
             # master key — refuse at the choke point (R87 F1).
             raise WisdomError(
                 STORAGE, "refusing symlinked .wisdom directory")
+        # Sidecar symlinks write WAL frames through the link (R90 F3)
+        for _suffix in ("-wal", "-shm", "-journal"):
+            _side = Path(str(self.db_path) + _suffix)
+            if _side.is_symlink() or (_side.exists()
+                                       and not _side.is_file()):
+                raise WisdomError(
+                    STORAGE, f"refusing non-regular db sidecar {_suffix}")
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(self.db_path)
         self.conn.execute("PRAGMA journal_mode=WAL")
