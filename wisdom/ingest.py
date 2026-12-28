@@ -118,7 +118,7 @@ def ingest(log, db_path, *, project_dir, limit=None, now=None):
                     _part_id = bytes(p["part_id_b"]).decode("utf-8")
                     part_data = json.loads(
                         bytes(p["part_data_b"]).decode("utf-8"))
-                except (ValueError, TypeError, RecursionError):
+                except (ValueError, TypeError, RecursionError, MemoryError):
                     continue
                 if not isinstance(part_data, dict) \
                         or part_data.get("type") != "text":
@@ -146,7 +146,7 @@ def ingest(log, db_path, *, project_dir, limit=None, now=None):
                     continue
                 try:
                     _msg = json.loads(bytes(p["message_data_b"]).decode("utf-8"))
-                except (ValueError, TypeError, RecursionError):
+                except (ValueError, TypeError, RecursionError, MemoryError):
                     continue
                 role = _msg.get("role") if isinstance(_msg, dict) else None
                 if not isinstance(role, str):

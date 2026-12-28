@@ -183,7 +183,8 @@ def _validate_datom(d, redact_refs=None):
             return f"invalid {_vf}"
     try:
         _vbytes = canonical_bytes(d["v"])
-    except (ValueError, TypeError, OverflowError, RecursionError) as err:
+    except (ValueError, TypeError, OverflowError, RecursionError,
+                                        MemoryError) as err:
         return f"value is not canonicalizable: {err}"[:160]
     if len(_vbytes) > 16 * 1024:
         return "inline value exceeds 16 KiB; register as artifact"
@@ -517,7 +518,7 @@ def export_log(log, out_dir):
             try:
                 _recomputed = tx_digest(_env_d)
             except (ValueError, TypeError, OverflowError,
-                    RecursionError) as err:
+                    RecursionError, MemoryError) as err:
                 raise WisdomError(
                     STORAGE,
                     f"corrupt tx envelope in export: {err}") from err
@@ -603,7 +604,7 @@ def export_log(log, out_dir):
                         try:
                             canonical_bytes(_ptx)
                         except (ValueError, TypeError, OverflowError,
-                                RecursionError):
+                                RecursionError, MemoryError):
                             _ptx_bad = True
                 if _ptx_bad:
                     raise WisdomError(
@@ -679,7 +680,7 @@ def export_log(log, out_dir):
             try:
                 lines.append(canonical_bytes(line).decode("utf-8"))
             except (ValueError, TypeError, OverflowError,
-                    RecursionError) as err:
+                    RecursionError, MemoryError) as err:
                 raise WisdomError(
                     STORAGE,
                     f"corrupt tx envelope in export: {err}") from err
@@ -1008,7 +1009,7 @@ def verify_export(out_dir):
                     try:
                         canonical_bytes(_ptx)
                     except (ValueError, TypeError, OverflowError,
-                            RecursionError):
+                            RecursionError, MemoryError):
                         _ptx_bad = True
             if _ptx_bad:
                 return {"ok": False, "bad_tx": index,
@@ -1034,7 +1035,8 @@ def verify_export(out_dir):
                          and d.get("id") in _redact_refs)
             try:
                 recomputed = d.get("id") if _scrubbed else datom_id(d)
-            except (ValueError, TypeError, OverflowError, RecursionError) as err:
+            except (ValueError, TypeError, OverflowError, RecursionError,
+                                        MemoryError) as err:
                 return {"ok": False, "bad_tx": index,
                         "reason": f"uncomputable datom id: {err}", "txs": index}
             if not _scrubbed and d.get("id") != recomputed:
@@ -1048,7 +1050,8 @@ def verify_export(out_dir):
         envelope["datoms"] = ids
         try:
             _digest = tx_digest(envelope)
-        except (ValueError, TypeError, OverflowError, RecursionError) as err:
+        except (ValueError, TypeError, OverflowError, RecursionError,
+                                        MemoryError) as err:
             return {"ok": False, "bad_tx": index,
                     "reason": f"uncomputable tx digest: {err}", "txs": index}
         if _digest != line.get("tx_digest"):

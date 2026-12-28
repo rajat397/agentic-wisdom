@@ -145,7 +145,8 @@ def _validate_assertion(e, a, v):
     _reject_secret_shapes(a)
     try:
         _enc = canonical_bytes(v)
-    except (ValueError, TypeError, OverflowError, RecursionError) as err:
+    except (ValueError, TypeError, OverflowError, RecursionError,
+                                        MemoryError) as err:
         raise WisdomError(INVALID_REQUEST,
                           f"value is not canonicalizable: {err}") from err
     if len(_enc) > INLINE_CAP_BYTES:
@@ -538,7 +539,7 @@ def _canon_bytes(v):
     try:
         return canonical_bytes(v)
     except (ValueError, TypeError, OverflowError,
-            RecursionError) as err:
+            RecursionError, MemoryError) as err:
         raise WisdomError(
             STORAGE, f"corrupt datom value: {err}") from err
 
@@ -585,7 +586,8 @@ def _prov_equal(prov_a, prov_b):
     canonical bytes do not. Corrupt values are STORAGE."""
     try:
         return canonical_bytes(prov_a) == canonical_bytes(prov_b)
-    except (ValueError, TypeError, OverflowError, RecursionError) as err:
+    except (ValueError, TypeError, OverflowError, RecursionError,
+                                        MemoryError) as err:
         raise WisdomError(
             STORAGE, f"corrupt provenance: {err}") from err
 
@@ -699,7 +701,7 @@ def _verified_asserts(log, max_seq=None):
                     _prov_ok = (not _suspicious or canonical_bytes(_prov)
                                 == canonical_bytes(_prov_col))
                 except (ValueError, TypeError, OverflowError,
-                        RecursionError) as err:
+                        RecursionError, MemoryError) as err:
                     raise WisdomError(
                         STORAGE,
                         f"corrupt provenance in assert scan: {err}") from err
@@ -1016,7 +1018,7 @@ def _source_checks(log, eff, retracted, superseded, as_of_seq, watermark):
             _same_cv = _canon_bytes(_ccont.get("v")) \
                 == _canon_bytes(_cv)
         except (ValueError, TypeError, OverflowError,
-                RecursionError) as err:
+                RecursionError, MemoryError) as err:
             raise WisdomError(
                 STORAGE, f"corrupt source-check value: {err}") from err
         if not _same_cv:
@@ -1120,7 +1122,7 @@ def _corroboration_map(log, candidates, eff, retracted, superseded,
                     _same_v2 = _canon_bytes(_ccont.get("v")) \
                         == _vtext2.encode("utf-8")
                 except (ValueError, TypeError, OverflowError,
-                        RecursionError) as err:
+                        RecursionError, MemoryError) as err:
                     raise WisdomError(
                         STORAGE,
                         f"corrupt corroborator value: {err}") from err
@@ -1221,7 +1223,8 @@ def recall(log, req, now=None, record_delivery=True):
         raise WisdomError(STORAGE, "cursor secret missing or too short")
     try:
         query_hash = hashlib.sha256(canonical_bytes(query)).hexdigest()[:16]
-    except (ValueError, TypeError, OverflowError, RecursionError) as err:
+    except (ValueError, TypeError, OverflowError, RecursionError,
+                                        MemoryError) as err:
         raise WisdomError(INVALID_REQUEST,
                           "query is not canonicalizable") from err
     offset = 0
@@ -1804,7 +1807,7 @@ def _corroborated(log, target_id, content, provenance, eff=None):
             _same_v = canonical_bytes(other.get("v")) \
                 == canonical_bytes(content.get("v"))
         except (ValueError, TypeError, OverflowError,
-                RecursionError) as err:
+                RecursionError, MemoryError) as err:
             raise WisdomError(
                 STORAGE, f"corrupt datom value: {err}") from err
         if not _same_v:
@@ -2277,7 +2280,7 @@ def _render(value):
     try:
         return canonical_bytes(value).decode("utf-8")
     except (ValueError, TypeError, UnicodeEncodeError, OverflowError,
-            RecursionError) as err:
+            RecursionError, MemoryError) as err:
         raise WisdomError(
             INVALID_REQUEST,
             f"handoff field is not encodable: {err}") from err

@@ -2678,3 +2678,7 @@ Re-review of `a53c46e` (846 tests): PARTIAL on two checker-integrity P3s; R111 f
 ## Round 113 (PARTIAL, 0 P0/P1/P2 — 1 P3)
 
 Re-review of `007c3c2` (850 tests): PARTIAL on one P3; R112 fixes verified (loader total classification by enumerated shapes, AST catch routing + suppression prefix, pin sensitivities). Fixed same round: MemoryError added to both resource-exhaustion catch tuples — conformance ast.parse failures now return (False, problems) instead of escaping verify_registry raw (pytest INTERNALERROR pre-fix), bench loader lstat/read/per-line loads route MemoryError into the ValueError family consistently with RecursionError. Tests: +2 (monkeypatched MemoryError pins, no multi-GB fixtures). Full suite: 852 passed.
+
+## Round 114 (PARTIAL, 0 P0/P1/P2 — 1 grouped P3)
+
+Re-review of `6b72b29` (842 tests): PARTIAL on one grouped P3; R113 sites verified (conformance/bench MemoryError catches at their tuples, pins sensitive). Fixed same round class-wide: MemoryError added to every remaining narrow resource tuple feeding typed contracts — CLI _request loads (INVALID_REQUEST), CLI bench scenario loads + run_scenario wrap (INVALID/STORAGE), ingest per-row loads (skip-row semantics), and all canonical_bytes wrappers across ops/txlog/bench/portability/datom/measure/paging (22 sites widened; multi-line tuple forms included). Pins: +5 monkeypatched-MemoryError pins (CLI stdin, bench non-JSONL, ingest row skip, canonical _canon_bytes unit, bench lstat — lstat pin pre-existing from R113). Full suite: 857 passed.

@@ -58,7 +58,8 @@ def value_text(content):
         return v
     try:
         return canonical_bytes(v).decode("utf-8")
-    except (ValueError, TypeError, OverflowError, RecursionError) as err:
+    except (ValueError, TypeError, OverflowError, RecursionError,
+                                        MemoryError) as err:
         raise WisdomError(
             STORAGE, f"corrupt datom value: {err}") from err
 

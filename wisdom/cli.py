@@ -149,7 +149,7 @@ def _request(args):
 
         req = json.loads(raw, parse_constant=reject_nonfinite_constant,
                          parse_float=strict_float) if raw.strip() else {}
-    except (ValueError, RecursionError) as err:
+    except (ValueError, RecursionError, MemoryError) as err:
         raise WisdomError(INVALID_REQUEST, f"request is not JSON: {err}") from err
     if not isinstance(req, dict):
         raise WisdomError(INVALID_REQUEST, "request must be a JSON object")
@@ -226,13 +226,14 @@ def main(argv=None):
                         parse_float=_strict_float)
             except OSError as err:
                 raise WisdomError(STORAGE, f"cannot read scenario: {err}")
-            except (ValueError, TypeError, AttributeError, RecursionError) as err:
+            except (ValueError, TypeError, AttributeError, RecursionError,
+                    MemoryError) as err:
                 raise WisdomError(INVALID_REQUEST,
                                   f"malformed scenario: {err}")
             try:
                 _bench_result = run_scenario(
                     scenario, args.project, now=pinned_now)
-            except ValueError as err:
+            except (ValueError, MemoryError) as err:
                 # Bench corrupt-data family -> typed CLI error (R77 F2)
                 raise WisdomError(
                     STORAGE, f"corrupt bench data: {err}") from err

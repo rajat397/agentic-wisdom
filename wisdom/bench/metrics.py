@@ -28,7 +28,7 @@ def _canon_bytes_b(v):
     try:
         return canonical_bytes(v)
     except (ValueError, TypeError, OverflowError,
-            RecursionError) as err:
+            RecursionError, MemoryError) as err:
         raise ValueError(f"corrupt datom value: {err}") from err
 
 _VERSIONS = {"system": "wisdom-0.1.0", "harness": "scripted", "model": "none"}
@@ -228,7 +228,7 @@ def _canonical_projections_impl(log):
             _same_prov = canonical_bytes(prov) == canonical_bytes(
                 c.get("provenance"))
         except (ValueError, TypeError, OverflowError,
-                RecursionError) as err:
+                RecursionError, MemoryError) as err:
             raise ValueError(f"corrupt provenance: {err}") from err
         if not _same_prov:
             raise ValueError("provenance column/content mismatch")
@@ -344,7 +344,7 @@ def _baseline_deliveries_impl(log, queries):
             try:
                 text = canonical_bytes(v).decode("utf-8")
             except (ValueError, TypeError, OverflowError,
-                    RecursionError) as err:
+                    RecursionError, MemoryError) as err:
                 raise ValueError(f"corrupt datom value: {err}") from err
         conn.execute("INSERT INTO dump (text, datom_id) VALUES (?,?)", (text, did))
     out = []
@@ -544,7 +544,7 @@ def _promotion_rates_impl(log):
             _same_prov_p = canonical_bytes(_pv) == canonical_bytes(
                 _pc.get("provenance"))
         except (ValueError, TypeError, OverflowError,
-                RecursionError) as err:
+                RecursionError, MemoryError) as err:
             raise ValueError(f"corrupt provenance: {err}") from err
         if not _same_prov_p:
             raise ValueError("provenance column/content mismatch")

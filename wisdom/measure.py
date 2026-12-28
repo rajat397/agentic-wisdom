@@ -77,7 +77,7 @@ def measure(log, since=None):
             _same_pv = canonical_bytes(_pv) == canonical_bytes(
                 _mcontent.get("provenance"))
         except (ValueError, TypeError, OverflowError,
-                RecursionError) as err:
+                RecursionError, MemoryError) as err:
             raise WisdomError(
                 STORAGE, f"corrupt provenance: {err}") from err
         if not _same_pv:

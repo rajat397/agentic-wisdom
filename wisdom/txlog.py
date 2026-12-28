@@ -282,7 +282,7 @@ def _search_text(content):
         try:
             text = canonical_bytes(value).decode("utf-8")
         except (ValueError, TypeError, OverflowError,
-                RecursionError) as err:
+                RecursionError, MemoryError) as err:
             raise WisdomError(
                 STORAGE, f"corrupt datom value: {err}") from err
     return f"{content.get('a', '')} {text}"
@@ -473,7 +473,7 @@ class TxLog:
                 _same_w = canonical_bytes(_vj) \
                     == canonical_bytes(content.get("v"))
             except (ValueError, TypeError, OverflowError,
-                    RecursionError) as err:
+                    RecursionError, MemoryError) as err:
                 raise WisdomError(
                     STORAGE,
                     f"corrupt datom value: {err}") from err
@@ -578,7 +578,7 @@ class TxLog:
                         _vh = hashlib.sha256(
                             canonical_bytes(_pv)).hexdigest()
                     except (ValueError, TypeError, OverflowError,
-                            RecursionError) as err:
+                            RecursionError, MemoryError) as err:
                         raise WisdomError(
                             STORAGE,
                             f"corrupt legacy value: {err}") from err
@@ -595,7 +595,7 @@ class TxLog:
                     _vj_t = canonical_bytes(
                         {"enc": wrapper}).decode("utf-8")
                 except (ValueError, TypeError, OverflowError,
-                        RecursionError) as err:
+                        RecursionError, MemoryError) as err:
                     raise WisdomError(
                         STORAGE,
                         f"corrupt legacy value: {err}") from err
@@ -969,7 +969,7 @@ class TxLog:
             try:
                 canonical_bytes(parent_tx)
             except (ValueError, TypeError, OverflowError,
-                    RecursionError) as err:
+                    RecursionError, MemoryError) as err:
                 raise WisdomError(
                     INVALID_REQUEST,
                     "parent_tx is not canonicalizable") from err
@@ -1037,7 +1037,7 @@ class TxLog:
             try:
                 canonical_bytes(_d)
             except (ValueError, TypeError, OverflowError,
-                    RecursionError) as err:
+                    RecursionError, MemoryError) as err:
                 raise WisdomError(
                     INVALID_REQUEST,
                     "datom is not canonicalizable") from err
@@ -1151,7 +1151,7 @@ class TxLog:
                     try:
                         _recomputed = tx_digest(_env)
                     except (ValueError, TypeError, OverflowError,
-                            RecursionError) as err:
+                            RecursionError, MemoryError) as err:
                         raise WisdomError(
                             STORAGE,
                             f"corrupt tx envelope: {err}") from err

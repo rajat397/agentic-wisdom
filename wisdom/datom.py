@@ -20,7 +20,8 @@ def datom_id(datom):
     content = {k: v for k, v in datom.items() if k not in _EXCLUDED}
     try:
         canon = canonical_bytes(content)
-    except (ValueError, TypeError, OverflowError, RecursionError) as err:
+    except (ValueError, TypeError, OverflowError, RecursionError,
+                                        MemoryError) as err:
         raise WisdomError(
             STORAGE, f"corrupt datom content: {err}") from err
     return "sha256:" + hashlib.sha256(DOMAIN + canon).hexdigest()

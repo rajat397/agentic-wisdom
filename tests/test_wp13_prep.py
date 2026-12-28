@@ -12737,3 +12737,110 @@ def test_bench_load_memoryerror_valueerror(tmp_path, monkeypatch):
     monkeypatch.setattr(_P, "read_text", _boom)
     with pytest.raises(ValueError):
         load_scenario_jsonl(str(_f))
+
+
+def test_cli_request_memoryerror_typed(project, monkeypatch, capsys):
+    """json.loads MemoryError on stdin: typed INVALID JSON (R114 F1)."""
+    import io as _io
+    import json as _json
+
+    from wisdom.cli import main
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+    monkeypatch.setattr("sys.stdin", _io.StringIO("{}"))
+
+    def _boom(*a, **k):
+        raise MemoryError("oom")
+
+    _real_loads = _json.loads
+    monkeypatch.setattr(_json, "loads", _boom)
+    rc = main(["checkpoint", "--project", str(project)])
+    _out = capsys.readouterr().out
+    assert rc != 0
+    assert _real_loads(_out)["error"]["code"] == "WISDOM_E_INVALID_REQUEST"
+
+
+def test_bench_nonjsonl_memoryerror_typed(project, tmp_path, monkeypatch, capsys):
+    """Scenario json.loads MemoryError: typed INVALID JSON (R114 F1)."""
+    import json as _json
+
+    from wisdom.cli import main
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+    _scenario = tmp_path / "s.json"
+    _scenario.write_text("{}")
+    _real_loads = _json.loads
+
+    def _boom(_s, *a, **k):
+        if "parse_constant" in k:
+            raise MemoryError("oom")
+        return _real_loads(_s, *a, **k)
+
+    monkeypatch.setattr(_json, "loads", _boom)
+    rc = main(["bench", "--project", str(project),
+               "--scenario", str(_scenario)])
+    _out = capsys.readouterr().out
+    assert rc != 0
+    assert _json.loads(_out)["error"]["code"] == "WISDOM_E_INVALID_REQUEST"
+
+
+def test_ingest_row_memoryerror_skipped(project, tmp_path, monkeypatch):
+    """MemoryError on one part row: skipped, ingest completes (R114 F1)."""
+    import json as _json
+
+    from wisdom.ingest import ingest
+    from wisdom.txlog import TxLog
+
+    from tests.test_ingest import _fixture
+
+    db = _fixture(tmp_path, project)
+    _real_loads = _json.loads
+
+    def _boom(_s, *a, **k):
+        if isinstance(_s, str) and "remember the bitemporal" in _s:
+            raise MemoryError("oom")
+        return _real_loads(_s, *a, **k)
+
+    monkeypatch.setattr(_json, "loads", _boom)
+    log = TxLog.open(project)
+    _report = ingest(log, db, project_dir=str(project))
+    assert _report["parts"] == 1
+    log.close()
+
+
+def test_canonical_wrapper_memoryerror_storage(project, monkeypatch):
+    """canonical_bytes MemoryError: STORAGE via _canon_bytes (R114 F1)."""
+    import pytest
+
+    import wisdom.ops as _ops
+    from wisdom.errors import WisdomError
+
+    def _boom(*a, **k):
+        raise MemoryError("oom")
+
+    monkeypatch.setattr(_ops, "canonical_bytes", _boom)
+    with pytest.raises(WisdomError) as ei:
+        _ops._canon_bytes({"v": 1})
+    assert ei.value.code == "WISDOM_E_STORAGE"
+
+def test_bench_lstat_memoryerror_valueerror(tmp_path, monkeypatch):
+    """lstat MemoryError in loader: ValueError family (R114 F1)."""
+    from pathlib import Path as _P
+
+    import pytest
+
+    from wisdom.bench.metrics import load_scenario_jsonl
+
+    _f = tmp_path / "s.jsonl"
+    _f.write_text("{}\n")
+
+    def _boom(self, *a, **k):
+        raise MemoryError("oom")
+
+    monkeypatch.setattr(_P, "lstat", _boom)
+    with pytest.raises(ValueError):
+        load_scenario_jsonl(str(_f))

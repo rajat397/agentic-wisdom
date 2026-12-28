@@ -194,7 +194,7 @@ def run_scenario(scenario, project_dir, now=None, session="session:bench",
                 try:
                     _hay = canonical_bytes(c).decode("utf-8").lower()
                 except (ValueError, TypeError, OverflowError,
-                        RecursionError) as err:
+                        RecursionError, MemoryError) as err:
                     raise ValueError(
                         f"corrupt datom value: {err}") from err
                 if not any(t.lower() in _hay for t in tokens):
