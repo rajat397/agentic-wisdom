@@ -252,3 +252,56 @@ def test_mapped_integrity_detects_shadow_and_hollow(tmp_path):
         "                    pass\n")
     assert _mapped_integrity_problems(
         _td, {"test_chain_detects_tamper"}) == []
+    import sys as _sys
+
+    _hdr_cases = [
+        "def test_chain_detects_tamper():\n"
+        "    assert True\n"
+        "def _later(x: (test_chain_detects_tamper := int), /):\n"
+        "    pass\n",
+        "def test_chain_detects_tamper():\n"
+        "    assert True\n"
+        "def _later(*, x: (test_chain_detects_tamper := int)):\n"
+        "    pass\n",
+        "def test_chain_detects_tamper():\n"
+        "    assert True\n"
+        "def _later(*x: (test_chain_detects_tamper := int)):\n"
+        "    pass\n",
+        "def test_chain_detects_tamper():\n"
+        "    assert True\n"
+        "def _later(**x: (test_chain_detects_tamper := int)):\n"
+        "    pass\n",
+        "def test_chain_detects_tamper():\n"
+        "    assert True\n"
+        "class _C(metaclass=(test_chain_detects_tamper := type)):\n"
+        "    pass\n",
+        "def test_chain_detects_tamper():\n"
+        "    assert True\n"
+        "g = lambda _=(test_chain_detects_tamper := lambda: None): None\n",
+        "def test_chain_detects_tamper():\n"
+        "    assert True\n"
+        "g = lambda *, _=(test_chain_detects_tamper := lambda: None): None\n",
+        "async def test_chain_detects_tamper():\n"
+        "    pass\n",
+    ]
+    if _sys.version_info >= (3, 12):
+        _hdr_cases += [
+            "def test_chain_detects_tamper():\n"
+            "    assert True\n"
+            "def _later[T: (test_chain_detects_tamper := int)]():\n"
+            "    pass\n",
+            "def test_chain_detects_tamper():\n"
+            "    assert True\n"
+            "type test_chain_detects_tamper = int\n",
+        ]
+    if _sys.version_info >= (3, 13):
+        _hdr_cases.append(
+            "def test_chain_detects_tamper():\n"
+            "    assert True\n"
+            "def _later[T=(test_chain_detects_tamper := int)]():\n"
+            "    pass\n")
+    for _src3 in _hdr_cases:
+        (_td / "test_x.py").write_text(_src3)
+        _pp3 = _mapped_integrity_problems(
+            _td, {"test_chain_detects_tamper"})
+        assert any("shadowed" in p or "hollow" in p for p in _pp3), _src3
