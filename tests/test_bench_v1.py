@@ -126,3 +126,32 @@ def test_load_scenario_jsonl(tmp_path):
     scenario = load_scenario_jsonl(p)
     assert len(scenario["steps"]) == 2
     assert scenario["ground_truth"] == {"stale_ids": ["x"]}
+
+
+def test_promotion_rates_denominator_blob_storage_class(project):
+    """BLOB-converted a still counts in M7 denominator (R143 F5)."""
+    from wisdom.bench.metrics import promotion_rates
+
+    log = TxLog.open(project)
+    for _i in range(2):
+        checkpoint(log, {
+            "protocol_version": "0.1",
+            "idempotency_key": f"m7-blob-{_i}",
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1"},
+            "boundary": "stop", "channel": "user_message",
+            "observations": [{"e": f"fact:m7{_i}", "a": "wisdom.fact.claim",
+                              "v": f"claim {_i}"}]}, now=NOW)
+    _row = log.conn.execute(
+        "SELECT id FROM datom WHERE a='wisdom.fact.claim' ORDER BY id"
+        " LIMIT 1").fetchone()[0]
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE datom SET a=CAST(a AS BLOB) WHERE id=?", (_row,))
+    log.conn.commit()
+    rates = promotion_rates(log)
+    assert rates["prom_r"]["n"] == 2
+    log.close()

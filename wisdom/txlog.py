@@ -1282,7 +1282,7 @@ class TxLog:
                     if target:
                         # Erasure purges the derived view in the same tx; the
                         # tombstone keeps the log verifiable.
-                        self.conn.execute("DELETE FROM fts_doc WHERE datom_id = ?", (target,))
+                        self.conn.execute("DELETE FROM fts_doc WHERE CAST(datom_id AS BLOB) = CAST(? AS BLOB)", (target,))
             for _dk in destroy_keys:
                 # Key destruction rides the tombstone transaction: crash
                 # before commit rolls both back (WP5b review F4).

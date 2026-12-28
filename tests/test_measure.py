@@ -85,3 +85,67 @@ def test_measure_counters_blob_storage_class(project):
     assert m["redactions"] == 1
     assert m["conflicts_resolved"] == 1
     log.close()
+
+
+def test_measure_text_counters_blob_storage_class(project):
+    """BLOB-converted outcome/freshness/tier/digest still count (R143 F4)."""
+    from wisdom.txlog import TxLog as _TL
+
+    log = _TL.open(project)
+    _seed(log)
+    _recall(log)
+    _row = log.conn.execute(
+        "SELECT id FROM delivery_audit ORDER BY id LIMIT 1").fetchone()[0]
+    log.conn.execute(
+        "UPDATE delivery_audit SET outcome='changed',"
+        " freshness_state='stale', exposed=1 WHERE id=?", (_row,))
+    log.conn.execute(
+        "UPDATE delivery_audit SET outcome=CAST(outcome AS BLOB),"
+        " freshness_state=CAST(freshness_state AS BLOB),"
+        " tier=CAST(tier AS BLOB) WHERE id=?", (_row,))
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='tx'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute("UPDATE tx SET tx_digest=CAST(tx_digest AS BLOB)")
+    log.conn.commit()
+    m = measure(log)
+    assert m["decision_changed"] == 1
+    assert m["stale_returns"] == 1
+    assert m["index_lag_tx"] == 0
+    _total = log.conn.execute(
+        "SELECT sum(tokens) FROM delivery_audit").fetchone()[0]
+    assert sum(m["tokens_by_tier"].values()) == _total
+    log.close()
+
+
+def test_forget_blob_fts_id_verification_finds_residue(project):
+    """BLOB fts_doc.datom_id residue is found, not claimed absent (R143 F3)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import forget
+
+    log = TxLog.open(project)
+    _seed(log)
+    _tid = log.conn.execute(
+        "SELECT id FROM datom WHERE op='assert' LIMIT 1").fetchone()[0]
+    log.conn.execute(
+        "UPDATE fts_doc SET datom_id=CAST(datom_id AS BLOB)"
+        " WHERE datom_id=?", (_tid,))
+    log.conn.commit()
+    _res = forget(log, {
+        "protocol_version": "0.1", "idempotency_key": "meas-fblob-001",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "mode": "redact", "reason_code": "user_request",
+        "authorization": {"principal": "user:o", "role": "owner"},
+        "selectors": {"datom_ids": [_tid]}}, now=NOW)
+    assert _res["status"] == "ok"
+    assert _res["verification"]["fts_absent"] is True
+    _left = log.conn.execute(
+        "SELECT count(*) FROM fts_doc"
+        " WHERE CAST(datom_id AS BLOB) = CAST(? AS BLOB)",
+        (_tid,)).fetchone()[0]
+    assert _left == 0
+    log.close()

@@ -113,7 +113,7 @@ def measure(log, since=None):
     rungs = _rung_counts
     deliveries = conn.execute("SELECT count(*) FROM delivery_audit").fetchone()[0]
     tokens = Counter({_decode_text(_t, "tier"): _n for _t, _n in conn.execute(
-        "SELECT CAST(tier AS BLOB), sum(tokens) FROM delivery_audit GROUP BY tier").fetchall()})
+        "SELECT CAST(tier AS BLOB), sum(tokens) FROM delivery_audit GROUP BY CAST(tier AS BLOB)").fetchall()})
     sessions = conn.execute(
         "SELECT count(DISTINCT CAST(session_id AS BLOB)) FROM delivery_audit").fetchone()[0]
     datoms_by_op = Counter(_decode_text(op, "op") for (op,) in conn.execute("SELECT CAST(op AS BLOB) FROM datom"))
@@ -129,14 +129,16 @@ def measure(log, since=None):
         "SELECT count(*) FROM delivery_audit WHERE decision_id IS NOT NULL"
     ).fetchone()[0]
     decision_changed = conn.execute(
-        "SELECT count(*) FROM delivery_audit WHERE outcome = 'changed'"
+        "SELECT count(*) FROM delivery_audit"
+        " WHERE CAST(outcome AS BLOB) = CAST('changed' AS BLOB)"
     ).fetchone()[0]
     tokens_exposed = Counter({_decode_text(_t, "tier"): _n for _t, _n in conn.execute(
         "SELECT CAST(tier AS BLOB), sum(tokens) FROM delivery_audit WHERE exposed = 1"
         " GROUP BY CAST(tier AS BLOB)").fetchall()})
     stale_returns = conn.execute(
         "SELECT count(*) FROM delivery_audit WHERE exposed = 1"
-        " AND freshness_state IN ('stale', 'expired')").fetchone()[0]
+        " AND CAST(freshness_state AS BLOB) IN"
+        " (CAST('stale' AS BLOB), CAST('expired' AS BLOB))").fetchone()[0]
     verdicts_by_reason = Counter()
     for (codes,) in conn.execute(
             "SELECT CAST(reason_codes AS BLOB) FROM delivery_audit WHERE reason_codes IS NOT NULL"):
@@ -156,7 +158,8 @@ def measure(log, since=None):
     if _vh:
         _lag = conn.execute(
             "SELECT count(*) FROM tx WHERE tx_seq >"
-            " (SELECT COALESCE(MAX(tx_seq), 0) FROM tx WHERE tx_digest = ?)",
+            " (SELECT COALESCE(MAX(tx_seq), 0) FROM tx"
+            " WHERE CAST(tx_digest AS BLOB) = CAST(? AS BLOB))",
             (_decode_text(_vh[0], "built_from_head"),)).fetchone()[0]
     else:
         _lag = conn.execute("SELECT count(*) FROM tx").fetchone()[0]  # unfiltered: lag is view state, not since-scoped

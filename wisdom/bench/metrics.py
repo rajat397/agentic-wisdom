@@ -587,9 +587,11 @@ def _promotion_rates_impl(log):
             if e in promoted_entities:
                 corrective_entities.add(e)
 
-    eligible = log.conn.execute(
-        "SELECT count(*) FROM datom WHERE op='assert' AND a='wisdom.fact.claim'"
-    ).fetchone()[0]
+    eligible = sum(
+        1 for _op, _a in log.conn.execute(
+            "SELECT CAST(op AS BLOB), CAST(a AS BLOB) FROM datom")
+        if _decode_text(_op, "op") == "assert"
+        and _decode_text(_a, "attribute") == "wisdom.fact.claim")
     n_promo = len(promoted_entities)
     # Numerator ⊆ denominator population by construction (R5 F1): only
     # promoted entities bearing a fact.claim assert count, so k<=n always.

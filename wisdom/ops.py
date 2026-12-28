@@ -1678,8 +1678,11 @@ def record_exposure(log, session_id, datom_ids):
     updated = 0
     for did in list(dict.fromkeys(datom_ids)):
         cur = log.conn.execute(
-            "UPDATE delivery_audit SET exposed = 1 WHERE session_id = ?"
-            " AND datom_id = ? AND (verdict IS NULL OR verdict != 'deny')",
+            "UPDATE delivery_audit SET exposed = 1"
+            " WHERE CAST(session_id AS BLOB) = CAST(? AS BLOB)"
+            " AND CAST(datom_id AS BLOB) = CAST(? AS BLOB)"
+            " AND (verdict IS NULL"
+            " OR CAST(verdict AS BLOB) != CAST('deny' AS BLOB))",
             (session_id, did))
         updated += cur.rowcount
     log.conn.commit()
@@ -1877,7 +1880,8 @@ def _wisdom_gates(log, tid, content, trust, eff):
     if trust_rank(trust) < trust_rank("system"):  # W6
         return PROMOTION_DENIED, "wisdom requires effective trust >= system (W6)"
     sessions = log.conn.execute(
-        "SELECT count(DISTINCT session_id) FROM delivery_audit WHERE datom_id = ?",
+        "SELECT count(DISTINCT CAST(session_id AS BLOB))"
+        " FROM delivery_audit WHERE CAST(datom_id AS BLOB) = CAST(? AS BLOB)",
         (tid,),
     ).fetchone()[0]
     if sessions < 2:  # W1
@@ -2890,9 +2894,10 @@ def forget(log, req, now=None):
             locations.append("chain")
         fts_absent = True
         if ids:
-            _ph = ",".join("?" * len(ids))
+            _ph = ",".join("CAST(? AS BLOB)" for _ in ids)
             if log.conn.execute(
-                    f"SELECT count(*) FROM fts_doc WHERE datom_id IN ({_ph})",
+                    f"SELECT count(*) FROM fts_doc"
+                    f" WHERE CAST(datom_id AS BLOB) IN ({_ph})",
                     ids).fetchone()[0]:
                 fts_absent = False
                 locations.append("fts")
@@ -2904,8 +2909,9 @@ def forget(log, req, now=None):
             _needle = _raw[:40]
             _esc = (_needle.replace("\\", "\\\\")
                     .replace("%", "\\%").replace("_", "\\_"))
-            _hits = [r[0] for r in log.conn.execute(
-                "SELECT datom_id FROM fts_doc WHERE text LIKE ? ESCAPE '\\'",
+            _hits = [_decode_text(r[0], "fts datom_id") for r in log.conn.execute(
+                "SELECT CAST(datom_id AS BLOB) FROM fts_doc"
+                " WHERE text LIKE ? ESCAPE '\\'",
                 (f"%{_esc}%",))]
             for _hid in _hits:
                 if _hid in ids:

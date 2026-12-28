@@ -273,3 +273,46 @@ def test_record_exposure_duplicate_ids_count_once(project):
     out = record_exposure(log, "session:test", [rows[0][0], rows[0][0]])
     assert out["exposed"] == 1
     log.close()
+
+
+def test_record_exposure_blob_deny_verdict_not_exposed(project):
+    """BLOB-converted deny verdict still denies exposure (R143 F1)."""
+    log = TxLog.open(project)
+    a = _seed(log, text="port conflict alpha", key="bd1", entity="fact:bd")
+    _seed(log, text="port conflict beta", key="bd2", entity="fact:bd")
+    recall(log, _recall_req(), now=NOW)
+    log.conn.execute(
+        "UPDATE delivery_audit SET verdict=CAST(verdict AS BLOB)"
+        " WHERE datom_id=?", (a,))
+    log.conn.commit()
+    out = record_exposure(log, "session:test", [a])
+    assert out["exposed"] == 0
+    log.close()
+
+
+def test_w1_blob_session_id_counts_once(project):
+    """BLOB-converted same-session row does not fake W1 (R143 F2)."""
+    from wisdom.ops import commit as _commit
+
+    log = TxLog.open(project)
+    tid = _seed(log, text="port w1 fact", key="w1b", entity="fact:w1")
+    recall(log, _recall_req(), now=NOW)
+    _r2 = _recall_req()
+    _r2["idempotency_key"] = "wp9-recall-0002"
+    recall(log, _r2, now=NOW)
+    _row = log.conn.execute(
+        "SELECT id FROM delivery_audit WHERE datom_id=? ORDER BY id LIMIT 1",
+        (tid,)).fetchone()
+    log.conn.execute(
+        "UPDATE delivery_audit SET session_id=CAST(session_id AS BLOB)"
+        " WHERE id=?", (_row[0],))
+    log.conn.commit()
+    receipt = _commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp9-w1blob-001",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [tid], "target_rung": "wisdom",
+        "owner": "user:rajat", "rationale": "w1 pin"}, now=NOW)
+    assert receipt["status"] == "denied"
+    assert "2 sessions" in receipt["denied"][0]["reason"]
+    log.close()
