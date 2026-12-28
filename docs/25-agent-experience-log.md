@@ -2702,3 +2702,7 @@ Re-review of `509274a` (864 tests): PARTIAL on one grouped P3; R117 fixes verifi
 ## Round 119 (PARTIAL, 0 P0/P1/P2 — 1 grouped P3)
 
 Re-review of `e448fdc` (838 tests): PARTIAL on one grouped P3; R118 fixes verified (all claimed tuples widened, pins sensitive, census tuples clean). Remainders fixed same round: portability export no longer reparses canonical lines to recompute blob keep-sets (accumulated during the tx loop from scrubbed datom values — identical semantics, bare json.loads eliminated from export flow); _loads_strict centrally wraps (ValueError, TypeError, RecursionError, MemoryError) → WisdomError(STORAGE), covering import manifest/line reparse sites with typed failure (verify gate upstream preserves ok=False verdict contract). Tests: +2. Full suite: 875 passed.
+
+## Round 120 (PARTIAL, 0 P0/P1/P2 — 1 P3 pin gap)
+
+Re-review of `6c909d1` (875 tests): PARTIAL on one completeness P3; R119 mechanics verified (keep-set equivalence traced including scrubbed-original and tombstone blob_refs shapes, _loads_strict caller census clean). Fixed same round: pin for file-present keep-set semantics — erased-only blob file restored post-forget is excluded from export (manifest + dest absent) while a live referenced blob is retained byte-identical. Full suite: 876 passed.

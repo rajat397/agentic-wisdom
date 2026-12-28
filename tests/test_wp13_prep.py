@@ -13321,3 +13321,43 @@ def test_loads_strict_memoryerror_typed(monkeypatch):
     with pytest.raises(WisdomError) as ei:
         _loads_strict("{}")
     assert ei.value.code == "WISDOM_E_STORAGE"
+
+
+def test_export_keepset_file_present_semantics(project, tmp_path):
+    """Erased-only blob file present in source: excluded; live kept (R120 F1)."""
+    import hashlib as _hl
+
+    from wisdom.ops import checkpoint, forget
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    _ha = _hl.sha256(b"erased-blob-bytes").hexdigest()
+    _hb = _hl.sha256(b"live-blob-bytes").hexdigest()
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [
+                             {"e": "fact:dead", "a": "wisdom.fact.claim",
+                              "v": f"blob:sha256:{_ha}"},
+                             {"e": "fact:live", "a": "wisdom.fact.claim",
+                              "v": f"blob:sha256:{_hb}"}]}, now=NOW)
+    _bdir = project / ".wisdom" / "blobs" / "sha256"
+    _bdir.mkdir(parents=True, exist_ok=True)
+    (_bdir / _ha).write_bytes(b"erased-blob-bytes")
+    (_bdir / _hb).write_bytes(b"live-blob-bytes")
+    forget(log, {**_valid_env("f1"), "mode": "redact",
+                 "reason_code": "user_request",
+                 "authorization": {"principal": "user:o", "role": "owner"},
+                 "selectors": {"datom_ids": [s["accepted"][0]]}}, now=NOW)
+    # forget unlinks the erased blob; restore it (file-present scenario)
+    (_bdir / _ha).write_bytes(b"erased-blob-bytes")
+    out = tmp_path / "out"
+    export_log(log, str(out))
+    log.close()
+    import json as _json
+
+    _manifest = _json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert _ha not in _manifest["blobs"]
+    assert not (out / "blobs" / "sha256" / _ha).exists()
+    assert _hb in _manifest["blobs"]
+    assert (out / "blobs" / "sha256" / _hb).read_bytes() == b"live-blob-bytes"
