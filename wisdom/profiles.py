@@ -107,7 +107,10 @@ def _wisdom_dir(project_dir):
 def install_profile(project_dir, name):
     dest_dir = _wisdom_dir(project_dir)
     data = load_profile(name)
-    dest_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as err:
+        raise WisdomError(STORAGE, f"profile dir failed: {err}") from err
     dest = dest_dir / "profile.json"
     tmp = dest.with_suffix(".json.tmp")
     if tmp.is_symlink() or (tmp.exists()
@@ -128,8 +131,13 @@ def remove_profile(project_dir, name):
     if not isinstance(name, str) or not _NAME_RE.fullmatch(name):
         raise WisdomError(INVALID_REQUEST, f"invalid profile name {_safe_repr(name)}")
     dest = _wisdom_dir(project_dir) / "profile.json"
-    if dest.is_symlink() or not dest.exists() \
-            or not stat.S_ISREG(dest.lstat().st_mode):
+    try:
+        _dmode = dest.lstat().st_mode
+    except FileNotFoundError:
+        return False
+    except OSError as err:
+        raise WisdomError(STORAGE, f"profile dest stat failed: {err}") from err
+    if stat.S_ISLNK(_dmode) or not stat.S_ISREG(_dmode):
         return False
     try:
         installed = json.loads(dest.read_text(encoding="utf-8")).get("name")

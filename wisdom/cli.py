@@ -246,8 +246,16 @@ def main(argv=None):
             _dest = _adapter_dest(args)
             # Idempotent remove: nothing installed -> ok without needing the
             # plugin source (which a damaged install may not have).
-            if (args.adapter_action == "remove" and not _dest.exists()
-                    and not _dest.is_symlink()):
+            _dest_absent = False
+            if args.adapter_action == "remove":
+                try:
+                    _dest.lstat()
+                except FileNotFoundError:
+                    _dest_absent = True
+                except OSError as err:
+                    raise WisdomError(
+                        STORAGE, f"adapter dest stat failed: {err}") from err
+            if _dest_absent:
                 _out({"status": "ok", "harness": "opencode",
                       "dest": str(_dest), "removed": False})
                 return 0

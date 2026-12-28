@@ -377,7 +377,7 @@ class TxLog:
             self.conn.execute("PRAGMA synchronous=FULL")
             self.conn.execute("PRAGMA busy_timeout=5000")
             self.conn.execute("PRAGMA secure_delete=ON")
-        except OSError as err:
+        except (OSError, sqlite3.Error) as err:
             raise WisdomError(
                 STORAGE, f"cannot open log store: {err}") from err
 
@@ -490,42 +490,48 @@ class TxLog:
     @classmethod
     def open(cls, project_dir):
         log = cls(project_dir)
-        log.db_path.parent.mkdir(parents=True, exist_ok=True)
-        log.conn.executescript(_SCHEMA)
-        _cols = {r[1] for r in log.conn.execute("PRAGMA table_info(datom)")}
-        if "v_hash" not in _cols:
-            log.conn.execute("ALTER TABLE datom ADD COLUMN v_hash TEXT")
+        try:
+            log.db_path.parent.mkdir(parents=True, exist_ok=True)
+            log.conn.executescript(_SCHEMA)
+            _cols = {r[1] for r in log.conn.execute("PRAGMA table_info(datom)")}
+            if "v_hash" not in _cols:
+                log.conn.execute("ALTER TABLE datom ADD COLUMN v_hash TEXT")
+                log.conn.commit()
+            log.conn.executescript(_INDEX_SCHEMA)
+            log.conn.executescript(_VIEW_SCHEMA)
+            _acols = {r[1] for r in log.conn.execute("PRAGMA table_info(delivery_audit)")}
+            for _col, _ddl in (("exposed", "INTEGER NOT NULL DEFAULT 0"),
+                               ("decision_id", "TEXT"), ("outcome", "TEXT"),
+                               ("page_id", "TEXT"), ("verdict", "TEXT"),
+                               ("reason_codes", "TEXT"), ("freshness_state", "TEXT")):
+                if _col not in _acols:
+                    log.conn.execute(f"ALTER TABLE delivery_audit ADD COLUMN {_col} {_ddl}")
             log.conn.commit()
-        log.conn.executescript(_INDEX_SCHEMA)
-        log.conn.executescript(_VIEW_SCHEMA)
-        _acols = {r[1] for r in log.conn.execute("PRAGMA table_info(delivery_audit)")}
-        for _col, _ddl in (("exposed", "INTEGER NOT NULL DEFAULT 0"),
-                           ("decision_id", "TEXT"), ("outcome", "TEXT"),
-                           ("page_id", "TEXT"), ("verdict", "TEXT"),
-                           ("reason_codes", "TEXT"), ("freshness_state", "TEXT")):
-            if _col not in _acols:
-                log.conn.execute(f"ALTER TABLE delivery_audit ADD COLUMN {_col} {_ddl}")
-        log.conn.commit()
-        if not log.conn.execute("SELECT 1 FROM meta WHERE key='cursor_secret'").fetchone():
-            import secrets as _secrets
+            if not log.conn.execute("SELECT 1 FROM meta WHERE key='cursor_secret'").fetchone():
+                import secrets as _secrets
 
-            log.conn.execute(
-                "INSERT OR IGNORE INTO meta (key, value) VALUES ('cursor_secret', ?)",
-                (_secrets.token_hex(32),),
-            )  # concurrent first-open: loser ignores the winner's secret
-        _cols = {r[1] for r in log.conn.execute("PRAGMA table_info(datom)")}
-        if "v_hash" not in _cols:
-            log.conn.execute("ALTER TABLE datom ADD COLUMN v_hash TEXT")
+                log.conn.execute(
+                    "INSERT OR IGNORE INTO meta (key, value) VALUES ('cursor_secret', ?)",
+                    (_secrets.token_hex(32),),
+                )  # concurrent first-open: loser ignores the winner's secret
+            _cols = {r[1] for r in log.conn.execute("PRAGMA table_info(datom)")}
+            if "v_hash" not in _cols:
+                log.conn.execute("ALTER TABLE datom ADD COLUMN v_hash TEXT")
+                log.conn.commit()
+            _needs_mig = log.get_meta("enc_version") != "1" or log.conn.execute(
+                "SELECT 1 FROM datom WHERE v_hash IS NULL AND"
+                " id IN (SELECT datom_id FROM datom_keys) LIMIT 1").fetchone()
+            if _needs_mig:
+                log._migrate_encrypt()
+            if not log.conn.execute("SELECT 1 FROM view_head WHERE view='fts'").fetchone():
+                log.rebuild_views()
             log.conn.commit()
-        _needs_mig = log.get_meta("enc_version") != "1" or log.conn.execute(
-            "SELECT 1 FROM datom WHERE v_hash IS NULL AND"
-            " id IN (SELECT datom_id FROM datom_keys) LIMIT 1").fetchone()
-        if _needs_mig:
-            log._migrate_encrypt()
-        if not log.conn.execute("SELECT 1 FROM view_head WHERE view='fts'").fetchone():
-            log.rebuild_views()
-        log.conn.commit()
-        return log
+            return log
+        except WisdomError:
+            raise
+        except (OSError, sqlite3.Error) as err:
+            raise WisdomError(
+                STORAGE, f"cannot open log store: {err}") from err
 
     def close(self):
         self.conn.close()

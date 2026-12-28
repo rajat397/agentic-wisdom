@@ -2361,12 +2361,20 @@ def handoff(log, req, now=None):
     if not _stat_h.S_ISDIR(_wmode_h):
         raise WisdomError(STORAGE, "refusing non-directory .wisdom")
     if _blobs_dir.is_symlink():
-        _blobs_dir.unlink()  # intermediate component guard (R88 F2)
+        try:
+            _blobs_dir.unlink()  # intermediate component guard (R88 F2)
+        except OSError as _err:
+            raise WisdomError(
+                STORAGE, f"handoff blobs unlink failed: {_err}") from _err
     elif _blobs_dir.exists() and not _blobs_dir.is_dir():
         raise WisdomError(
             STORAGE, "handoff blobs path is not a directory")
     if blob_dir.is_symlink():
-        blob_dir.unlink()
+        try:
+            blob_dir.unlink()
+        except OSError as _err:
+            raise WisdomError(
+                STORAGE, f"handoff blob dir unlink failed: {_err}") from _err
     elif blob_dir.exists() and not blob_dir.is_dir():
         raise WisdomError(
             STORAGE, "handoff blob dir path is not a directory")
@@ -2377,16 +2385,29 @@ def handoff(log, req, now=None):
             STORAGE, f"handoff blob dir failed: {_err}") from _err
     blob_path = blob_dir / blob
     if blob_path.is_symlink():
-        blob_path.unlink()  # dangling link: replace, never write through (R87 F2)
+        try:
+            blob_path.unlink()  # dangling link: replace, never write through (R87 F2)
+        except OSError as _err:
+            raise WisdomError(
+                STORAGE, f"handoff blob unlink failed: {_err}") from _err
     if blob_path.exists() and not blob_path.is_file():
         # FIFO/other non-regular: unlink (never block reading), dir: refuse
         import stat as _stat
         if _stat.S_ISDIR(blob_path.lstat().st_mode):
             raise WisdomError(STORAGE, "handoff blob path is a directory")
-        blob_path.unlink()
+        try:
+            blob_path.unlink()
+        except OSError as _err:
+            raise WisdomError(
+                STORAGE, f"handoff blob unlink failed: {_err}") from _err
     if blob_path.exists():
         # Content-address integrity: never trust a planted regular file
-        if hashlib.sha256(blob_path.read_bytes()).hexdigest() != blob:
+        try:
+            _blob_bytes = blob_path.read_bytes()
+        except OSError as _err:
+            raise WisdomError(
+                STORAGE, f"handoff blob read failed: {_err}") from _err
+        if hashlib.sha256(_blob_bytes).hexdigest() != blob:
             raise WisdomError(
                 STORAGE, "handoff blob content digest mismatch")
     else:

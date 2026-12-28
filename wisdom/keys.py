@@ -98,6 +98,8 @@ def _read_master(key_path):
         except FileNotFoundError:
             time.sleep(0.05)
             continue
+        except OSError as err:
+            raise ValueError(f"master key unreadable: {err}") from err
         if len(text) < 64:
             time.sleep(0.05)
             continue
@@ -123,6 +125,8 @@ def load_or_create_master(project_dir):
             raise ValueError("refusing non-directory .wisdom")
     except FileNotFoundError:
         pass
+    except OSError as err:
+        raise ValueError(f"master key stat failed: {err}") from err
     key_dir = _wdir_k / "keys"
     key_path = key_dir / "master.key"
     # Refuse symlinked master (known-key plant / chmod through link, R86 F6)
@@ -139,8 +143,13 @@ def load_or_create_master(project_dir):
         fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
         return _read_master(key_path)  # lost the creation race; winner's key rules
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(master.hex())
-        fh.flush()
-        os.fsync(fh.fileno())
+    except OSError as err:
+        raise ValueError(f"master key create failed: {err}") from err
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(master.hex())
+            fh.flush()
+            os.fsync(fh.fileno())
+    except OSError as err:
+        raise ValueError(f"master key write failed: {err}") from err
     return master

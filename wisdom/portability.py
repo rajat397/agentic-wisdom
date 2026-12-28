@@ -37,7 +37,11 @@ def _read_regular_bytes(path):
         raise WisdomError(STORAGE, f"unreadable artifact: {err}") from err
     if not _stat.S_ISREG(_mode):
         raise WisdomError(STORAGE, f"non-regular artifact file: {path}")
-    return Path(path).read_bytes()
+    try:
+        return Path(path).read_bytes()
+    except OSError as err:
+        raise WisdomError(
+            STORAGE, f"artifact unreadable: {err}") from err
 
 
 def _clear_dest_file(path):
@@ -308,7 +312,11 @@ def export_log(log, out_dir):
                 STORAGE, f"source blobs unreadable: {err}") from err
         out = Path(out_dir)
         if out.is_symlink():
-            out.unlink()  # never write through a planted link (R87 F2)
+            try:
+                out.unlink()  # never write through a planted link (R87 F2)
+            except OSError as _err:
+                raise WisdomError(
+                    STORAGE, f"export out unlink failed: {_err}") from _err
         elif out.exists() and not out.is_dir():
             raise WisdomError(
                 STORAGE, "export out path is not a directory")
@@ -716,7 +724,11 @@ def export_log(log, out_dir):
                         f"stale blob dest is a directory: {_entry}")
         _log_dest = out / "log.jsonl"
         _clear_dest_file(_log_dest)
-        _log_dest.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+        try:
+            _log_dest.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+        except OSError as _err:
+            raise WisdomError(
+                STORAGE, f"export log write failed: {_err}") from _err
         _keep_blobs = set()
         for _ln in lines:
             for _d in json.loads(_ln)["datoms"]:
@@ -737,7 +749,11 @@ def export_log(log, out_dir):
             dest = out / "blobs" / "sha256"
             _clear_dest_dir(out / "blobs")
             _clear_dest_dir(dest)
-            dest.mkdir(parents=True, exist_ok=True)
+            try:
+                dest.mkdir(parents=True, exist_ok=True)
+            except OSError as _err:
+                raise WisdomError(
+                    STORAGE, f"export dest mkdir failed: {_err}") from _err
             for name in sorted(_snap_blobs):
                 if name in _ref_all and name not in _keep_blobs:
                     continue  # referenced only by erased datoms: stays out (11.3)
@@ -747,7 +763,11 @@ def export_log(log, out_dir):
                 if hashlib.sha256(_src_bytes).hexdigest() != name:
                     raise WisdomError(
                         STORAGE, f"source blob {name} content digest mismatch")
-                _bdest.write_bytes(_src_bytes)
+                try:
+                    _bdest.write_bytes(_src_bytes)
+                except OSError as _err:
+                    raise WisdomError(
+                        STORAGE, f"export blob write failed: {_err}") from _err
                 blobs.append(name)
         # Purge stale dest blobs (reused --out dir): erased/absent source
         # blobs must not survive a successful re-export (R91 F2).
@@ -778,14 +798,18 @@ def export_log(log, out_dir):
                             STORAGE, f"stale blob purge failed: {_err}") from _err
         _mdest = out / "manifest.json"
         _clear_dest_file(_mdest)
-        _mdest.write_text(json.dumps({
-            "project_id": _project_id(log),
-            "log_head": _last_digest,
-            "tx_count": len(lines),
-            "schema_versions": ["1"],
-            "tokenizer": "approx:chars/4",
-            "blobs": blobs, "legal_holds": _holds,
-        }, indent=2) + "\n", encoding="utf-8")
+        try:
+            _mdest.write_text(json.dumps({
+                "project_id": _project_id(log),
+                "log_head": _last_digest,
+                "tx_count": len(lines),
+                "schema_versions": ["1"],
+                "tokenizer": "approx:chars/4",
+                "blobs": blobs, "legal_holds": _holds,
+            }, indent=2) + "\n", encoding="utf-8")
+        except OSError as _err:
+            raise WisdomError(
+                STORAGE, f"manifest write failed: {_err}") from _err
         return {"status": "ok", "txs": len(lines), "out": str(out)}
 
 
@@ -1202,7 +1226,11 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
         _blobs_root = dest.parent
         _clear_dest_dir(_blobs_root)
         _clear_dest_dir(dest)
-        dest.mkdir(parents=True, exist_ok=True)
+        try:
+            dest.mkdir(parents=True, exist_ok=True)
+        except OSError as _err:
+            raise WisdomError(
+                STORAGE, f"import dest mkdir failed: {_err}") from _err
         try:
             _import_blob_names = _blob_names(out)
         except WisdomError:

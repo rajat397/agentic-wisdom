@@ -11739,3 +11739,67 @@ def test_handoff_wisdom_as_file_storage(project, tmp_path):
         (project / ".wisdom").unlink()
         _sh.move(str(_save), str(project / ".wisdom"))
         log.close()
+
+
+def test_txlog_chmod000_db_typed_storage(project):
+    """chmod-000 db file: WisdomError STORAGE, not raw sqlite3.Error (R98 F1)."""
+    import os as _os
+    import subprocess
+    import sys as _sys
+
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+    _db = project / ".wisdom" / "wisdom.db"
+    _os.chmod(_db, 0o000)
+    try:
+        _code = ("from wisdom.txlog import TxLog; TxLog.open(%r)" % str(project))
+        proc = subprocess.run([_sys.executable, "-c", _code],
+                              capture_output=True, text=True, timeout=30)
+        assert proc.returncode != 0
+        assert "WISDOM_E_STORAGE" in proc.stderr
+    finally:
+        _os.chmod(_db, 0o644)
+
+
+def test_keys_chmod000_master_valueerror(project):
+    """chmod-000 master.key: ValueError family, not raw PermissionError (R98 F2)."""
+    import os as _os
+
+    import pytest
+
+    from wisdom.keys import load_or_create_master
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+    _mk = project / ".wisdom" / "keys" / "master.key"
+    _os.chmod(_mk, 0o000)
+    try:
+        with pytest.raises(ValueError):
+            load_or_create_master(str(project))
+    finally:
+        _os.chmod(_mk, 0o600)
+
+
+def test_profiles_remove_eacces_storage(project, tmp_path):
+    """Remove under chmod-000 .wisdom: STORAGE, not quiet False (R98 F4)."""
+    import os as _os
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.profiles import install_profile, remove_profile
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    install_profile(str(project), "wisdom-min")
+    log.close()
+    _os.chmod(project / ".wisdom", 0o000)
+    try:
+        with pytest.raises(WisdomError) as ei:
+            remove_profile(str(project), "wisdom-min")
+        assert ei.value.code == "WISDOM_E_STORAGE"
+    finally:
+        _os.chmod(project / ".wisdom", 0o755)

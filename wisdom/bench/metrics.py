@@ -377,7 +377,11 @@ def load_scenario_jsonl(path):
     if not _stat.S_ISREG(Path(path).lstat().st_mode):
         raise ValueError("non-regular scenario file")
     steps, ground_truth, name = [], {}, Path(path).stem
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
+    try:
+        _scenario_text = Path(path).read_text(encoding="utf-8")
+    except OSError as err:
+        raise ValueError(f"scenario unreadable: {err}") from err
+    for line in _scenario_text.splitlines():
         if not line.strip():
             continue
         obj = json.loads(line, parse_constant=_reject_constant,
