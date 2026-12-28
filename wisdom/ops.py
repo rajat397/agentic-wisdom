@@ -2355,6 +2355,12 @@ def handoff(log, req, now=None):
     blob_path = blob_dir / blob
     if blob_path.is_symlink():
         blob_path.unlink()  # dangling link: replace, never write through (R87 F2)
+    if blob_path.exists() and not blob_path.is_file():
+        # FIFO/other non-regular: unlink (never block reading), dir: refuse
+        import stat as _stat
+        if _stat.S_ISDIR(blob_path.lstat().st_mode):
+            raise WisdomError(STORAGE, "handoff blob path is a directory")
+        blob_path.unlink()
     if blob_path.exists():
         # Content-address integrity: never trust a planted regular file
         if hashlib.sha256(blob_path.read_bytes()).hexdigest() != blob:
@@ -2831,6 +2837,10 @@ def forget(log, req, now=None):
         _fts_pre_s = log.conn.execute(
             f"SELECT count(*) FROM fts_doc WHERE datom_id IN ({_ph_s})",
             _shredded_all).fetchone()[0]
+        _bdir_s = Path(log.project_dir) / ".wisdom" / "blobs"
+        if _bdir_s.is_symlink() or (_bdir_s / "sha256").is_symlink():
+            raise WisdomError(
+                STORAGE, "refusing symlinked blobs directory in shred")
         _lease_s = log.acquire_lease(f"forget:{req['session_id']}", ttl_seconds=30)
         try:
             _sres = log.append(op="forget", writer_session_id=req["session_id"],
@@ -2936,6 +2946,10 @@ def forget(log, req, now=None):
                     "source_ref": f"redact:{tid}",
                 },
             })
+    _bdir_r = Path(log.project_dir) / ".wisdom" / "blobs"
+    if _bdir_r.is_symlink() or (_bdir_r / "sha256").is_symlink():
+        raise WisdomError(
+            STORAGE, "refusing symlinked blobs directory in forget")
     _lease = log.acquire_lease(f"forget:{req['session_id']}", ttl_seconds=30)
     try:
         result = log.append(

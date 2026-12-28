@@ -9321,14 +9321,17 @@ def test_mcp_export_cache_blob_type_toggle(project):
     _uri = f"wisdom://{_pid}/export/head"
     _blob_dir = project / ".wisdom" / "blobs" / "sha256"
     _blob_dir.mkdir(parents=True, exist_ok=True)
-    _blob = _blob_dir / ("ab" * 32)
+    import hashlib as _hl
+
+    _bname = _hl.sha256(b"blob-bytes").hexdigest()
+    _blob = _blob_dir / _bname
     _blob.write_text("blob-bytes")
     _first = _json.loads(_read_resource(log, _uri)["text"])
-    assert ("ab" * 32) in _first["blobs"]
+    assert _bname in _first["blobs"]
     _blob.unlink()
     _blob.mkdir()
     _second = _json.loads(_read_resource(log, _uri)["text"])
-    assert ("ab" * 32) not in _second["blobs"]
+    assert _bname not in _second["blobs"]
     log.close()
 
 
@@ -10541,4 +10544,206 @@ def test_mcp_brief_pid_sanitized(project):
     _identity = out.splitlines()[0]
     assert "x_[wisdom brief] forged" in _identity
     assert out.splitlines()[1] != "[wisdom brief] forged"
+    log.close()
+
+
+def test_export_source_blobs_symlink_refused(project, tmp_path):
+    """Symlinked source blobs dir: export refuses, victim untouched (R89 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, handoff
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "export fact"}]}, now=NOW)
+    handoff(log, {**_valid_env("h1"), "task": "blob seed brief",
+                  "parent_session": "session:parent",
+                  "child": {"agent_role": "worker"}, "state": {},
+                  "decisions": [], "evidence": [], "next_move": "go",
+                  "open_questions": [], "budget": {"max_tokens": 1500}},
+            now=NOW)
+    log.close()
+    victim = tmp_path / "victim"
+    (victim / "sha256").mkdir(parents=True)
+    sentinel = victim / "sha256" / ("ab" * 32)
+    sentinel.write_text("SENTINEL")
+    import shutil as _sh
+    _sh.rmtree(project / ".wisdom" / "blobs")
+    (project / ".wisdom" / "blobs").symlink_to(victim, target_is_directory=True)
+    log = TxLog.open(project)
+    with pytest.raises(WisdomError) as ei:
+        export_log(log, str(tmp_path / "out"))
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    assert sentinel.read_text() == "SENTINEL"
+    log.close()
+
+
+def test_export_wrong_content_blob_storage(project, tmp_path):
+    """Source blob bytes not matching name hash: STORAGE (R89 F1)."""
+    import hashlib
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, handoff
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "export fact"}]}, now=NOW)
+    handoff(log, {**_valid_env("h1"), "task": "blob seed brief",
+                  "parent_session": "session:parent",
+                  "child": {"agent_role": "worker"}, "state": {},
+                  "decisions": [], "evidence": [], "next_move": "go",
+                  "open_questions": [], "budget": {"max_tokens": 1500}},
+            now=NOW)
+    _bdir = project / ".wisdom" / "blobs" / "sha256"
+    _name = next(p.name for p in _bdir.iterdir() if p.is_file())
+    (_bdir / _name).write_bytes(b"tampered-bytes")
+    with pytest.raises(WisdomError) as ei:
+        export_log(log, str(tmp_path / "out"))
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_handoff_fifo_blob_no_hang(project):
+    """FIFO at handoff blob path: completes promptly (R89 F2)."""
+    import os as _os
+    import subprocess
+    import sys as _sys
+
+    from wisdom.ops import handoff
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    _req = {**_valid_env("h1"), "task": "handoff blob brief text",
+            "parent_session": "session:parent",
+            "child": {"agent_role": "worker"}, "state": {},
+            "decisions": [], "evidence": [], "next_move": "go",
+            "open_questions": [], "budget": {"max_tokens": 1500}}
+    _first = handoff(log, dict(_req), now=NOW)
+    _name = _first["artifact_ref"].split("sha256:")[1]
+    _dir = project / ".wisdom" / "blobs" / "sha256"
+    (_dir / _name).unlink()
+    _os.mkfifo(_dir / _name)
+    log.close()
+    import json as _json
+
+    _req2 = {**_req, "idempotency_key": "key-h2-xxxxxxxx"}
+    proc = subprocess.run(
+        [_sys.executable, "-m", "wisdom", "handoff", "--project", str(project)],
+        input=_json.dumps(_req2), capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    assert (_dir / _name).is_file()
+    assert not (_dir / _name).is_symlink()
+
+
+def test_verify_fifo_log_verdict(tmp_path):
+    """FIFO log.jsonl: verify returns ok=False dict, no hang (R89 F4)."""
+    import os as _os
+    import threading
+
+    from wisdom.portability import verify_export
+
+    out = tmp_path / "exp"
+    (out / "blobs" / "sha256").mkdir(parents=True)
+    (out / "manifest.json").write_text(
+        '{"project_id":"project:x","log_head":"sha256:' + "00" * 32
+        + '","tx_count":0,"schema_versions":["1"],'
+        '"tokenizer":"approx:chars/4","blobs":[],"legal_holds":[]}')
+    _os.mkfifo(out / "log.jsonl")
+    _result = []
+
+    def _call():
+        try:
+            _result.append(verify_export(str(out)))
+        except Exception as _e:  # noqa: BLE001
+            _result.append(type(_e).__name__)
+
+    _t = threading.Thread(target=_call, daemon=True)
+    _t.start()
+    _t.join(timeout=20)
+    assert not _t.is_alive()
+    assert isinstance(_result[0], dict) and _result[0]["ok"] is False
+
+
+def test_differ_wisdom_symlink_refused(project, tmp_path):
+    """Differ refuses symlinked source .wisdom (R89 F7)."""
+    import shutil as _sh
+
+    from interop.differ import differ
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+    twin = tmp_path / "twin"
+    _sh.copytree(project, twin)
+    _sh.rmtree(project / ".wisdom")
+    (project / ".wisdom").symlink_to(twin / ".wisdom", target_is_directory=True)
+    result = differ(str(project), str(twin))
+    assert result["equal"] is False
+    assert result.get("errors")
+
+
+def test_mcp_boot_symlink_project_typed(project, tmp_path):
+    """MCP serve on symlinked-.wisdom project: exit 2, no traceback (R89 F6)."""
+    import subprocess
+    import sys as _sys
+
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+    import shutil as _sh
+    _victim = tmp_path / "victim"
+    _sh.copytree(project / ".wisdom", _victim)
+    _sh.rmtree(project / ".wisdom")
+    (project / ".wisdom").symlink_to(_victim, target_is_directory=True)
+    proc = subprocess.run(
+        [_sys.executable, "-m", "wisdom", "serve", "--mcp", "stdio",
+         "--project", str(project)],
+        input="", capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 2
+    assert "Traceback" not in proc.stderr
+
+
+def test_forget_shred_blobs_symlink_no_append(project, tmp_path):
+    """Symlinked blobs: shred refuses BEFORE append (head unchanged) (R89 F8)."""
+    import shutil as _sh
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, forget
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "blob:sha256:"
+                                           + "ab" * 32}]}, now=NOW)
+    _head = log.head()
+    _victim = tmp_path / "victim-blobs"
+    (_victim / "sha256").mkdir(parents=True)
+    _sh.rmtree(project / ".wisdom" / "blobs", ignore_errors=True)
+    (project / ".wisdom" / "blobs").symlink_to(_victim, target_is_directory=True)
+    with pytest.raises(WisdomError) as ei:
+        forget(log, {**_valid_env("f1"), "mode": "shred",
+                     "reason_code": "user_request",
+                     "authorization": {"principal": "user:o", "role": "owner"},
+                     "selectors": {"datom_ids": s["accepted"]}}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    assert log.head() == _head
     log.close()

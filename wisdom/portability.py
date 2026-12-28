@@ -205,7 +205,12 @@ def export_log(log, out_dir):
         _snap_seq = log.conn.execute(
             "SELECT COALESCE(MAX(tx_seq), 0) FROM tx").fetchone()[0]
         _blob_src0 = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256"
-        _snap_blobs = ({p.name for p in _blob_src0.iterdir() if p.is_file()}
+        if _blob_src0.parent.is_symlink() or _blob_src0.is_symlink():
+            raise WisdomError(
+                STORAGE, "refusing symlinked source blobs directory")
+        _snap_blobs = ({p.name for p in _blob_src0.iterdir()
+                        if p.is_file() and len(p.name) == 64
+                        and all(c in "0123456789abcdef" for c in p.name)}
                        if _blob_src0.exists() else set())
         out = Path(out_dir)
         if out.is_symlink():
@@ -594,9 +599,14 @@ def export_log(log, out_dir):
                 if name in _ref_all and name not in _keep_blobs:
                     continue  # referenced only by erased datoms: stays out (11.3)
                 _bdest = dest / name
-                if _bdest.is_symlink():
+                if _bdest.is_symlink() or (_bdest.exists()
+                                            and not _bdest.is_file()):
                     _bdest.unlink()
-                shutil.copy2(blob_src / name, _bdest)
+                _src_bytes = _read_regular_bytes(blob_src / name)
+                if hashlib.sha256(_src_bytes).hexdigest() != name:
+                    raise WisdomError(
+                        STORAGE, f"source blob {name} content digest mismatch")
+                _bdest.write_bytes(_src_bytes)
                 blobs.append(name)
         _mdest = out / "manifest.json"
         if _mdest.is_symlink() or (_mdest.exists()
@@ -675,7 +685,7 @@ def verify_export(out_dir):
         return {"ok": False, "bad_tx": None, "reason": "manifest legal_holds malformed", "txs": 0}
     try:
         _log_text = _read_regular_bytes(path).decode("utf-8")
-    except (OSError, UnicodeDecodeError) as err:
+    except (OSError, UnicodeDecodeError, WisdomError) as err:
         return {"ok": False, "bad_tx": None, "reason": f"log unreadable: {err}", "txs": 0}
     lines = [ln for ln in _log_text.splitlines() if ln.strip()]
     _tc = manifest.get("tx_count")
@@ -849,7 +859,7 @@ def verify_export(out_dir):
         try:
             actual = hashlib.sha256(
                 _read_regular_bytes(out / "blobs" / "sha256" / name)).hexdigest()
-        except OSError as err:
+        except (OSError, WisdomError) as err:
             return {"ok": False, "bad_tx": None,
                     "reason": f"blobs unreadable: {err}", "txs": len(lines)}
         if actual != name:
@@ -984,7 +994,8 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
         dest.mkdir(parents=True, exist_ok=True)
         for name in _blob_names(out):
             _bdest2 = dest / name
-            if _bdest2.is_symlink():
+            if _bdest2.is_symlink() or (_bdest2.exists()
+                                        and not _bdest2.is_file()):
                 _bdest2.unlink()
             shutil.copy2(blob_src / name, _bdest2)
 
