@@ -60,11 +60,17 @@ def encrypt_value(master, plaintext, context=b""):
 def decrypt_value(master, wrapped_b64, wrapper, context=b""):
     """Inverse of encrypt_value; raises ValueError on integrity failure."""
     raw = base64.b64decode(wrapped_b64)
+    if len(raw) != 48:
+        # Truncated wrappings derive short/empty DEKs whose MAC keys are
+        # master-independent — reject before any derivation (R86 F6).
+        raise ValueError("integrity check failed: wrapped key length")
     wrap_nonce, wrapped = raw[:16], raw[16:]
     dek = _xor(wrapped, _stream(master, wrap_nonce, len(wrapped)))
     nonce = base64.b64decode(wrapper["n"])
     ct = base64.b64decode(wrapper["c"])
     tag = base64.b64decode(wrapper["t"])
+    if len(nonce) != 16 or len(tag) != 16:
+        raise ValueError("integrity check failed: wrapper field length")
     enc_key, mac_key = _subkeys(dek)
     expect = hmac.new(mac_key, context + nonce + ct, hashlib.sha256).digest()[:16]
     if not hmac.compare_digest(tag, expect):
@@ -73,6 +79,8 @@ def decrypt_value(master, wrapped_b64, wrapper, context=b""):
 
 
 def _read_master(key_path):
+    if key_path.is_symlink():
+        raise ValueError("refusing symlinked master key")
     # A concurrent creator may be mid-write: retry brief reads before
     # declaring corruption (O_EXCL winner writes promptly, then fsyncs).
     import time
@@ -101,6 +109,9 @@ def load_or_create_master(project_dir):
     """Project master key bytes; created atomically 0600 on first use."""
     key_dir = Path(project_dir) / ".wisdom" / "keys"
     key_path = key_dir / "master.key"
+    # Refuse symlinked master (known-key plant / chmod through link, R86 F6)
+    if key_dir.is_symlink() or key_path.is_symlink():
+        raise ValueError("refusing symlinked master key path")
     if key_path.exists():
         return _read_master(key_path)
     key_dir.mkdir(parents=True, exist_ok=True)

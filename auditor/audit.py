@@ -719,7 +719,8 @@ def _loads_no_dup(text):
 
 
 def _read_capped(path, limit=16 * 1024 * 1024):
-    data = Path(path).read_bytes()
+    with open(path, "rb") as _fh:
+        data = _fh.read(limit + 1)
     if len(data) > limit:
         raise ValueError(f"artifact too large: {path}")
     return data.decode("utf-8")

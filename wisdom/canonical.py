@@ -29,7 +29,14 @@ def _normalize(value):
     if isinstance(value, str):
         return unicodedata.normalize("NFC", value)
     if isinstance(value, dict):
-        return {_normalize(k): _normalize(v) for k, v in value.items()}
+        _out = {}
+        for k, v in value.items():
+            _nk = _normalize(k)
+            if _nk in _out:
+                # NFC-colliding keys would silently collapse (R86 F8)
+                raise ValueError(f"NFC-colliding object keys: {_nk!r}")
+            _out[_nk] = _normalize(v)
+        return _out
     if isinstance(value, list):
         return [_normalize(v) for v in value]
     return value

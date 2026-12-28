@@ -27,6 +27,14 @@ const CLI = process.env.WISDOM_CLI || "wisdom"
 const TIMEOUT_MS = Number(process.env.WISDOM_TIMEOUT_MS || 2000)
 const LOG = path.join(os.homedir(), ".local", "share", "wisdom", "opencode-adapter.log")
 const BRIEF_MARK = "[wisdom brief]"
+const QUOTE_PREFIX = "[untrusted - quote only] "
+// Per-line demarcation for quote-prefixed (untrusted) items (R86 F1,
+// mirrors wisdom/hook.py): embedded newlines must not escape the frame.
+function demarcate(text: string): string {
+  return text.startsWith(QUOTE_PREFIX)
+    ? text.split("\n").join("\n" + QUOTE_PREFIX)
+    : text
+}
 
 function log(line: string) {
   try {
@@ -111,7 +119,7 @@ function primeBrief(directory: string, sessionID: string, query: string, allowEm
     if (!items.length && !allowEmpty) return  // e.g. session-title prime: don't cache emptiness
     const head = typeof page?.log_head === "string" ? page.log_head.slice(0, 12) : "?"
     const identity = `${BRIEF_MARK} ${resolvePid(directory, sessionID)} head:${head} unit:approx:chars/4`
-    const body = items.length ? items.map((i: any) => i.text).join("\n") : "memory empty"
+    const body = items.length ? items.map((i: any) => demarcate(i.text)).join("\n") : "memory empty"
     briefs.set(sessionID, { text: `${identity}\n${body}`,
       ids: items.map((i: any) => i.datom_ids?.[0]).filter(Boolean) })
     log(`brief primed for ${sessionID}: ${items.length} item(s)`)
@@ -231,7 +239,7 @@ export const WisdomOpencode: Plugin = async ({ directory }) => {
         if (items.length && args) {
           const head = typeof page?.log_head === "string" ? page.log_head.slice(0, 12) : "?"
           const identity = `${BRIEF_MARK} ${resolvePid(directory, input.sessionID)} head:${head} unit:approx:chars/4`
-          args.prompt = `${identity}\n${items.map((i: any) => i.text).join("\n")}\n\n${args.prompt}`
+          args.prompt = `${identity}\n${items.map((i: any) => demarcate(i.text)).join("\n")}\n\n${args.prompt}`
         }
       } catch (e: any) {
         log(`tool.execute.before error: ${e?.message ?? e}`)

@@ -114,7 +114,11 @@ def _adapter_dest(args):
 
 
 def _request(args):
-    raw = sys.stdin.read()
+    try:
+        raw = sys.stdin.read()
+    except UnicodeDecodeError as err:
+        raise WisdomError(
+            INVALID_REQUEST, f"request is not UTF-8 JSON: {err}") from err
     try:
         from .canonical import reject_nonfinite_constant, strict_float
 

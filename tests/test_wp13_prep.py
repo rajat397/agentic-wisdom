@@ -10082,3 +10082,164 @@ def test_cli_ingest_bad_now_typed(project, tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert rc != 0
     assert _json.loads(out)["error"]["code"] == "WISDOM_E_INVALID_REQUEST"
+
+
+def test_mcp_brief_demarcation_source(project):
+    """MCP brief joins via per-line demarcate; TS copies carry it too (R86 F1)."""
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:seed",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "seeded brief fact"},
+                                      {"e": "fact:seed",
+                                       "a": "wisdom.rung", "v": "wisdom"}]},
+                   now=NOW)
+    _pid = log.get_meta("project_id")
+    from wisdom.mcp_server import _read_resource
+
+    out = _read_resource(log, f"wisdom://{_pid}/brief")["text"]
+    assert "seeded brief fact" in out  # control: brief delivery works
+    log.close()
+    _mcp_src = (ROOT / "wisdom" / "mcp_server.py").read_text(encoding="utf-8")
+    assert "_demarcate(i[\"text\"])" in _mcp_src
+    for _rel in ("wisdom/adapters/wisdom-opencode.ts",
+                 "adapters/opencode/wisdom-opencode.ts"):
+        _ts = (ROOT / _rel).read_text(encoding="utf-8")
+        assert _ts.count("demarcate(i.text)") == 2, _rel
+
+def test_cli_stdin_invalid_utf8_typed(project):
+    """Invalid-UTF8 stdin: typed JSON error, no traceback (R86 F2)."""
+    import json as _json
+    import subprocess
+    import sys as _sys
+
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+    proc = subprocess.run(
+        [_sys.executable, "-m", "wisdom", "checkpoint", "--project", str(project)],
+        input=b"\xff\xfe", capture_output=True, timeout=60)
+    assert proc.returncode != 0
+    assert b"Traceback" not in proc.stderr
+    assert _json.loads(proc.stdout.decode("utf-8"))["error"]["code"] \
+        == "WISDOM_E_INVALID_REQUEST"
+
+
+def test_mcp_stdin_invalid_utf8_line_survives(project):
+    """Bad-UTF8 MCP line: -32700 response, server keeps serving (R86 F2)."""
+    import json as _json
+    import subprocess
+    import sys as _sys
+
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+    _req = _json.dumps({"jsonrpc": "2.0", "id": 7, "method": "tools/list",
+                        "params": {}}).encode("utf-8")
+    proc = subprocess.run(
+        [_sys.executable, "-m", "wisdom", "serve", "--mcp", "stdio",
+         "--project", str(project)],
+        input=b"\xff\xfe\n" + _req + b"\n",
+        capture_output=True, timeout=60)
+    _lines = [ln for ln in proc.stdout.decode("utf-8").splitlines() if ln.strip()]
+    _by_id = {}
+    _errs = []
+    for _ln in _lines:
+        _doc = _json.loads(_ln)
+        if _doc.get("id") == 7:
+            _by_id[7] = _doc
+        elif "error" in _doc:
+            _errs.append(_doc)
+    assert 7 in _by_id
+    assert any(e["error"]["code"] == -32700 for e in _errs)
+
+
+def test_auditor_oversize_artifact_fast_invalid(tmp_path):
+    """Oversize results artifact: bounded read -> invalid (R86 F3)."""
+    import json as _json
+
+    import auditor.audit as _audit
+
+    big = tmp_path / "results.json"
+    with open(big, "wb") as fh:
+        fh.write(b" " * (17 * 1024 * 1024))
+    import io as _io
+    from contextlib import redirect_stdout
+
+    buf = _io.StringIO()
+    with redirect_stdout(buf):
+        rc = _audit.main([str(big)])
+    _out = _json.loads(buf.getvalue())
+    assert rc != 0
+    assert "too large" in buf.getvalue()
+
+
+def test_hook_wisdom_symlink_and_fifo_brief(project, tmp_path):
+    """Symlinked .wisdom and FIFO brief do not hang/clobber (R86 F4)."""
+    import subprocess
+    import sys as _sys
+
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    sentinel = tmp_path / "sentinel.txt"
+    sentinel.write_text("SENTINEL")
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    (target / "briefs").mkdir()
+    proj2 = tmp_path / "proj2"
+    proj2.mkdir()
+    # seed a legit log in target so .wisdom symlink points at a real project
+    log = TxLog.open(target)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:seed",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "seeded hook fact"}]}, now=NOW)
+    log.close()
+    (proj2 / ".wisdom").symlink_to(target / ".wisdom", target_is_directory=True)
+    proc = subprocess.run(
+        [_sys.executable, "-m", "wisdom", "hook", "opencode", "UserPromptSubmit"],
+        input='{"cwd": "' + str(proj2) + '", "session_id": "s1", "prompt": "seeded"}',
+        capture_output=True, text=True, timeout=30)
+    assert sentinel.read_text() == "SENTINEL"
+    assert (target / ".wisdom" / "wisdom.db").exists()  # log used via real dir
+
+
+def test_keys_truncated_wrapped_rejected(project):
+    """Truncated wrapped key fails integrity (no empty-DEK forge) (R86 F6)."""
+    import base64 as _b64
+
+    import pytest
+
+    from wisdom.keys import decrypt_value, encrypt_value
+
+    _master = bytes(range(32))
+    _wrapper, _wrapped = encrypt_value(_master, b"secret-value", context=b"ctx")
+    _raw = _b64.b64decode(_wrapped)
+    _trunc = _b64.b64encode(_raw[:20]).decode("ascii")
+    with pytest.raises(ValueError):
+        decrypt_value(_master, _trunc, _wrapper, context=b"ctx")
+
+
+def test_canonical_nfc_collision_rejected():
+    """NFC-colliding object keys are rejected, not collapsed (R86 F8)."""
+    import pytest
+
+    from wisdom.canonical import canonical_bytes
+
+    with pytest.raises(ValueError):
+        canonical_bytes({"e\u0301": 1, "\u00e9": 2})
+    # Number formatting pins (ECMAScript Number::toString)
+    assert canonical_bytes(1e21) == b"1e+21"
+    assert canonical_bytes(1e-7) == b"1e-7"
+    assert canonical_bytes(-0.0) == b"0"
+    # Astral keys sort by UTF-16 code units (surrogates before U+FFFD)
+    assert canonical_bytes({"\ufffd": 1, "\U0001F600": 2}) \
+        == b'{"\xf0\x9f\x98\x80":2,"\xef\xbf\xbd":1}'

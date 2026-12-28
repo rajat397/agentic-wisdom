@@ -70,6 +70,9 @@ def load_profile(name):
         data = json.loads(path.read_text(encoding="utf-8"))
     except Exception as err:
         raise WisdomError(INVALID_REQUEST, f"profile {name} unreadable: {err}") from err
+    if not isinstance(data, dict) or data.get("name") != name:
+        raise WisdomError(INVALID_REQUEST,
+                          f"profile {name} name field mismatch")
     problems = validate_profile(data)
     if problems:
         raise WisdomError(INVALID_REQUEST,
@@ -96,6 +99,8 @@ def install_profile(project_dir, name):
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / "profile.json"
     tmp = dest.with_suffix(".json.tmp")
+    if tmp.is_symlink():
+        tmp.unlink()  # never write through a planted link (R86 F5)
     tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, dest)
     return dest

@@ -109,7 +109,15 @@ def serve_stdio(project_dir):
         return 2
     log = TxLog.open(project_dir)
     try:
-        for line in sys.stdin:
+        for _raw_line in sys.stdin.buffer:
+            try:
+                line = _raw_line.decode("utf-8")
+            except UnicodeDecodeError:
+                try:
+                    _error(None, -32700, "parse error")
+                except _Gone:
+                    break
+                continue
             line = line.strip()
             if not line:
                 continue
@@ -242,7 +250,15 @@ def _read_resource(log, uri):
         }, record_delivery=False)
         identity = (f"[wisdom brief] {pid} head:{log.head()[:12]} "
                     f"unit:approx:chars/4")
-        body = "\n".join(i["text"] for i in page["items"]) or "memory empty"
+        def _demarcate(_t):
+            # Per-line quote prefix for untrusted items (R86 F1, mirrors hook.py)
+            from .paging import QUOTE_PREFIX as _QP
+            if _t.startswith(_QP):
+                return _t.replace("\n", "\n" + _QP)
+            return _t
+
+        body = "\n".join(_demarcate(i["text"])
+                          for i in page["items"]) or "memory empty"
         return {"uri": uri, "mimeType": "text/plain", "text": f"{identity}\n{body}"}
     if rest.startswith("datom/"):
         did = rest[len("datom/"):]

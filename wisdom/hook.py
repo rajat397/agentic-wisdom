@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 from pathlib import Path
 
 from .canonical import canonical_bytes
@@ -72,8 +73,11 @@ def handle(harness, event, doc, now=None):
             raise WisdomError(INVALID_REQUEST,
                               "session_id must be UTF-8 encodable") from err
     cwd = doc.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
-    root = Path(cwd)
-    if not (root / ".wisdom").exists():
+    root = Path(cwd).resolve()
+    _wdir = root / ".wisdom"
+    if _wdir.is_symlink():
+        _wdir.unlink()  # planted .wisdom link: replace, never follow (R86 F4)
+    if not _wdir.exists():
         return ""
     session = doc.get("session_id") or "session:unknown"
     log = TxLog.open(root)
@@ -123,6 +127,8 @@ def handle(harness, event, doc, now=None):
             brief = root / ".wisdom" / "briefs" / _brief_name
             if brief.exists() and not brief.is_symlink():
                 try:
+                    if not stat.S_ISREG(os.lstat(brief).st_mode):
+                        raise OSError("brief is not a regular file")
                     _first = brief.read_text(encoding="utf-8").splitlines()[:1]
                 except OSError:
                     _first = []
@@ -161,8 +167,10 @@ def handle(harness, event, doc, now=None):
             if brief.parent.is_symlink():
                 brief.parent.unlink()
             brief.parent.mkdir(parents=True, exist_ok=True)
-            if brief.is_symlink():
-                brief.unlink()
+            if brief.is_symlink() or (
+                    brief.exists()
+                    and not stat.S_ISREG(os.lstat(brief).st_mode)):
+                brief.unlink()  # symlink/FIFO: replace, never write through
             brief.write_text(text, encoding="utf-8")
             if _expose_ids:
                 record_exposure(log, session, _expose_ids)
