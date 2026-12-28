@@ -299,9 +299,10 @@ def test_ts_adapter_argv_accepted_by_cli_parsers():
     _call_seg = _src[_src.index("function call("):
                      _src.index("function resolvePid")]
     assert re.search(r"execFileSync\(\s*CLI,\s*args\s*,", _call_seg)
-    assert len(re.findall(r"\bargs\s*=(?!=)", _call_seg)) == 1
-    for _bad in ("args.push", "args.concat", "[...args"):
-        assert _bad not in _call_seg
+    # Occurrence census (R135 F1): `args` appears exactly twice in the
+    # segment (const declaration + exec argument); any alias, helper
+    # call, or index transform adds an occurrence and REDs.
+    assert len(re.findall(r"\bargs\b", _call_seg)) == 2
     # File-wide --json census across quote forms (only the else branch).
     assert (_src.count('"--json"') + _src.count("'--json'")
             + _src.count("`--json`")) == 1
@@ -331,11 +332,21 @@ def test_ts_adapter_argv_accepted_by_cli_parsers():
             _cur += _ch
         raise AssertionError("unbalanced record-exposure argv")
 
+    assert re.search(r'execFileSync\(CLI, \["record-exposure"', _src)
     _re_toks = _top_tokens(_src, _src.index('["record-exposure"'))
     assert _re_toks[:5] == ['["record-exposure"', '"--project"', "directory",
                             '"--session"', "sessionID"]
-    assert len(_re_toks) == 6 and _re_toks[5].startswith("...")
-    assert '"--datom"' in _re_toks[5]
+    assert len(_re_toks) == 6
+    assert re.sub(r"\s+", "", _re_toks[5]) == \
+        '...ids.flatMap((d)=>["--datom",d])'
+    # Exact safety lines (R135 F3) + honest compaction claim (R135 F4).
+    assert r"split(/\r\n|\r|\n|\u2028|\u2029|\u0085/)" in _src
+    assert "_lc >= 0xd800 && _lc <= 0xdbff" in _src
+    assert "text.charCodeAt(text.length - 1)" in _src
+    assert "text.slice(0, -1)" in _src
+    assert 'return _res?.status === "ok"' in _src
+    assert 'const _ok = checkpoint(directory, input.sessionID, "pre_compact")' in _src
+    assert "FAILED; include the state explicitly" in _src
     _parser_obj.parse_args(
         ["record-exposure", "--project", "/tmp/proj",
          "--session", "session:t", "--datom", "datom:x"])

@@ -177,14 +177,16 @@ function checkpoint(
     const _s = JSON.stringify(obs)
     for (let i = 0; i < _s.length; i++) _h = (( _h << 5) - _h + _s.charCodeAt(i)) | 0
     const _key = `ckpt:${sessionID}:${boundary}:${(_h >>> 0).toString(16)}`
-    call(directory, "checkpoint", sessionID, {
+    const _res = call(directory, "checkpoint", sessionID, {
       ...baseRequest(directory, sessionID, _key),
       boundary,
       channel,
       observations: obs,
     })
+    return _res?.status === "ok"
   } catch (e: any) {
     log(`checkpoint error: ${e?.message ?? e}`)
+    return false
   }
 }
 
@@ -242,10 +244,10 @@ export const WisdomOpencode: Plugin = async ({ directory }) => {
     "experimental.session.compacting": async (input: any, output: any) => {
       try {
         if (!optedIn()) return
-        checkpoint(directory, input.sessionID, "pre_compact")
-        output.context.push(
-          "wisdom: task state was checkpointed to the project log before this compaction.",
-        )
+        const _ok = checkpoint(directory, input.sessionID, "pre_compact")
+        output.context.push(_ok
+          ? "wisdom: task state was checkpointed to the project log before this compaction."
+          : "wisdom: checkpoint of task state before compaction FAILED; include the state explicitly in the summary.")
       } catch (e: any) {
         log(`compacting error: ${e?.message ?? e}`)
       }
