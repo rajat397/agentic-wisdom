@@ -217,6 +217,8 @@ def run_scenario(scenario, project_dir, now=None, session="session:bench",
                 "SELECT CAST(trust AS BLOB), CAST(content AS BLOB),"
                 " CAST(v_json AS BLOB) FROM datom WHERE id = ?",
                 (target,)).fetchone()
+            if _trow_full is None:
+                raise ValueError("promoted datom row missing")
             _trow = _trow_full[0] if _trow_full else None
             if isinstance(_trow, (bytes, bytearray)):
                 try:

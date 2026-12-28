@@ -1182,10 +1182,15 @@ class TxLog:
             existing = {}
             for did in ids:
                 row = self.conn.execute(
-                    "SELECT tx_seq FROM datom WHERE id = ?", (did,)
+                    "SELECT typeof(id), tx_seq FROM datom"
+                    " WHERE CAST(id AS BLOB) = CAST(? AS BLOB)", (did,)
                 ).fetchone()
                 if row:
-                    existing[did] = row[0]
+                    if row[0] != "text":
+                        raise WisdomError(
+                            STORAGE,
+                            "corrupt datom id storage class")
+                    existing[did] = row[1]
             if ids and len(existing) == len(ids):
                 first = existing[ids[0]]
                 _drow = self.conn.execute(

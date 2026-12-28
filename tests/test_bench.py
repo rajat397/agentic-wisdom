@@ -68,3 +68,51 @@ def test_bench_scenarios_on_disk(tmp_path):
         report = run_scenario(scenario, tmp_path / name, now=NOW)
         assert report["scenario"] == scenario["name"]
         assert report["wisdom"]["delivered"] >= 1
+
+
+def test_run_scenario_promoted_row_missing_raises(project, monkeypatch):
+    """Promoted target row vanished at counting time: ValueError (R147 F2)."""
+    import pytest
+
+    from wisdom.bench import run_scenario
+    from wisdom.txlog import TxLog
+
+    class _NullCur:
+        def fetchone(self):
+            return None
+
+        def fetchall(self):
+            return []
+
+    class _ProxyConn:
+        def __init__(self, conn):
+            self._c = conn
+
+        def execute(self, sql, params=()):
+            if sql.startswith("SELECT CAST(trust AS BLOB)"):
+                return _NullCur()
+            return self._c.execute(sql, params)
+
+        def __getattr__(self, name):
+            return getattr(self._c, name)
+
+    _orig_open = TxLog.open.__func__
+
+    def _open(cls, proj, *a, **kw):
+        _log = _orig_open(cls, proj, *a, **kw)
+        _log.conn = _ProxyConn(_log.conn)
+        return _log
+
+    monkeypatch.setattr(TxLog, "open", classmethod(_open))
+    _scen = {
+        "name": "promote-missing",
+        "steps": [
+            {"checkpoint": {"channel": "user_message", "observations": [
+                {"e": "fact:port", "a": "wisdom.fact.claim",
+                 "v": "the port is 8080"}]}},
+            {"commit": {"action": "promote", "target": "last",
+                        "target_rung": "belief"}},
+        ],
+    }
+    with pytest.raises(ValueError, match="promoted datom row missing"):
+        run_scenario(_scen, project, now=NOW)
