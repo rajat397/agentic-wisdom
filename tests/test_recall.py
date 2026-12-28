@@ -339,3 +339,80 @@ def test_page_budget_schema_erased_items_declared():
     _resp = _defs["$defs"]["page"]["properties"]["budget"]["properties"]
     assert "erased_items" in _resp
     assert "erased_items" not in _defs["$defs"]["budget"]["properties"]
+
+
+def _seed_future(log):
+    from wisdom.ops import checkpoint as _cp
+
+    for _i, _vf in enumerate((None, None, "2027-06-01T00:00:00Z")):
+        _obs = {"e": f"fact:vt{_i}", "a": "wisdom.fact.claim",
+                "v": f"memory vt {_i}"}
+        if _vf:
+            _obs["valid_from"] = _vf
+        _cp(log, {
+            "protocol_version": "0.1",
+            "idempotency_key": f"vt-{_i}-obs",
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1.18.35"},
+            "boundary": "stop", "channel": "user_message",
+            "observations": [_obs]}, now=NOW)
+
+
+def _recall_asof(log, cursor=None, valid_time=None, now=NOW):
+    import hashlib as _hl
+
+    _req = {
+        "protocol_version": "0.1",
+        "idempotency_key": "recall-vt-" + _hl.sha256(
+            repr((cursor, valid_time, now)).encode()).hexdigest()[:8],
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1.18.35"},
+        "query": {"text": "memory"}, "tier": "on_demand",
+        "budget": {"max_tokens": 2000, "max_items": 1}}
+    if cursor:
+        _req["cursor"] = cursor
+    if valid_time:
+        _req["as_of"] = {"valid_time": valid_time}
+    return recall(log, _req, now=now)
+
+
+def test_cursor_valid_time_mode_omitted_on_resume(project):
+    """valid_time presence pinned: omit on resume still excludes (R155 F1)."""
+    log = TxLog.open(project)
+    _seed_future(log)
+    page1 = _recall_asof(log, valid_time=NOW)
+    assert page1["cursor"]
+    _fid = log.conn.execute(
+        "SELECT id FROM datom WHERE e='fact:vt2'").fetchone()[0]
+    page2 = _recall_asof(log, cursor=page1["cursor"],
+                         now="2026-12-23T00:06:00Z")
+    # Drain remaining pages at max_items=1 via repeated resume.
+    _seen = [page1["items"][0]["datom_ids"][0]]
+    _cur = page2["cursor"]
+    _seen += [i["datom_ids"][0] for i in page2["items"]]
+    while _cur:
+        _p = _recall_asof(log, cursor=_cur, now="2026-12-23T00:06:00Z")
+        _seen += [i["datom_ids"][0] for i in _p["items"]]
+        _cur = _p["cursor"]
+    assert _fid not in _seen
+    assert len(_seen) == 2
+    log.close()
+
+
+def test_cursor_valid_time_mode_added_on_resume_keeps_item(project):
+    """valid_time added on resume does not shrink snapshot (R155 F1)."""
+    log = TxLog.open(project)
+    _seed_future(log)
+    page1 = _recall_asof(log)
+    assert page1["cursor"]
+    _fid = log.conn.execute(
+        "SELECT id FROM datom WHERE e='fact:vt2'").fetchone()[0]
+    _seen = [page1["items"][0]["datom_ids"][0]]
+    _cur = page1["cursor"]
+    while _cur:
+        _p = _recall_asof(log, cursor=_cur, valid_time=NOW)
+        _seen += [i["datom_ids"][0] for i in _p["items"]]
+        _cur = _p["cursor"]
+    assert _fid in _seen
+    assert len(_seen) == 3
+    log.close()

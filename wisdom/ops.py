@@ -1230,6 +1230,7 @@ def recall(log, req, now=None, record_delivery=True):
     offset = 0
     watermark = None
     _cursor_t_eval = None
+    _cursor_vt = None
     if req.get("cursor"):
         payload = decode_cursor(secret, req["cursor"])
         _exp = payload.get("exp")
@@ -1265,6 +1266,11 @@ def recall(log, req, now=None, record_delivery=True):
                 if not isinstance(_ct, str) or _parse_ts(_ct) is None:
                     raise WisdomError(CURSOR, "cursor t_eval malformed")
                 _cursor_t_eval = _ct
+            _vtm = payload.get("vt_mode")
+            if _vtm is not None:
+                if not isinstance(_vtm, bool):
+                    raise WisdomError(CURSOR, "cursor vt_mode malformed")
+                _cursor_vt = _vtm
         else:  # legacy {q, o} cursor
             if payload.get("q") != text:
                 raise WisdomError(CURSOR, "cursor belongs to a different query")
@@ -1547,6 +1553,8 @@ def recall(log, req, now=None, record_delivery=True):
         _src_verified = {c["did"]: True for c in candidates
                          if _prov_source_ref(c["provenance"]) in _checks_s}
     _valid_time = (as_of or {}).get("valid_time")
+    _vt_active = _cursor_vt if _cursor_vt is not None \
+        else (_valid_time is not None)
     _trust_min_rank = trust_rank(_trust_min) if _trust_min else None
     deliverable = []
     for c in candidates:
@@ -1558,7 +1566,7 @@ def recall(log, req, now=None, record_delivery=True):
                         else c["provenance"].get("source_ref")),
             ttl_days=_TTL_DAYS.get(rung),
             last_corroboration=_corr_best.get(c["did"]))
-        if _valid_time is not None:
+        if _vt_active:
             _vf_dt = _parse_ts(c["content"].get("valid_from"))
             if _vf_dt is not None and _vf_dt > _parse_ts(t_eval):
                 continue  # not yet valid at t_eval (as_of_valid)
@@ -1656,6 +1664,7 @@ def recall(log, req, now=None, record_delivery=True):
         encode_cursor(secret, {"query_hash": query_hash,
                                "watermark": watermark if watermark is not None else _head_seq,
                                "t_eval": t_eval,
+                               "vt_mode": _vt_active,
                                "offset": next_offset, "page_id": page_id,
                                "exp": _epoch_seconds(now) + 900})
         if next_offset < len(deliverable) else None

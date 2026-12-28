@@ -14119,3 +14119,50 @@ def test_ingest_hostile_int_rows_skipped_not_crash(tmp_path):
     assert result["parts"] == 2
     assert result["skipped_bad_id"] == 3
     log.close()
+
+
+def test_ingest_int_memoryerror_skipped_not_crash(tmp_path, monkeypatch):
+    """MemoryError from int() on one row: skipped+counted (R155 F3)."""
+    import builtins
+    import json
+    import sqlite3
+
+    from wisdom.ingest import ingest
+    from wisdom.txlog import TxLog
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    dbp = tmp_path / "src4.db"
+    c = sqlite3.connect(dbp)
+    c.executescript(
+        "CREATE TABLE session(id TEXT, directory TEXT, time_updated INT);"
+        "CREATE TABLE message(id TEXT, session_id TEXT, time_created INT,"
+        " data TEXT);"
+        "CREATE TABLE part(id TEXT, session_id TEXT, message_id TEXT,"
+        " time_created, data TEXT);")
+    c.execute("INSERT INTO session VALUES ('s1', ?, 1)", (str(proj),))
+    c.execute("INSERT INTO message VALUES ('m1','s1',1,?)",
+              (json.dumps({"role": "user"}),))
+    c.execute("INSERT INTO part VALUES ('p1','s1','m1',1000,?)",
+              (json.dumps({"type": "text", "text": "good one here"}),))
+    c.execute("INSERT INTO part VALUES ('p2','s1','m1','777000111',?)",
+              (json.dumps({"type": "text", "text": "oom row here"}),))
+    c.execute("INSERT INTO part VALUES ('p3','s1','m1',2000,?)",
+              (json.dumps({"type": "text", "text": "good three here"}),))
+    c.commit()
+    c.close()
+    _real_int = builtins.int
+
+    def _boom(x=b"", /, *a, **k):
+        if x == "777000111":
+            raise MemoryError("oom")
+        return _real_int(x, *a, **k)
+
+    import wisdom.ingest as _ing
+
+    monkeypatch.setattr(_ing, "int", _boom, raising=False)
+    log = TxLog.open(proj)
+    result = ingest(log, dbp, project_dir=proj)
+    assert result["parts"] == 2
+    assert result["skipped_bad_id"] == 1
+    log.close()

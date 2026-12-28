@@ -705,3 +705,33 @@ def test_tail_dedupe_when_unique_ranks_first(project):
         if cursor is None:
             break
     assert sum(1 for t in seen if t.startswith("port shared")) == 1
+
+
+def test_cursor_t_eval_forgery_rejected(project):
+    """Forged t_eval shapes are CURSOR errors; legacy absence resumes (R155 F2)."""
+    import pytest as _pt
+
+    from wisdom.errors import WisdomError
+    from wisdom.paging import decode_cursor, encode_cursor
+
+    log = TxLog.open(project)
+    for i in range(3):
+        _seed(log, text=f"port item {i}", key=f"te{i}", entity=f"fact:te{i}")
+    page1 = _recall_raw(log, query={"text": "port"},
+                        budget={"max_tokens": 2000, "max_items": 1})
+    secret = log.conn.execute(
+        "SELECT value FROM meta WHERE key='cursor_secret'").fetchone()[0]
+    decoded = decode_cursor(secret, page1["cursor"])
+    for _bad in (123, "bogus", ["x"]):
+        _forged = encode_cursor(secret, {**decoded, "t_eval": _bad})
+        with _pt.raises(WisdomError) as _err:
+            _recall_raw(log, query={"text": "port"}, cursor=_forged,
+                        budget={"max_tokens": 2000, "max_items": 1})
+        assert _err.value.code == "WISDOM_E_CURSOR"
+    _legacy = {k: v for k, v in decoded.items() if k != "t_eval"}
+    _resumed = _recall_raw(
+        log, query={"text": "port"},
+        cursor=encode_cursor(secret, _legacy),
+        budget={"max_tokens": 2000, "max_items": 1})
+    assert len(_resumed["items"]) == 1
+    log.close()
