@@ -86,8 +86,17 @@ def handle(harness, event, doc, now=None):
         except UnicodeEncodeError as err:
             raise WisdomError(INVALID_REQUEST,
                               "session_id must be UTF-8 encodable") from err
+        if _sess == "":
+            raise WisdomError(INVALID_REQUEST, "session_id must not be empty")
     try:
-        cwd = _cwd_norm or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+        if _cwd_norm:
+            cwd = _cwd_norm
+        else:
+            _env_cwd = os.environ.get("CLAUDE_PROJECT_DIR")
+            if _env_cwd is not None and _env_cwd == "":
+                raise WisdomError(
+                    INVALID_REQUEST, "CLAUDE_PROJECT_DIR must not be empty")
+            cwd = _env_cwd or os.getcwd()
     except OSError as err:
         raise WisdomError(STORAGE, f"cwd unavailable: {err}") from err
     if "\x00" in str(cwd):

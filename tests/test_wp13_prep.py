@@ -12505,3 +12505,61 @@ def test_hook_empty_cwd_typed():
         hook.handle("opencode", "SessionStart",
                     {"cwd": "", "session_id": "s"})
     assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+
+
+def test_hook_empty_session_typed(project):
+    """Explicit session_id '': INVALID_REQUEST; omitted still unknown (R108 F1)."""
+    import pytest
+
+    from wisdom import hook
+    from wisdom.errors import WisdomError
+
+    with pytest.raises(WisdomError) as ei:
+        hook.handle("opencode", "Stop",
+                    {"cwd": str(project), "session_id": ""})
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    # omitted session still works (unknown bucket preserved)
+    assert hook.handle("opencode", "Stop",
+                       {"cwd": str(project)}) == ""
+
+
+def test_hook_empty_env_typed(project, monkeypatch):
+    """CLAUDE_PROJECT_DIR='': INVALID_REQUEST; omitted cwd falls back (R108 F2)."""
+    import pytest
+
+    from wisdom import hook
+    from wisdom.errors import WisdomError
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", "")
+    with pytest.raises(WisdomError) as ei:
+        hook.handle("opencode", "Stop", {"session_id": "s1"})
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR")
+    monkeypatch.chdir(project)
+    assert hook.handle("opencode", "Stop", {"session_id": "s1"}) == ""
+
+
+def test_cli_adapter_empty_dest_typed(project, tmp_path, monkeypatch, capsys):
+    """--dest '': INVALID_REQUEST, home default untouched (R108 F3)."""
+    import json as _json
+
+    from wisdom.cli import main
+    from wisdom.txlog import TxLog
+
+    _home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(_home))
+    log = TxLog.open(project)
+    log.close()
+    rc = main(["adapter", "install", "opencode"])
+    assert rc == 0
+    capsys.readouterr()
+    _dest = _home / ".config" / "opencode" / "plugins" / "wisdom-opencode.ts"
+    assert _dest.is_file()
+    rc = main(["adapter", "remove", "opencode", "--dest", ""])
+    _out = capsys.readouterr().out
+    assert rc != 0
+    assert _json.loads(_out)["error"]["code"] == "WISDOM_E_INVALID_REQUEST"
+    assert _dest.is_file()

@@ -2653,3 +2653,7 @@ Re-review of `7886770` (821 tests): PASS on R105 fix set; new same-class finding
 ## Round 107 (PARTIAL, 0 P0/P1/P2 — 1 P3)
 
 Re-review of `65ce8a2` (838 tests): PARTIAL on one P3; R106 fixes verified (export purge reorder + pin sensitivity, CLI remove NUL arm, differ probe wraps, hook __fspath__ widening; census (f)/(g) clean beyond the finding). Fixed same round: explicit empty-string hook cwd no longer aliases to env/process cwd — INVALID_REQUEST at entry normalization (omitted cwd keeps env/getcwd fallback). Test: +1 (`test_hook_empty_cwd_typed`). Full suite: 839 passed.
+
+## Round 108 (PARTIAL, 0 P0/P1/P2 — 3 P3)
+
+Re-review of `aa1a991` (839 tests): PARTIAL on three same-class empty-string aliasing remainders; R107 fix verified (gate placement, Path("")≡Path(".") judged legitimate explicit-current-dir, census of aliasing sites otherwise clean). Fixes: hook explicit session_id "" → INVALID_REQUEST (omitted still buckets to "session:unknown", pinned); hook CLAUDE_PROJECT_DIR="" → INVALID_REQUEST instead of aliasing to getcwd (omitted+unset getcwd fallback preserved, pinned); CLI adapter explicit --dest "" → INVALID_REQUEST (non-empty/NUL/encodable gate; omitted still defaults home, pinned with HOME-redirected install intact after refused remove). Tests: +3. Full suite: 842 passed.

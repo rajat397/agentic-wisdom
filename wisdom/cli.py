@@ -121,7 +121,15 @@ def _expanduser_or_storage(_p):
 
 
 def _adapter_dest(args):
-    if args.dest:
+    if args.dest is not None:
+        if not args.dest or "\x00" in str(args.dest):
+            raise WisdomError(
+                INVALID_REQUEST, "--dest must be a non-empty path without NUL")
+        try:
+            str(args.dest).encode("utf-8")
+        except UnicodeEncodeError as err:
+            raise WisdomError(
+                INVALID_REQUEST, "--dest must be UTF-8 encodable") from err
         return Path(args.dest)
     try:
         _home = Path.home()
