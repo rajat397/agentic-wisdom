@@ -416,7 +416,13 @@ def export_log(log, out_dir):
                 raise WisdomError(
                     STORAGE,
                     "corrupt tombstone in export scan: blob_refs malformed")
-            _ref_all.update(_refs or [])
+            for _r in (_refs or []):
+                # Normalize blob:-prefixed seed entries to bare hex (R122 F2)
+                if isinstance(_r, str) and _r.startswith("blob:sha256:") \
+                        and len(_r) == len("blob:sha256:") + 64:
+                    _ref_all.add(_r[len("blob:sha256:"):])
+                else:
+                    _ref_all.add(_r)
             _oid = _pv9.get("original_id")
             if not isinstance(_oid, str) or not _oid:
                 raise WisdomError(
@@ -682,8 +688,16 @@ def export_log(log, out_dir):
                         STORAGE,
                         "export datom id mismatch")
                 full.append(content)
-                _kstack = ([content.get("v")] if did in _redacted_ids
-                           else [content])
+                if did in _redacted_ids:
+                    _kstack = [content.get("v")]
+                elif content.get("op") == "redact" \
+                        and isinstance(content.get("v"), dict):
+                    # Tombstone blob_refs is erasure metadata, never a
+                    # live referrer — exclude it from the keep walk (R122 F2)
+                    _kstack = [{_kk: _vv for _kk, _vv in
+                                 content["v"].items() if _kk != "blob_refs"}]
+                else:
+                    _kstack = [content]
                 while _kstack:
                     _ko = _kstack.pop()
                     if isinstance(_ko, str):

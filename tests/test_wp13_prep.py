@@ -13462,3 +13462,105 @@ def test_export_nested_ref_erased_excluded(project, tmp_path):
     log.close()
     _manifest = _json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     assert _h not in _manifest["blobs"]
+
+
+def test_forget_selector_dictkey_ref(project, tmp_path):
+    """blob_hashes selector finds dict-key-position refs (R122 F1)."""
+    import hashlib as _hl
+
+    from wisdom.ops import checkpoint, forget
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    _h = _hl.sha256(b"key-blob-bytes").hexdigest()
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": {f"blob:sha256:{_h}": "x"}}]},
+                   now=NOW)
+    _bdir = project / ".wisdom" / "blobs" / "sha256"
+    _bdir.mkdir(parents=True, exist_ok=True)
+    (_bdir / _h).write_bytes(b"key-blob-bytes")
+    _receipt = forget(log, {**_valid_env("f1"), "mode": "redact",
+                            "reason_code": "user_request",
+                            "authorization": {"principal": "user:o",
+                                              "role": "owner"},
+                            "selectors": {"blob_hashes": [_h]}}, now=NOW)
+    assert s["accepted"][0] in _receipt["targets"]
+    assert not (_bdir / _h).exists()
+    log.close()
+
+
+def test_forget_selector_prov_ref(project, tmp_path):
+    """blob_hashes selector finds provenance-position refs (R122 F1)."""
+    import hashlib as _hl
+
+    from wisdom.ops import checkpoint, forget
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    _h = _hl.sha256(b"prov-blob-bytes").hexdigest()
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "source_ref": f"blob:sha256:{_h}",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "prov ref fact"}]},
+                   now=NOW)
+    _bdir = project / ".wisdom" / "blobs" / "sha256"
+    _bdir.mkdir(parents=True, exist_ok=True)
+    (_bdir / _h).write_bytes(b"prov-blob-bytes")
+    _receipt = forget(log, {**_valid_env("f1"), "mode": "redact",
+                            "reason_code": "user_request",
+                            "authorization": {"principal": "user:o",
+                                              "role": "owner"},
+                            "selectors": {"blob_hashes": [_h]}}, now=NOW)
+    assert s["accepted"][0] in _receipt["targets"]
+    assert not (_bdir / _h).exists()
+    log.close()
+
+
+def test_export_tombstone_prefixed_form_excluded(project, tmp_path):
+    """blob:-prefixed tombstone blob_refs: erased blob excluded (R122 F2)."""
+    import hashlib as _hl
+    import json as _json
+
+    from wisdom.ops import checkpoint
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    _h = _hl.sha256(b"form-blob-bytes").hexdigest()
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:dead",
+                                           "a": "wisdom.fact.claim",
+                                           "v": f"blob:sha256:{_h}"},
+                                          {"e": "fact:live",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "live fact"}]}, now=NOW)
+    _dead = s["accepted"][0]
+    log.append(op="forget", writer_session_id="session:test",
+               datoms=[{"e": "fact:dead", "a": "wisdom.fact.claim",
+                        "v": {"redacted": True,
+                              "redaction_id": "redaction:test1",
+                              "original_id": _dead,
+                              "reason_class": "user_request",
+                              "blob_refs": [f"blob:sha256:{_h}"]},
+                        "valid_from": NOW, "valid_to": None, "op": "redact",
+                        "trust": "user",
+                        "provenance": {"channel": "user_message",
+                                       "harness_id": "opencode",
+                                       "session_id": "session:test",
+                                       "actor": "user:o",
+                                       "source_ref": None}}], now=NOW)
+    _bdir = project / ".wisdom" / "blobs" / "sha256"
+    _bdir.mkdir(parents=True, exist_ok=True)
+    (_bdir / _h).write_bytes(b"form-blob-bytes")
+    out = tmp_path / "out"
+    export_log(log, str(out))
+    log.close()
+    _manifest = _json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert _h not in _manifest["blobs"]
+    assert not (out / "blobs" / "sha256" / _h).exists()

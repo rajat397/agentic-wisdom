@@ -2667,18 +2667,23 @@ def forget(log, req, now=None):
                           "selectors.blob_hashes must be sha256 hex digests")
     if _hashes:
         def _strings(o):
+            # Whole-content string positions (R122 F1): dict keys count too.
             if isinstance(o, str):
                 yield o
             elif isinstance(o, dict):
+                for _k in o.keys():
+                    yield from _strings(_k)
                 for _v in o.values():
                     yield from _strings(_v)
             elif isinstance(o, list):
                 for _v in o:
                     yield from _strings(_v)
-        for _did, _vtext in log.conn.execute(
-                "SELECT id, CAST(v_json AS BLOB) FROM datom WHERE op='assert'"):
+        for _did, _cbody_s, _vtext in log.conn.execute(
+                "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB)"
+                " FROM datom WHERE op='assert'"):
             try:
-                _vals = list(_strings(log.plain_v(_loads_stored(_vtext), _did)))
+                _vals = list(_strings(
+                    log.plain_content(_cbody_s, _did, _vtext)))
             except WisdomError:
                 raise
             except Exception:
