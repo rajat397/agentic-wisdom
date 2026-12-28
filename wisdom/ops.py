@@ -2961,6 +2961,7 @@ def forget(log, req, now=None):
         # Idempotent repeat: heal any surviving keys (crash-window), then
         # re-verify rather than silently reporting success.
         _loaded_existing = _load_datoms(log, list(existing)) if existing else []
+        _n_noop = 0
         if mode in ("redact", "shred") and not dry_run:
             for _tid in existing:
                 if log.has_key(_tid):
@@ -3006,11 +3007,13 @@ def forget(log, req, now=None):
                     except (OSError, MemoryError) as _err:
                         raise WisdomError(
                             STORAGE, f"blob unlink failed: {_err}") from _err
+                    _n_noop += 1
         _ver, _locs = _verify(_loaded_existing, list(existing), mode)
         if _locs:
             _partial(_locs, None, sorted(existing.values()), list(existing))
         return _receipt("ok", redaction_ids=sorted(existing.values()),
                         noop=True, verification=_ver, verified_at=now,
+                        blobs_shredded=_n_noop,
                         plaintext_limitation=(mode == "expire"),
                         remaining_copies=(["exports"] if mode in ("redact", "shred")
                                           else ["log", "exports"]),

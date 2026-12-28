@@ -11448,7 +11448,8 @@ def test_forget_noop_retry_heals_orphan_blobs(project, tmp_path):
     _bdir.mkdir(parents=True, exist_ok=True)
     (_bdir / ("aa" * 32)).write_bytes(b"orphaned")
     (_bdir / ("bb" * 32)).write_bytes(b"orphaned")
-    forget(log, {**_req, "idempotency_key": "key-f2-xxxxxxxx"}, now=NOW)
+    _res = forget(log, {**_req, "idempotency_key": "key-f2-xxxxxxxx"}, now=NOW)
+    assert _res["blobs_shredded"] == 2
     assert not (_bdir / ("aa" * 32)).exists()
     assert not (_bdir / ("bb" * 32)).exists()
     log.close()
@@ -11642,6 +11643,7 @@ def test_forget_mixed_existing_heals_orphan(project):
                         "selectors": {"datom_ids": [_req["selectors"]["datom_ids"][0], _cid]}},
                   now=NOW)
     assert _res["status"] == "ok"
+    assert _res["blobs_shredded"] == 2
     assert not (_bdir / ("aa" * 32)).exists()
     log.close()
 
@@ -11722,6 +11724,7 @@ def test_forget_mixed_redact_heals_orphan(project):
                         "selectors": {"datom_ids": [_req["selectors"]["datom_ids"][0], _cid]}},
                   now=NOW)
     assert _res["status"] == "ok"
+    assert _res["blobs_shredded"] == 1
     assert not (_bdir / ("aa" * 32)).exists()
     log.close()
 
