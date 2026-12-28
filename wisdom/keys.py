@@ -102,7 +102,7 @@ def _read_master(key_path):
         except FileNotFoundError:
             time.sleep(0.05)
             continue
-        except OSError as err:
+        except (OSError, MemoryError) as err:
             raise ValueError(f"master key unreadable: {err}") from err
         if len(text) < 64:
             time.sleep(0.05)

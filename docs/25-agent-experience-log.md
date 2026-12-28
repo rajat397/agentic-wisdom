@@ -2686,3 +2686,7 @@ Re-review of `6b72b29` (842 tests): PARTIAL on one grouped P3; R113 sites verifi
 ## Round 115 (PARTIAL, 0 P0/P1/P2 — 1 grouped P3)
 
 Re-review of `65ce8a2` (838 tests): PARTIAL on one grouped P3; R114 fixes verified (all claimed tuples widened, pins sensitive). Remainders fixed same round: hook canonical_bytes tuple widened with MemoryError (INVALID_REQUEST typed from handle()); auditor reproduce-output loads widened (P1 "not JSON" finding instead of raw escape from check_report); portability _read_regular_bytes centrally wraps MemoryError→STORAGE (verify log/blob reads return ok=False verdicts, CLI-reachable contract restored). Pin fix: auditor pin now passes a string command (shlex.split contract) so the loads site is actually reached. Tests: +3 net. Full suite: 859 passed.
+
+## Round 116 (PARTIAL, 0 P0/P1/P2 — 1 grouped P3)
+
+Re-review of `65ce8a2` (838 tests): PARTIAL on one grouped P3; R115 fixes verified (hook canonical tuple, auditor reproduce loads, portability central read wrap — all with sensitive pins). Same-class remnants fixed same round: MemoryError added to the remaining typed-contract FS-read tuples — CLI adapter dest reads (MemoryError→STORAGE arm), handoff blob read, keys master read loop, MCP blob serve + export-signature blob reads + export-cache read, hook brief-cache read (cache miss, brief regenerated and returned). Tests: +5 monkeypatched-MemoryError pins (one per boundary family). Full suite: 864 passed.

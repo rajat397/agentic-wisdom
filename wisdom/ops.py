@@ -2422,7 +2422,7 @@ def handoff(log, req, now=None):
         # Content-address integrity: never trust a planted regular file
         try:
             _blob_bytes = blob_path.read_bytes()
-        except OSError as _err:
+        except (OSError, MemoryError) as _err:
             raise WisdomError(
                 STORAGE, f"handoff blob read failed: {_err}") from _err
         if hashlib.sha256(_blob_bytes).hexdigest() != blob:

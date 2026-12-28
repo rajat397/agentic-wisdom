@@ -12897,3 +12897,143 @@ def test_auditor_reproduce_memoryerror_finding(monkeypatch):
                and "not JSON" in f.get("claim", "") for f in _findings)
     monkeypatch.undo()
     assert _real_loads("{}") == {}
+
+
+def test_cli_adapter_read_memoryerror_typed(project, tmp_path, monkeypatch, capsys):
+    """Dest read_bytes MemoryError: typed STORAGE JSON (R116 F1)."""
+    import json as _json
+    from pathlib import Path as _P
+
+    from wisdom.cli import main
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+    _dest = tmp_path / "plugin.ts"
+    _dest.write_text("old-content")
+    _real = _P.read_bytes
+
+    def _boom(self, *a, **k):
+        if str(self) == str(_dest):
+            raise MemoryError("oom")
+        return _real(self, *a, **k)
+
+    monkeypatch.setattr(_P, "read_bytes", _boom)
+    rc = main(["adapter", "install", "opencode", "--dest", str(_dest)])
+    _out = capsys.readouterr().out
+    assert rc != 0
+    assert _json.loads(_out)["error"]["code"] == "WISDOM_E_STORAGE"
+
+
+def test_handoff_read_memoryerror_storage(project, monkeypatch):
+    """Handoff blob read MemoryError: STORAGE typed (R116 F1)."""
+    from pathlib import Path as _P
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import handoff
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    _req = {**_valid_env("h1"), "task": "blob seed brief",
+            "parent_session": "session:parent",
+            "child": {"agent_role": "worker"}, "state": {},
+            "decisions": [], "evidence": [], "next_move": "go",
+            "open_questions": [], "budget": {"max_tokens": 1500}}
+    handoff(log, dict(_req), now=NOW)
+    _real = _P.read_bytes
+
+    def _boom(self, *a, **k):
+        if self.name and "blobs" in str(self):
+            raise MemoryError("oom")
+        return _real(self, *a, **k)
+
+    monkeypatch.setattr(_P, "read_bytes", _boom)
+    with pytest.raises(WisdomError) as ei:
+        handoff(log, {**_req, "idempotency_key": "key-h2-xxxxxxxx"}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_keys_read_memoryerror_valueerror(project, monkeypatch):
+    """Master read_text MemoryError: ValueError family (R116 F1)."""
+    from pathlib import Path as _P
+
+    import pytest
+
+    import wisdom.keys as _keys
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+
+    def _boom(self, *a, **k):
+        raise MemoryError("oom")
+
+    monkeypatch.setattr(_P, "read_text", _boom)
+    with pytest.raises(ValueError):
+        _keys.load_or_create_master(str(project))
+
+
+def test_hook_brief_read_memoryerror_recovers(project, monkeypatch):
+    """Brief read_text MemoryError: cache miss, brief returned (R116 F1)."""
+    from pathlib import Path as _P
+
+    from wisdom import hook
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:seed",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "seeded hook fact"},
+                                      {"e": "fact:seed",
+                                       "a": "wisdom.rung", "v": "wisdom"}]},
+                   now=NOW)
+    log.close()
+    _briefs = project / ".wisdom" / "briefs"
+    _briefs.mkdir(parents=True, exist_ok=True)
+    (_briefs / "s1.txt").write_text("stale brief")
+    _real = _P.read_text
+
+    def _boom(self, *a, **k):
+        if str(self).endswith(".txt"):
+            raise MemoryError("oom")
+        return _real(self, *a, **k)
+
+    monkeypatch.setattr(_P, "read_text", _boom)
+    out = hook.handle("opencode", "UserPromptSubmit",
+                      {"cwd": str(project), "session_id": "s1",
+                       "prompt": "seeded hook fact"})
+    assert "seeded hook fact" in out
+
+
+def test_verify_read_memoryerror_verdict(project, tmp_path, monkeypatch):
+    """log.jsonl read MemoryError: ok=False verdict, no raise (R116 F2)."""
+    from pathlib import Path as _P
+
+    from wisdom.ops import checkpoint
+    from wisdom.portability import export_log, verify_export
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "export fact"}]}, now=NOW)
+    out = tmp_path / "exp"
+    export_log(log, str(out))
+    log.close()
+    _real = _P.read_bytes
+
+    def _boom(self, *a, **k):
+        if self.name == "log.jsonl":
+            raise MemoryError("oom")
+        return _real(self, *a, **k)
+
+    monkeypatch.setattr(_P, "read_bytes", _boom)
+    assert verify_export(str(out))["ok"] is False

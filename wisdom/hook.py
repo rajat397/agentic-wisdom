@@ -173,7 +173,7 @@ def handle(harness, event, doc, now=None):
                 if stat.S_ISREG(os.lstat(brief).st_mode):
                     _first = brief.read_text(
                         encoding="utf-8").splitlines()[:1]
-            except (OSError, UnicodeDecodeError):
+            except (OSError, UnicodeDecodeError, MemoryError):
                 _first = []
             if _first and f"head:{log.head()[:12]}" in _first[0]:
                 return ""  # head unchanged: brief still current

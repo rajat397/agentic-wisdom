@@ -329,6 +329,9 @@ def main(argv=None):
             except ValueError as err:
                 raise WisdomError(
                     INVALID_REQUEST, f"adapter dest invalid: {err}") from err
+            except MemoryError as err:
+                raise WisdomError(
+                    STORAGE, f"adapter {args.adapter_action} failed: {err}") from err
             except OSError as err:
                 raise WisdomError(STORAGE, f"adapter {args.adapter_action} failed: {err}") from err
             return 0

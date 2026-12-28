@@ -345,7 +345,7 @@ def _read_resource(log, uri):
             raise WisdomError(TARGET_NOT_FOUND, f"blob {sha} not found")
         try:
             raw = path.read_bytes()
-        except OSError as _err:
+        except (OSError, MemoryError) as _err:
             raise WisdomError(
                 STORAGE, f"blob unreadable: {_err}") from _err
         if hashlib.sha256(raw).hexdigest() != sha:
@@ -450,7 +450,7 @@ def _read_resource(log, uri):
                     else:
                         _feed(b"nonregular")
             _head = _sig.hexdigest()
-        except (OSError, _sqlite3.Error) as _err:
+        except (OSError, _sqlite3.Error, MemoryError) as _err:
             raise WisdomError(
                 STORAGE, f"corrupt export signature inputs: {_err}") from _err
         _cached = _EXPORT_CACHE.get(_head)
@@ -459,7 +459,7 @@ def _read_resource(log, uri):
                 export_log(log, td)
                 try:
                     _cached = (Path(td) / "manifest.json").read_text(encoding="utf-8")
-                except OSError as _err:
+                except (OSError, MemoryError) as _err:
                     raise WisdomError(
                         STORAGE, f"export cache read failed: {_err}") from _err
             _EXPORT_CACHE.clear()
