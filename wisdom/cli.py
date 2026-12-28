@@ -109,8 +109,13 @@ def _adapter_source():
 
 
 def _adapter_dest(args):
-    return (Path(args.dest) if args.dest else
-            Path.home() / ".config" / "opencode" / "plugins" / "wisdom-opencode.ts")
+    if args.dest:
+        return Path(args.dest)
+    try:
+        _home = Path.home()
+    except RuntimeError as err:
+        raise WisdomError(STORAGE, f"home unavailable: {err}") from err
+    return _home / ".config" / "opencode" / "plugins" / "wisdom-opencode.ts"
 
 
 def _request(args):

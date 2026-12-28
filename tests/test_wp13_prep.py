@@ -11994,3 +11994,95 @@ def test_profiles_remove_read_split(project, tmp_path):
         _os.chmod(_dest, 0o644)
     _dest.write_text("{corrupt json")
     assert remove_profile(str(project), "wisdom-min") is False
+
+
+def test_hook_nonutf8_brief_recovers(project):
+    """Corrupt brief bytes: treated as cache miss, rewritten (R101 F1)."""
+    from wisdom import hook
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:seed",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "seeded hook fact"},
+                                      {"e": "fact:seed",
+                                       "a": "wisdom.rung", "v": "wisdom"}]},
+                   now=NOW)
+    log.close()
+    _briefs = project / ".wisdom" / "briefs"
+    _briefs.mkdir(parents=True, exist_ok=True)
+    (_briefs / "s1.txt").write_bytes(b"\xff\xfe corrupt")
+    out = hook.handle("opencode", "UserPromptSubmit",
+                      {"cwd": str(project), "session_id": "s1",
+                       "prompt": "seeded hook fact"})
+    assert "seeded hook fact" in out
+    assert (_briefs / "s1.txt").read_text(encoding="utf-8").startswith(
+        "[wisdom brief]")
+
+
+def test_hook_nul_cwd_typed(project):
+    """NUL-byte cwd: typed WisdomError, not raw ValueError (R101 F2)."""
+    import pytest
+
+    from wisdom import hook
+    from wisdom.errors import WisdomError
+
+    with pytest.raises(WisdomError):
+        hook.handle("opencode", "SessionStart",
+                    {"cwd": "/tmp/a\x00b", "session_id": "s"})
+
+
+def test_hook_wisdom_eacces_storage(project, tmp_path):
+    """chmod-000 project root: STORAGE not silent '' (R101 F3)."""
+    import os as _os
+    import shutil as _sh
+
+    import pytest
+
+    from wisdom import hook
+    from wisdom.errors import WisdomError
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+    _os.chmod(project, 0o000)
+    try:
+        with pytest.raises(WisdomError) as ei:
+            hook.handle("opencode", "SessionStart",
+                        {"cwd": str(project), "session_id": "s1"})
+        assert ei.value.code == "WISDOM_E_STORAGE"
+    finally:
+        _os.chmod(project, 0o755)
+
+
+def test_cli_adapter_home_runtime_typed(project, monkeypatch, capsys):
+    """Path.home() RuntimeError: typed STORAGE JSON (R101 F4)."""
+    import json as _json
+    from pathlib import Path as _P
+
+    from wisdom.cli import main
+
+    def _boom():
+        raise RuntimeError("no home")
+
+    monkeypatch.setattr(_P, "home", staticmethod(_boom))
+    rc = main(["adapter", "remove", "opencode"])
+    out = capsys.readouterr().out
+    assert rc != 0
+    assert _json.loads(out)["error"]["code"] == "WISDOM_E_STORAGE"
+
+
+def test_perf_machine_decode_tolerated(monkeypatch):
+    """Non-UTF8 cpuinfo: _machine returns str, no crash (R101 F5)."""
+    from pathlib import Path as _P
+
+    from wisdom.perf import _machine
+
+    def _boom(self, *a, **k):
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad")
+
+    monkeypatch.setattr(_P, "read_text", _boom)
+    assert isinstance(_machine(), str)

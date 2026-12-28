@@ -50,7 +50,7 @@ def _machine():
             if line.startswith("model name"):
                 cpu = line.split(":", 1)[1].strip()
                 break
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         pass
     return f"{platform.platform()} {cpu}".strip()
 

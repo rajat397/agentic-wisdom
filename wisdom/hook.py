@@ -76,19 +76,29 @@ def handle(harness, event, doc, now=None):
         cwd = doc.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     except OSError as err:
         raise WisdomError(STORAGE, f"cwd unavailable: {err}") from err
+    if isinstance(cwd, str) and "\x00" in cwd:
+        raise WisdomError(INVALID_REQUEST, "cwd must not contain NUL")
     try:
         root = Path(cwd).resolve()
-    except RuntimeError as err:
+    except (RuntimeError, ValueError, OSError) as err:
         raise WisdomError(STORAGE, f"cwd resolve failed: {err}") from err
     _wdir = root / ".wisdom"
-    if _wdir.is_symlink():
+    try:
+        _wmode = _wdir.lstat().st_mode
+    except FileNotFoundError:
+        return ""
+    except OSError as err:
+        raise WisdomError(
+            STORAGE, f"store dir stat failed: {err}") from err
+    if stat.S_ISLNK(_wmode):
         try:
             _wdir.unlink()  # planted .wisdom link: replace, never follow (R86 F4)
         except OSError as err:
             raise WisdomError(
                 STORAGE, f"store dir unlink failed: {err}") from err
-    if not _wdir.exists():
         return ""
+    if not stat.S_ISDIR(_wmode):
+        raise WisdomError(STORAGE, "refusing non-directory .wisdom")
     session = doc.get("session_id") or "session:unknown"
     log = TxLog.open(root)
     # Address the project this log is bound to (C-905); derive only for fresh logs.
@@ -140,7 +150,7 @@ def handle(harness, event, doc, now=None):
                     if not stat.S_ISREG(os.lstat(brief).st_mode):
                         raise OSError("brief is not a regular file")
                     _first = brief.read_text(encoding="utf-8").splitlines()[:1]
-                except OSError:
+                except (OSError, UnicodeDecodeError):
                     _first = []
                 if _first and f"head:{log.head()[:12]}" in _first[0]:
                     return ""  # head unchanged: brief still current
