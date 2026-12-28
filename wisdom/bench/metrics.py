@@ -382,14 +382,14 @@ def load_scenario_jsonl(path):
 
     try:
         _smode = Path(path).lstat().st_mode
-    except (OSError, TypeError, RuntimeError) as err:
+    except (OSError, TypeError, RuntimeError, MemoryError) as err:
         raise ValueError(f"scenario unreadable: {err}") from err
     if not _stat.S_ISREG(_smode):
         raise ValueError("non-regular scenario file")
     steps, ground_truth, name = [], {}, Path(path).stem
     try:
         _scenario_text = Path(path).read_text(encoding="utf-8")
-    except OSError as err:
+    except (OSError, MemoryError) as err:
         raise ValueError(f"scenario unreadable: {err}") from err
     for line in _scenario_text.splitlines():
         if not line.strip():
@@ -397,7 +397,7 @@ def load_scenario_jsonl(path):
         try:
             obj = json.loads(line, parse_constant=_reject_constant,
                              parse_float=_strict_float)
-        except (ValueError, TypeError, RecursionError) as err:
+        except (ValueError, TypeError, RecursionError, MemoryError) as err:
             raise ValueError(f"scenario line invalid: {err}") from err
         if not isinstance(obj, dict):
             raise ValueError(

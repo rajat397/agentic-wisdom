@@ -12696,3 +12696,44 @@ def test_conformance_nul_byte_test_file(tmp_path):
     _ok, _problems = verify_registry(root)
     assert _ok is False
     assert any("unreadable test file" in _p for _p in _problems)
+
+
+def test_conformance_ast_memoryerror_problems(tmp_path, monkeypatch):
+    """ast.parse MemoryError -> problems channel, no raise (R113 F1)."""
+    import ast as _ast
+
+    from wisdom.conformance import verify_registry
+
+    root = tmp_path / "root"
+    (root / "docs").mkdir(parents=True)
+    (root / "docs" / "09-protocol-spec.md").write_text(
+        "## 15. Conformance\n**C-1** x\n## 16. Epilogue\n")
+    (root / "tests").mkdir()
+    (root / "tests" / "test_a.py").write_text("def test_a():\n    pass\n")
+
+    def _boom(*a, **k):
+        raise MemoryError("simulated OOM")
+
+    monkeypatch.setattr(_ast, "parse", _boom)
+    _ok, _problems = verify_registry(root)
+    assert _ok is False
+    assert any("unreadable test file" in _p for _p in _problems)
+
+
+def test_bench_load_memoryerror_valueerror(tmp_path, monkeypatch):
+    """load_scenario_jsonl MemoryError -> ValueError family (R113 F1)."""
+    import pytest
+
+    from wisdom.bench.metrics import load_scenario_jsonl
+
+    _f = tmp_path / "s.jsonl"
+    _f.write_text('{"name": "x"}\n')
+
+    def _boom(self, *a, **k):
+        raise MemoryError("simulated OOM")
+
+    from pathlib import Path as _P
+
+    monkeypatch.setattr(_P, "read_text", _boom)
+    with pytest.raises(ValueError):
+        load_scenario_jsonl(str(_f))

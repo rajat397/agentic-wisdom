@@ -2674,3 +2674,7 @@ Re-review of `d0411d3` (843 tests): PARTIAL on three checker-integrity P3s; all 
 ## Round 112 (PARTIAL, 0 P0/P1/P2 — 2 P3)
 
 Re-review of `a53c46e` (846 tests): PARTIAL on two checker-integrity P3s; R111 fixes verified (mixed gt+kind appends, multiletter regex sound for conforming IDs, AST collection fail-loud direction). Fixed same round: bench JSONL loader now classifies ground_truth-mixed lines totally — gt+steps and gt+unknown-key lines reject loud (ValueError family) instead of silently dropping step content, gt+name records the name (no longer replaced by file stem); conformance AST parse catches widened to (OSError, UnicodeDecodeError, SyntaxError, ValueError, RecursionError) → problems channel (NUL-byte test file returns (False, problems), no raw ValueError escape from verify_registry). Tests: +4. Full suite: 850 passed.
+
+## Round 113 (PARTIAL, 0 P0/P1/P2 — 1 P3)
+
+Re-review of `007c3c2` (850 tests): PARTIAL on one P3; R112 fixes verified (loader total classification by enumerated shapes, AST catch routing + suppression prefix, pin sensitivities). Fixed same round: MemoryError added to both resource-exhaustion catch tuples — conformance ast.parse failures now return (False, problems) instead of escaping verify_registry raw (pytest INTERNALERROR pre-fix), bench loader lstat/read/per-line loads route MemoryError into the ValueError family consistently with RecursionError. Tests: +2 (monkeypatched MemoryError pins, no multi-GB fixtures). Full suite: 852 passed.
