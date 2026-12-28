@@ -272,33 +272,70 @@ def test_ts_adapter_argv_accepted_by_cli_parsers():
             _argv = [_op, "--project", "/tmp/proj",
                      "--session", "session:t", "--json"]
         _parser_obj.parse_args(_argv)  # SystemExit here = argv drift
-    # Extracted-template parity (R132 F1, R133 F1/F2): argv arrays as
-    # written in TS, exact token sequences tied to ternary position.
+    # Extracted-template parity (R132 F1, R133 F1/F2, R134 F1/F2): argv
+    # arrays as written in TS, exact kind-tagged token sequences tied to
+    # ternary position, bound to the exec site (no post-ternary transform).
     def _tokens(_text):
-        return [t.strip().strip('"') for t in _text.split(",") if t.strip()]
+        # Kind-preserving tokens: literals keep their double quotes,
+        # identifiers stay bare (quote-flipping a token must RED).
+        return [t.strip() for t in _text.split(",") if t.strip()]
+
+    def _instantiate(_toks, _op):
+        _subst = {"op": _op, "directory": "/tmp/proj",
+                  "sessionID": "session:t"}
+        return [_subst.get(t, t.strip('"')) for t in _toks]
 
     _tern = re.search(
         r'op === "measure"\s*\?\s*\[([^\]]*)\]\s*:\s*\[([^\]]*)\]', _src)
     assert _tern is not None
     _measure_toks, _else_toks = _tokens(_tern.group(1)), _tokens(_tern.group(2))
-    assert _measure_toks == ["op", "--project", "directory"]
-    assert _else_toks == ["op", "--project", "directory",
-                          "--session", "sessionID", "--json"]
-    _subst = {"op": "measure", "directory": "/tmp/proj",
-              "sessionID": "session:t"}
-    _parser_obj.parse_args([_subst.get(t, t) for t in _measure_toks])
-    _subst["op"] = "recall"
-    _parser_obj.parse_args([_subst.get(t, t) for t in _else_toks])
-    # execFileSync census + record-exposure segment (balanced by function
-    # bounds, so post-spread additions cannot hide past a bracket).
+    assert _measure_toks == ["op", '"--project"', "directory"]
+    assert _else_toks == ["op", '"--project"', "directory",
+                          '"--session"', "sessionID", '"--json"']
+    _parser_obj.parse_args(_instantiate(_measure_toks, "measure"))
+    _parser_obj.parse_args(_instantiate(_else_toks, "recall"))
+    # Dataflow binding: exec site consumes bare `args`, no transforms.
     assert len(re.findall(r"execFileSync\(\s*CLI", _src)) == 2
-    _seg = _src[_src.index('["record-exposure"'):
-                _src.index("function primeBrief")]
-    _pos = [_seg.index(_s) for _s in
-            ('"record-exposure"', '"--project"', "directory",
-             '"--session"', "sessionID", '"--datom"')]
-    assert _pos == sorted(_pos)
-    assert '"--json"' not in _seg
+    _call_seg = _src[_src.index("function call("):
+                     _src.index("function resolvePid")]
+    assert re.search(r"execFileSync\(\s*CLI,\s*args\s*,", _call_seg)
+    assert len(re.findall(r"\bargs\s*=(?!=)", _call_seg)) == 1
+    for _bad in ("args.push", "args.concat", "[...args"):
+        assert _bad not in _call_seg
+    # File-wide --json census across quote forms (only the else branch).
+    assert (_src.count('"--json"') + _src.count("'--json'")
+            + _src.count("`--json`")) == 1
+    # Record-exposure: balanced-bracket tokenization of the literal.
+    def _top_tokens(_text, _start):
+        _depth, _parts, _cur, _quote = 0, [], "", None
+        for _ch in _text[_start:]:
+            if _quote:
+                _cur += _ch
+                if _ch == _quote:
+                    _quote = None
+                continue
+            if _ch in "\"'":
+                _quote = _ch
+            elif _ch in "[(":
+                _depth += 1
+            elif _ch in "])":
+                _depth -= 1
+                if _depth == 0:
+                    if _cur.strip():
+                        _parts.append(_cur.strip())
+                    return _parts
+            elif _ch == "," and _depth == 1:
+                _parts.append(_cur.strip())
+                _cur = ""
+                continue
+            _cur += _ch
+        raise AssertionError("unbalanced record-exposure argv")
+
+    _re_toks = _top_tokens(_src, _src.index('["record-exposure"'))
+    assert _re_toks[:5] == ['["record-exposure"', '"--project"', "directory",
+                            '"--session"', "sessionID"]
+    assert len(_re_toks) == 6 and _re_toks[5].startswith("...")
+    assert '"--datom"' in _re_toks[5]
     _parser_obj.parse_args(
         ["record-exposure", "--project", "/tmp/proj",
          "--session", "session:t", "--datom", "datom:x"])
