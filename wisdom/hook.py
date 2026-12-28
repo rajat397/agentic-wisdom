@@ -67,6 +67,8 @@ def handle(harness, event, doc, now=None):
         except UnicodeEncodeError as err:
             raise WisdomError(INVALID_REQUEST,
                               "cwd must be UTF-8 encodable") from err
+        if _cwd_norm == "":
+            raise WisdomError(INVALID_REQUEST, "cwd must not be empty")
     if doc.get("prompt") is not None \
             and not isinstance(doc.get("prompt"), str):
         raise WisdomError(INVALID_REQUEST, "prompt must be a string")

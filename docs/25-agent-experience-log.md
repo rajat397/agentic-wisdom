@@ -2649,3 +2649,7 @@ Re-review of `7886770` (821 tests): PASS. R104 fixes verified (brief probe insid
 ## Round 106 (PARTIAL, 0 P0/P1 — 1 P2/4 P3)
 
 Re-review of `7886770` (821 tests): PASS on R105 fix set; new same-class findings fixed same round: export purge ran after log.jsonl overwrite (a refused re-export destroyed the prior good artifact — purge now runs pre-write against the planned set, refusals preserve prior bytes); import/forget per-blob dest-dir refusals already pre-append (R103/R95) verified by trace; CLI adapter remove lstat lacked the ValueError arm (NUL dest escaped raw — now INVALID_REQUEST); differ copy/journal/wal probes wrapped to ValueError at the projections() boundary (differ() per-side catch unchanged); hook __fspath__ catches widened to (TypeError, ValueError, RuntimeError, OSError). Tests: +4 net. Full suite: 828 passed.
+
+## Round 107 (PARTIAL, 0 P0/P1/P2 — 1 P3)
+
+Re-review of `65ce8a2` (838 tests): PARTIAL on one P3; R106 fixes verified (export purge reorder + pin sensitivity, CLI remove NUL arm, differ probe wraps, hook __fspath__ widening; census (f)/(g) clean beyond the finding). Fixed same round: explicit empty-string hook cwd no longer aliases to env/process cwd — INVALID_REQUEST at entry normalization (omitted cwd keeps env/getcwd fallback). Test: +1 (`test_hook_empty_cwd_typed`). Full suite: 839 passed.

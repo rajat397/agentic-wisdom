@@ -12492,3 +12492,16 @@ def test_hook_pathlike_runtime_typed(project):
     with pytest.raises(WisdomError):
         hook.handle("opencode", "SessionStart",
                     {"cwd": _Bad(), "session_id": "s"})
+
+
+def test_hook_empty_cwd_typed():
+    """Explicit empty cwd: INVALID_REQUEST, no env aliasing (R107 F1)."""
+    import pytest
+
+    from wisdom import hook
+    from wisdom.errors import WisdomError
+
+    with pytest.raises(WisdomError) as ei:
+        hook.handle("opencode", "SessionStart",
+                    {"cwd": "", "session_id": "s"})
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
