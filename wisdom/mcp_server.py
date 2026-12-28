@@ -324,8 +324,15 @@ def _read_resource(log, uri):
         _sig = _hl.sha256()
 
         def _feed(_part):
+            # Tag byte distinguishes NULL from literal "None" (R80 F2);
+            # fsencode keeps surrogateescape names feedable (R80 F3).
+            if _part is None:
+                _sig.update(b"\x00")
+                _sig.update((2**64 - 1).to_bytes(8, "big"))
+                return
             _b = bytes(_part) if isinstance(
-                _part, (bytes, bytearray)) else str(_part).encode("utf-8")
+                _part, (bytes, bytearray)) else os.fsencode(str(_part))
+            _sig.update(b"\x01")
             _sig.update(len(_b).to_bytes(8, "big"))
             _sig.update(_b)
 
@@ -352,15 +359,23 @@ def _read_resource(log, uri):
         # Meta-derived manifest fields + blob inventory (R78 F1): legal
         # holds and project_id live in meta (no tx), blobs on disk.
         for (_mk, _mv) in log.conn.execute(
-                "SELECT key, CAST(value AS BLOB) FROM meta"
+                "SELECT CAST(key AS BLOB), CAST(value AS BLOB) FROM meta"
                 " WHERE key = 'project_id' OR key LIKE 'legal_hold:%'"
                 " ORDER BY key"):
             _feed(_mk)
             _feed(_mv)
+        # datom_keys state drives plain_content outcomes in export
+        # (scrub sets, decrypt integrity) — hashed like every other
+        # manifest input (R80 F1).
+        for _row in log.conn.execute(
+                "SELECT CAST(datom_id AS BLOB), CAST(wrapped AS BLOB)"
+                " FROM datom_keys ORDER BY datom_id"):
+            for _part in _row:
+                _feed(_part)
         _blob_dir = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256"
         if _blob_dir.is_dir():
             for _bp in sorted(_blob_dir.iterdir(), key=lambda q: q.name):
-                _feed(_bp.name)
+                _feed(os.fsencode(_bp.name))
                 _feed(b"file" if _bp.is_file() else b"other")
         _head = _sig.hexdigest()
         _cached = _EXPORT_CACHE.get(_head)

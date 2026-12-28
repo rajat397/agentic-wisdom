@@ -9369,3 +9369,87 @@ def test_mcp_export_cache_envelope_flip_storage(project):
         _read_resource(log, _uri)
     assert ei.value.code == "WISDOM_E_STORAGE"
     log.close()
+
+
+def test_mcp_export_cache_key_delete_storage(project):
+    """datom_keys deletion misses MCP export cache -> STORAGE (R80 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.mcp_server import _read_resource
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "cached fact"}]}, now=NOW)
+    tid = s["accepted"][0]
+    _pid = log.get_meta("project_id")
+    _uri = f"wisdom://{_pid}/export/head"
+    _read_resource(log, _uri)  # prime cache
+    log.conn.execute("DELETE FROM datom_keys WHERE datom_id=?", (tid,))
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        _read_resource(log, _uri)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_mcp_export_cache_null_alias_storage(project):
+    """valid_from NULL->'None' flip misses cache -> STORAGE (R80 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.mcp_server import _read_resource
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "cached fact"}]}, now=NOW)
+    tid = s["accepted"][0]
+    _pid = log.get_meta("project_id")
+    _uri = f"wisdom://{_pid}/export/head"
+    _read_resource(log, _uri)  # prime cache
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE datom SET valid_from='None' WHERE id=?", (tid,))
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        _read_resource(log, _uri)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_mcp_export_cache_nonutf8_blob_name(project):
+    """Non-UTF8 blob filename: typed manifest, no internal error (R80 F3)."""
+    import os as _os
+
+    from wisdom.mcp_server import _read_resource
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "blob fact"}]}, now=NOW)
+    _pid = log.get_meta("project_id")
+    _blob_dir = project / ".wisdom" / "blobs" / "sha256"
+    _blob_dir.mkdir(parents=True, exist_ok=True)
+    _fd = _os.open(_os.fsencode(_blob_dir) + b"/\xffblob", _os.O_CREAT | _os.O_WRONLY)
+    _os.write(_fd, b"bytes")
+    _os.close(_fd)
+    _res = _read_resource(log, f"wisdom://{_pid}/export/head")
+    assert "blobs" in _res["text"]
+    log.close()
