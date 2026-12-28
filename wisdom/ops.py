@@ -2797,6 +2797,56 @@ def forget(log, req, now=None):
             _refs |= _blob_refs(log.plain_content(_cbody, _oid, _ovtext))
         return _refs
 
+    def _existing_heal_refs():
+        # Gate + whole-scan refs for already-erased targets (R127 F1):
+        # mixed existing+todo calls heal existing targets too, not only
+        # the all-existing noop branch. Mirrors the noop heal gates.
+        _refs_ex = set()
+        _loaded_existing = _load_datoms(log, list(existing)) if existing else []
+        for _tid2, _content2, _, _ in _loaded_existing:
+            _refs_ex |= _blob_refs(_content2)
+        for _rid2 in existing.values():
+            _rt = _load_datoms(log, [_rid2])
+            _rv = _rt[0][1].get("v") if _rt else None
+            if isinstance(_rv, dict):
+                _br = _rv.get("blob_refs")
+                if "blob_refs" in _rv and (not isinstance(_br, list)
+                                        or not all(
+                                            isinstance(x, str) for x in _br)):
+                    raise WisdomError(
+                        STORAGE, "corrupt redact blob_refs shape")
+                for _h in _br or []:
+                    _m2 = re.fullmatch(r"blob:sha256:([0-9a-f]{64})", _h)
+                    if re.fullmatch(r"[0-9a-f]{64}", _h):
+                        _refs_ex.add(_h)
+                    elif _m2:
+                        _refs_ex.add(_m2.group(1))
+                    else:
+                        raise WisdomError(
+                            STORAGE, "corrupt redact blob_refs entry")
+        return _refs_ex
+
+    def _heal_destroy_existing_keys():
+        for _tid in existing:
+            if log.has_key(_tid):
+                log.destroy_key(_tid)
+
+    def _heal_unlink_existing(_refs_ex, _exclude_extra=()):
+        _rem_ex = _remaining_blob_refs(set(existing) | set(_exclude_extra))
+        _todo_unlink = _refs_ex - _rem_ex
+        _refuse_blob_dirs(_todo_unlink)
+        _n = 0
+        for _h in sorted(_todo_unlink):
+            _fp = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256" / _h
+            if _fp.exists() or _fp.is_symlink():
+                try:
+                    _fp.unlink()
+                except (OSError, MemoryError) as _err:
+                    raise WisdomError(
+                        STORAGE, f"blob unlink failed: {_err}") from _err
+                _n += 1
+        return _n
+
     def _refuse_blob_dirs(hashes):
         import stat as _stat_r
 
@@ -2974,6 +3024,10 @@ def forget(log, req, now=None):
                             dry_run=True, targets=_shredded_all,
                             not_shreddable=_not, affected_datoms=0)
         if not _shredded_all:
+            if existing:
+                _refs_ex_e = _existing_heal_refs()
+                _heal_destroy_existing_keys()
+                _heal_unlink_existing(_refs_ex_e)
             return _receipt("partial", not_shreddable=todo,
                             indexes_purged=[])
         _loaded_s = [x for x in loaded if x[0] in set(_shredded_all)]
@@ -3013,6 +3067,13 @@ def forget(log, req, now=None):
             _refs_pre_s |= _blob_refs(_content)
         _refuse_blob_dirs(_refs_pre_s - _remaining_blob_refs(
             set(_shredded_all) | set(_redact_by) | set(_retract_by)))
+        _refs_ex_s = set()
+        if existing:
+            _refs_ex_s = _existing_heal_refs()
+            _heal_destroy_existing_keys()
+            _refuse_blob_dirs(_refs_ex_s - _remaining_blob_refs(
+                set(existing) | set(_shredded_all)
+                | set(_redact_by) | set(_retract_by)))
         _lease_s = log.acquire_lease(f"forget:{req['session_id']}", ttl_seconds=30)
         try:
             _sres = log.append(op="forget", writer_session_id=req["session_id"],
@@ -3053,6 +3114,10 @@ def forget(log, req, now=None):
                     raise WisdomError(
                         STORAGE, f"blob unlink failed: {_err}") from _err
                 _deleted_files += 1
+        if existing:
+            _deleted_files += _heal_unlink_existing(
+                _refs_ex_s, set(_shredded_all)
+                | set(_redact_by) | set(_retract_by))
         _ver_s, _locs_s = _verify(_loaded_s, _shredded_all, mode)
         if _locs_s:
             _partial(_locs_s, _sres["tx_seq"], sorted(_sres["datom_ids"]),
@@ -3133,6 +3198,13 @@ def forget(log, req, now=None):
             _refs_pre_r |= _blob_refs(_content)
         _refuse_blob_dirs(_refs_pre_r - _remaining_blob_refs(
             set(todo) | set(_redact_by) | set(_retract_by)))
+        _refs_ex_r = set()
+        if existing:
+            _refs_ex_r = _existing_heal_refs()
+            _heal_destroy_existing_keys()
+            _refuse_blob_dirs(_refs_ex_r - _remaining_blob_refs(
+                set(existing) | set(todo)
+                | set(_redact_by) | set(_retract_by)))
     _lease = log.acquire_lease(f"forget:{req['session_id']}", ttl_seconds=30)
     try:
         result = log.append(
@@ -3178,6 +3250,10 @@ def forget(log, req, now=None):
                     raise WisdomError(
                         STORAGE, f"blob unlink failed: {_err}") from _err
                 _deleted_r += 1
+        if existing:
+            _deleted_r += _heal_unlink_existing(
+                _refs_ex_r, set(todo)
+                | set(_redact_by) | set(_retract_by))
     verification, locations = _verify(loaded, todo, mode)
     if locations:
         _partial(locations, result["tx_seq"],
