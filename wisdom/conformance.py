@@ -52,6 +52,36 @@ def test_names(root, problems=None):
 _test_names = test_names  # backwards-compatible alias
 
 
+def _mapped_integrity_problems(tests_dir, mapped_names):
+    """Shadow/hollow detection for mapped tests (R168 F3): a mapped name
+    defined twice in one module (the later stub wins at runtime) or with
+    zero assert nodes is a registry problem, not shipped credit."""
+    import ast as _ast
+
+    problems = []
+    tests_dir = Path(tests_dir)
+    if not tests_dir.is_dir():
+        return problems
+    for path in sorted(tests_dir.glob("test_*.py")):
+        try:
+            _tree = _ast.parse(_read_regular(path))
+        except Exception:
+            continue  # unreadable files already reported by test_names
+        _seen = {}
+        for _node in _tree.body:
+            if isinstance(_node, (_ast.FunctionDef, _ast.AsyncFunctionDef)) \
+                    and _node.name in mapped_names:
+                _seen.setdefault(_node.name, []).append(_node)
+        for _name, _defs in _seen.items():
+            if len(_defs) > 1:
+                problems.append(
+                    f"duplicate test def {_name} in {path.name}")
+            if not any(isinstance(_n, _ast.Assert)
+                       for _d in _defs for _n in _ast.walk(_d)):
+                problems.append(f"hollow test {_name} in {path.name} (no assert)")
+    return problems
+
+
 def verify_registry(root):
     """Integrity: spec ids mapped exactly once; shipped/partial tests exist.
 
@@ -86,6 +116,10 @@ def verify_registry(root):
                 [(k, v[0]) for k, v in PARTIAL.items()]:
             if test_name not in names:
                 problems.append(f"{cid} -> {test_name} missing")
+        problems += _mapped_integrity_problems(
+            root / "tests",
+            set(SHIPPED.values())
+            | {v[0] for v in PARTIAL.values()})
     return not problems, problems
 
 

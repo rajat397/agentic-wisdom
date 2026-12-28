@@ -116,3 +116,24 @@ def test_run_scenario_promoted_row_missing_raises(project, monkeypatch):
     }
     with pytest.raises(ValueError, match="promoted datom row missing"):
         run_scenario(_scen, project, now=NOW)
+
+
+def test_bench_baseline_fts_not_substring(project, tmp_path):
+    """Inline baseline matches FTS-over-text, not metadata substrings (R168 F2)."""
+    from wisdom.bench import run_scenario
+
+    def _scen(query, value):
+        return {"name": "baseprobe", "steps": [
+            {"checkpoint": {"channel": "user_message", "observations": [
+                {"e": "fact:port", "a": "wisdom.fact.claim", "v": value}]}},
+            {"recall": {"query": query, "tier": "on_demand",
+                        "budget": {"max_tokens": 500, "max_items": 10}}}]}
+
+    _r1 = run_scenario(_scen("opencode", "the port is 8080"), project, now=NOW)
+    assert _r1["baseline"]["delivered"] == 0
+    _r2 = run_scenario(_scen("port", "support ticket closed"),
+                       tmp_path / "p2", now=NOW)
+    assert _r2["baseline"]["delivered"] == 0
+    _r3 = run_scenario(_scen("port", "port item here"),
+                       tmp_path / "p3", now=NOW)
+    assert _r3["baseline"]["delivered"] == 1

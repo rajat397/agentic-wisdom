@@ -73,3 +73,27 @@ def test_harness_simulator_fires_boundaries_within_deadline(project):
     assert "memory inside deadline" in injected
     assert silent == ""
     assert elapsed < 2.0  # hook deadline (spec 13.4)
+
+
+def test_mapped_integrity_detects_shadow_and_hollow(tmp_path):
+    """Duplicate/hollow mapped defs are registry problems (R168 F3)."""
+    from wisdom.conformance import _mapped_integrity_problems
+
+    _td = tmp_path / "tests"
+    _td.mkdir()
+    (_td / "test_x.py").write_text(
+        "def test_chain_detects_tamper():\n"
+        "    assert True\n"
+        "def test_chain_detects_tamper():\n"
+        "    pass\n"
+        "def test_cursor_resume():\n"
+        "    pass\n")
+    _probs = _mapped_integrity_problems(
+        _td, {"test_chain_detects_tamper", "test_cursor_resume"})
+    assert any("duplicate" in p for p in _probs)
+    assert any("hollow" in p for p in _probs)
+    (_td / "test_x.py").write_text(
+        "def test_chain_detects_tamper():\n"
+        "    assert True\n")
+    assert _mapped_integrity_problems(
+        _td, {"test_chain_detects_tamper"}) == []

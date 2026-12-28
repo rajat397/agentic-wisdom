@@ -135,9 +135,10 @@ def rank_candidates(deliverable, eff, conflicts, limit=None):
     # Spec 10.3/10.4: greedy selection by final score (relevance_norm x
     # weights - dup penalty), datom-id tie-break; near-duplicates at
     # Jaccard >= 0.9 collapse unless opposite sides of a conflict.
-    # `limit` caps greedy rounds (pages only need the ranked prefix);
-    # the tail keeps base-score order deterministically. Redundancy is
-    # maintained incrementally against the growing selected set.
+    # Greedy runs to completion regardless of `limit` (R168 F1): a
+    # base-score-ordered tail contradicted the reported final scores
+    # on resumed pages. Redundancy is maintained incrementally against
+    # the growing selected set.
     if not deliverable:
         return [], 0
     lo = min(c["score"] for c, _ in deliverable)
@@ -155,8 +156,6 @@ def rank_candidates(deliverable, eff, conflicts, limit=None):
     selected = []  # (did, shingles, other_datom_ids)
     ranked, deduped = [], 0
     while remaining:
-        if limit is not None and len(ranked) >= limit:
-            break
         best = None
         for i, (c, rung) in enumerate(remaining):
             if c["did"] in _hit:
@@ -195,35 +194,6 @@ def rank_candidates(deliverable, eff, conflicts, limit=None):
                 continue
             _still.append((c, rung))
         remaining = _still
-    if remaining:
-        _tail = []
-        for c, rung in remaining:
-            if c["did"] in _hit:
-                continue
-            _tail.append(((-base_final(c, rung), c["did"]), c, rung))
-        _kept = list(selected)
-        for _key, c, rung in sorted(_tail):
-            if c["did"] not in _sh_cache:
-                _sh_cache[c["did"]] = shingles(c["delivered"])
-            _sh = _sh_cache[c["did"]]
-            _red_t, _hit_t = 0.0, False
-            for _sdid, _ssh, _sothers in _kept:
-                _j = jaccard(_sh, _ssh)
-                _red_t = max(_red_t, _j)
-                _opp = (c["did"] in _sothers or _sdid in
-                        (conflicts.get(c["did"], {}).get("other_datom_ids") or []))
-                if _j >= 0.9 and not _opp:
-                    _hit_t = True
-            if _hit_t:
-                if c["did"] not in _hit:
-                    _hit.add(c["did"])
-                    deduped += 1
-                continue
-            c["final_score"] = round(base_final(c, rung) - _W_DUP * _red_t, 6)
-            c["redundancy"] = _red_t
-            ranked.append((c, rung))
-            _kept.append((c["did"], _sh,
-                          conflicts.get(c["did"], {}).get("other_datom_ids") or []))
     return ranked, deduped
 
 

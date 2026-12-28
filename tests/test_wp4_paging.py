@@ -766,3 +766,24 @@ def test_cursor_t_eval_forgery_rejected(project):
         budget={"max_tokens": 2000, "max_items": 1})
     assert len(_resumed["items"]) == 1
     log.close()
+
+
+def test_rank_candidates_limit_matches_unlimited_order():
+    """Limit-greedy prefix == unlimited greedy order (R168 F1)."""
+    from wisdom.paging import rank_candidates
+
+    def _cand(did, score, text):
+        return ({"did": did, "score": score, "trust": "user",
+                 "delivered": text, "fresh": {"state": "fresh"}}, "wisdom")
+
+    _s = " ".join(f"t{_i}" for _i in range(14))
+    _a = " ".join([f"t{_i}" for _i in range(13)] + ["u0"])
+    _b = " ".join(f"b{_i}" for _i in range(14))
+    _z = " ".join(f"z{_i}" for _i in range(14))
+    _mk = lambda: [_cand("sha256:s", 100.0, _s), _cand("sha256:a", 90.0, _a),
+                   _cand("sha256:b", 60.0, _b), _cand("sha256:z", 0.0, _z)]
+    _limited = [c["did"] for c, _ in rank_candidates(_mk(), {}, {}, limit=1)[0]]
+    _unlimited = [c["did"] for c, _ in rank_candidates(_mk(), {}, {})[0]]
+    assert _limited == _unlimited
+    _scores = [c["final_score"] for c, _ in rank_candidates(_mk(), {}, {})[0]]
+    assert _scores == sorted(_scores, reverse=True)

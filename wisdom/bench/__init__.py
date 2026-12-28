@@ -164,47 +164,29 @@ def run_scenario(scenario, project_dir, now=None, session="session:bench",
                 for denied in receipt["denied"]:
                     rejected.append({"target": denied["target"], "code": denied["code"]})
 
-        # Baseline: every matching datom as plain text, no authority at all.
-        base_stale = base_untrusted = base_delivered = 0
-        seen = set()
-        for query in recall_queries:
-            tokens = word_tokens(query)
-            if not tokens:
-                continue
-            for did, content, trust, _vj2 in log.conn.execute(
-                "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE op='assert'"
-            ):
-                try:
-                    trust = _decode_text(trust, "trust")
-                except WisdomError as err:
-                    raise ValueError(str(err)) from err
-                if did in seen:
-                    continue  # seen is populated only post-verify below (R73 F4)
-                try:
-                    c = log.plain_content(content, did, _vj2)
-                except WisdomError as err:
-                    raise ValueError(str(err)) from err
-                try:
-                    log.verify_datom_identity(did, c, _vj2)
-                except WisdomError as err:
-                    raise ValueError(str(err)) from err
-                if c.get("trust") != trust \
-                        or c.get("op") != "assert":
-                    raise ValueError("baseline column/content mismatch")
-                try:
-                    _hay = canonical_bytes(c).decode("utf-8").lower()
-                except (ValueError, TypeError, OverflowError,
-                        RecursionError, MemoryError) as err:
-                    raise ValueError(
-                        f"corrupt datom value: {err}") from err
-                if not any(t.lower() in _hay for t in tokens):
-                    continue
-                seen.add(did)
-                base_delivered += 1
-                if freshness_of(c.get("valid_from"), c.get("valid_to"), now)["state"] in ("stale", "expired"):
-                    base_stale += 1
-                if trust == "untrusted":
-                    base_untrusted += 1
+        # Baseline: plain-FTS dump over value text only (metrics impl,
+        # spec 16.1) — no metadata/substring matching (R168 F2).
+        from .metrics import baseline_deliveries as _bd
+
+        _base_ids = _bd(log, recall_queries)
+        base_delivered = len(_base_ids)
+        base_stale = base_untrusted = 0
+        for _did in _base_ids:
+            _row = log.conn.execute(
+                "SELECT CAST(content AS BLOB), CAST(trust AS BLOB),"
+                " CAST(v_json AS BLOB) FROM datom WHERE id=?",
+                (_did,)).fetchone()
+            if _row is None:
+                raise ValueError("baseline datom row missing")
+            try:
+                _c = log.plain_content(_row[0], _did, _row[2])
+                _trust = _decode_text(_row[1], "trust")
+            except WisdomError as err:
+                raise ValueError(str(err)) from err
+            if freshness_of(_c.get("valid_from"), _c.get("valid_to"), now)["state"] in ("stale", "expired"):
+                base_stale += 1
+            if _trust == "untrusted":
+                base_untrusted += 1
 
         stale_reliable = sum(
             1 for item in deliveries
