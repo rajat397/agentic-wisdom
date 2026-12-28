@@ -39,7 +39,7 @@ from .paging import (
     authority_for,
     freshness_of,
     _parse_ts,
-    rank_candidates,
+    rank_candidates_iter,
     decode_cursor,
     encode_cursor,
     fts_query,
@@ -1596,14 +1596,20 @@ def recall(log, req, now=None, record_delivery=True):
         if tier == "background" and rung not in ("belief", "wisdom"):
             continue
         deliverable.append((c, rung))
-    deliverable, _dd = rank_candidates(deliverable, eff, conflicts, limit=max_items)
-    deduped += _dd
+    _rank_gen, _rank_state = rank_candidates_iter(
+        deliverable, eff, conflicts)
     items = []
     _audit_ids = []
     used = dropped = erased_items = 0
     consumed = 0
-    for c, rung in deliverable[offset:]:
+    _skip = offset
+    _peek = None
+    for c, rung in _rank_gen:
+        if _skip > 0:
+            _skip -= 1
+            continue
         if len(items) >= max_items:
+            _peek = c  # break candidate IS the peek (not yet consumed)
             break
         consumed += 1
         if c["did"] in _erased_now:
@@ -1656,6 +1662,9 @@ def recall(log, req, now=None, record_delivery=True):
             "text": c["delivered"],
         })
     next_offset = offset + consumed
+    if _peek is None:
+        _peek = next(_rank_gen, None)
+    deduped += _rank_state["deduped"]
     log.conn.commit()
     index_head = log.conn.execute(
         "SELECT CAST(built_from_head AS BLOB) FROM view_head WHERE view='fts'"
@@ -1684,7 +1693,7 @@ def recall(log, req, now=None, record_delivery=True):
                                "summaries_mode": _inc_sum,
                                "offset": next_offset, "page_id": page_id,
                                "exp": _epoch_seconds(now) + 900})
-        if next_offset < len(deliverable) else None
+        if _peek is not None else None
     )
     return {
         "page_id": page_id,

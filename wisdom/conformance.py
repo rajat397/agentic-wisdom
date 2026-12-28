@@ -68,16 +68,46 @@ def _mapped_integrity_problems(tests_dir, mapped_names):
         except Exception:
             continue  # unreadable files already reported by test_names
         _seen = {}
-        for _node in _tree.body:
-            if isinstance(_node, (_ast.FunctionDef, _ast.AsyncFunctionDef)) \
-                    and _node.name in mapped_names:
-                _seen.setdefault(_node.name, []).append(_node)
+        _TRY_TYPES = tuple(
+            _t for _t in (getattr(_ast, "Try", None),
+                          getattr(_ast, "TryStar", None)) if _t)
+
+        def _collect(_stmts):
+            for _node in _stmts:
+                if isinstance(_node, (_ast.FunctionDef,
+                                      _ast.AsyncFunctionDef)):
+                    if _node.name in mapped_names:
+                        _seen.setdefault(_node.name, []).append(_node)
+                elif isinstance(_node, _ast.If):
+                    _collect(_node.body)
+                    _collect(_node.orelse)
+                elif isinstance(_node, _TRY_TYPES):
+                    _collect(_node.body)
+                    for _h in _node.handlers:
+                        _collect(_h.body)
+                    _collect(_node.orelse)
+                    _collect(_node.finalbody)
+
+        _collect(_tree.body)
+
+        def _own_assert(_fn):
+            _stack = list(_fn.body)
+            while _stack:
+                _n = _stack.pop()
+                if isinstance(_n, _ast.Assert):
+                    return True
+                if isinstance(_n, (_ast.FunctionDef,
+                                   _ast.AsyncFunctionDef, _ast.ClassDef,
+                                   _ast.Lambda)):
+                    continue
+                _stack.extend(_ast.iter_child_nodes(_n))
+            return False
+
         for _name, _defs in _seen.items():
             if len(_defs) > 1:
                 problems.append(
                     f"duplicate test def {_name} in {path.name}")
-            if not any(isinstance(_n, _ast.Assert)
-                       for _d in _defs for _n in _ast.walk(_d)):
+            if not any(_own_assert(_d) for _d in _defs):
                 problems.append(f"hollow test {_name} in {path.name} (no assert)")
     return problems
 

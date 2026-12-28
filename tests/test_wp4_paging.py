@@ -784,6 +784,27 @@ def test_rank_candidates_limit_matches_unlimited_order():
                    _cand("sha256:b", 60.0, _b), _cand("sha256:z", 0.0, _z)]
     _limited = [c["did"] for c, _ in rank_candidates(_mk(), {}, {}, limit=1)[0]]
     _unlimited = [c["did"] for c, _ in rank_candidates(_mk(), {}, {})[0]]
-    assert _limited == _unlimited
-    _scores = [c["final_score"] for c, _ in rank_candidates(_mk(), {}, {})[0]]
+    assert _limited == _unlimited == ["sha256:s", "sha256:b",
+                                      "sha256:a", "sha256:z"]
+    _ranked = rank_candidates(_mk(), {}, {})[0]
+    _scores = [c["final_score"] for c, _ in _ranked]
     assert _scores == sorted(_scores, reverse=True)
+    assert _ranked[2][0]["final_score"] == 0.490909
+    assert _ranked[1][0]["final_score"] == 0.6
+
+
+def test_rank_candidates_iter_lazy_prefix_fast():
+    """Lazy greedy prefix of a 2000-match set is fast (R169 F4)."""
+    import time
+
+    from wisdom.paging import rank_candidates_iter
+
+    _mk = [({"did": f"sha256:{_i:064x}", "score": float(2000 - _i),
+             "trust": "user",
+             "delivered": f"memory token{_i % 50} fact number {_i}",
+             "fresh": {"state": "fresh"}}, "wisdom") for _i in range(2000)]
+    _gen, _state = rank_candidates_iter(_mk, {}, {})
+    _t0 = time.time()
+    _first = [next(_gen)[0]["did"] for _ in range(8)]
+    assert time.time() - _t0 < 1.0
+    assert len(set(_first)) == 8

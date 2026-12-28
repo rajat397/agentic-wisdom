@@ -131,70 +131,80 @@ def authority_for(trust, freshness_state, *, rung=None, conflicted=False,
     return {"verdict": "rely", "reason_codes": [], "may_rely": True}
 
 
-def rank_candidates(deliverable, eff, conflicts, limit=None):
+def rank_candidates_iter(deliverable, eff, conflicts):
+    """Lazy greedy ranking (R169 F4): yields (candidate, rung) in exact
+    greedy order; state["deduped"] counts near-dup hits as generated.
+    Callers that only need a prefix pay only for that prefix."""
     # Spec 10.3/10.4: greedy selection by final score (relevance_norm x
     # weights - dup penalty), datom-id tie-break; near-duplicates at
     # Jaccard >= 0.9 collapse unless opposite sides of a conflict.
-    # Greedy runs to completion regardless of `limit` (R168 F1): a
-    # base-score-ordered tail contradicted the reported final scores
-    # on resumed pages. Redundancy is maintained incrementally against
-    # the growing selected set.
-    if not deliverable:
-        return [], 0
-    lo = min(c["score"] for c, _ in deliverable)
-    hi = max(c["score"] for c, _ in deliverable)
-    def rel(c):
-        return 1.0 if hi == lo else (c["score"] - lo) / (hi - lo)
-    def base_final(c, rung):
-        return (rel(c) * _W_RUNG.get(rung, 0.4)
-                * _W_TRUST.get(eff.get(c["did"], c["trust"]), 0.5)
-                * _W_FRESH.get(c["fresh"]["state"], 0.5))
-    remaining = list(deliverable)
-    _sh_cache = {}
-    _red = {}
-    _hit = set()
-    selected = []  # (did, shingles, other_datom_ids)
-    ranked, deduped = [], 0
-    while remaining:
-        best = None
-        for i, (c, rung) in enumerate(remaining):
-            if c["did"] in _hit:
-                continue
-            final = base_final(c, rung) - _W_DUP * _red.get(c["did"], 0.0)
-            key = (-final, c["did"])
-            if best is None or key < best[0]:
-                best = (key, i, final, _red.get(c["did"], 0.0))
-        if best is None:
-            break
-        _, bi, bfinal, bred = best
-        bc, brung = remaining.pop(bi)
-        if bc["did"] not in _sh_cache:
-            _sh_cache[bc["did"]] = shingles(bc["delivered"])
-        bc["final_score"] = round(bfinal, 6)
-        bc["redundancy"] = bred
-        ranked.append((bc, brung))
-        _bc_others = conflicts.get(bc["did"], {}).get("other_datom_ids") or []
-        selected.append((bc["did"], _sh_cache[bc["did"]], _bc_others))
-        # Incremental redundancy/dedupe update against the new selection only.
-        _bsh = _sh_cache[bc["did"]]
-        _still = []
-        for c, rung in remaining:
-            if c["did"] in _hit:
-                continue
-            if c["did"] not in _sh_cache:
-                _sh_cache[c["did"]] = shingles(c["delivered"])
-            _j = jaccard(_sh_cache[c["did"]], _bsh)
-            if _j > _red.get(c["did"], 0.0):
-                _red[c["did"]] = _j
-            _opp = (c["did"] in _bc_others or bc["did"] in
-                    (conflicts.get(c["did"], {}).get("other_datom_ids") or []))
-            if _j >= 0.9 and not _opp:
-                _hit.add(c["did"])
-                deduped += 1
-                continue
-            _still.append((c, rung))
-        remaining = _still
-    return ranked, deduped
+    # Redundancy is maintained incrementally against the growing
+    # selected set.
+    _state = {"deduped": 0}
+
+    def _gen():
+        if not deliverable:
+            return
+        lo = min(c["score"] for c, _ in deliverable)
+        hi = max(c["score"] for c, _ in deliverable)
+
+        def rel(c):
+            return 1.0 if hi == lo else (c["score"] - lo) / (hi - lo)
+
+        def base_final(c, rung):
+            return (rel(c) * _W_RUNG.get(rung, 0.4)
+                    * _W_TRUST.get(eff.get(c["did"], c["trust"]), 0.5)
+                    * _W_FRESH.get(c["fresh"]["state"], 0.5))
+
+        remaining = list(deliverable)
+        _sh_cache = {}
+        _red = {}
+        _hit = set()
+        while remaining:
+            best = None
+            for i, (c, rung) in enumerate(remaining):
+                if c["did"] in _hit:
+                    continue
+                final = base_final(c, rung) - _W_DUP * _red.get(c["did"], 0.0)
+                key = (-final, c["did"])
+                if best is None or key < best[0]:
+                    best = (key, i, final, _red.get(c["did"], 0.0))
+            if best is None:
+                break
+            _, bi, bfinal, bred = best
+            bc, brung = remaining.pop(bi)
+            if bc["did"] not in _sh_cache:
+                _sh_cache[bc["did"]] = shingles(bc["delivered"])
+            bc["final_score"] = round(bfinal, 6)
+            bc["redundancy"] = bred
+            yield (bc, brung)
+            _bc_others = conflicts.get(bc["did"], {}).get("other_datom_ids") or []
+            _bsh = _sh_cache[bc["did"]]
+            _still = []
+            for c, rung in remaining:
+                if c["did"] in _hit:
+                    continue
+                if c["did"] not in _sh_cache:
+                    _sh_cache[c["did"]] = shingles(c["delivered"])
+                _j = jaccard(_sh_cache[c["did"]], _bsh)
+                if _j > _red.get(c["did"], 0.0):
+                    _red[c["did"]] = _j
+                _opp = (c["did"] in _bc_others or bc["did"] in
+                        (conflicts.get(c["did"], {}).get("other_datom_ids") or []))
+                if _j >= 0.9 and not _opp:
+                    _hit.add(c["did"])
+                    _state["deduped"] += 1
+                    continue
+                _still.append((c, rung))
+            remaining = _still
+
+    return _gen(), _state
+
+
+def rank_candidates(deliverable, eff, conflicts, limit=None):
+    """Eager wrapper: full greedy order (limit retained for compat)."""
+    _gen, _state = rank_candidates_iter(deliverable, eff, conflicts)
+    return list(_gen), _state["deduped"]
 
 
 def encode_cursor(secret, payload):

@@ -183,9 +183,11 @@ def run_scenario(scenario, project_dir, now=None, session="session:bench",
                 _trust = _decode_text(_row[1], "trust")
             except WisdomError as err:
                 raise ValueError(str(err)) from err
+            if _c.get("trust") != _trust:
+                raise ValueError("baseline trust column/content mismatch")
             if freshness_of(_c.get("valid_from"), _c.get("valid_to"), now)["state"] in ("stale", "expired"):
                 base_stale += 1
-            if _trust == "untrusted":
+            if _c.get("trust") == "untrusted":
                 base_untrusted += 1
 
         stale_reliable = sum(

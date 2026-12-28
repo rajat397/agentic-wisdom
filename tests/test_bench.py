@@ -137,3 +137,40 @@ def test_bench_baseline_fts_not_substring(project, tmp_path):
     _r3 = run_scenario(_scen("port", "port item here"),
                        tmp_path / "p3", now=NOW)
     assert _r3["baseline"]["delivered"] == 1
+
+
+def test_bench_baseline_trust_column_mismatch_raises(project, tmp_path, monkeypatch):
+    """Recount binds trust column<->content (R169 F2)."""
+    import pytest
+
+    from wisdom.bench import run_scenario
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    _p2 = tmp_path / "ptamper"
+    _log = TxLog.open(_p2)
+    checkpoint(_log, {
+        "protocol_version": "0.1", "idempotency_key": "tamper-001-obs",
+        "project_id": "project:bench", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "tool_output",
+        "observations": [{"e": "fact:t", "a": "wisdom.fact.claim",
+                          "v": "port tamper item"}]}, now=NOW)
+    _log.close()
+    import wisdom.bench.metrics as _metrics
+
+    _real_bd = _metrics.baseline_deliveries
+
+    def _flip_then_bd(log, queries):
+        _ids = _real_bd(log, queries)
+        log.conn.execute("DROP TRIGGER IF EXISTS datom_no_update")
+        log.conn.execute("UPDATE datom SET trust='user'")
+        log.conn.commit()
+        return _ids
+
+    monkeypatch.setattr(_metrics, "baseline_deliveries", _flip_then_bd)
+    _scen = {"name": "tamper", "steps": [
+        {"recall": {"query": "port", "tier": "on_demand",
+                    "budget": {"max_tokens": 500, "max_items": 10}}}]}
+    with pytest.raises(ValueError, match="trust"):
+        run_scenario(_scen, _p2, now=NOW)
