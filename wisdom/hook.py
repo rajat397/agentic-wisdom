@@ -16,7 +16,7 @@ from .canonical import canonical_bytes
 from .ops import checkpoint, recall, record_exposure
 from .paging import QUOTE_PREFIX
 from .txlog import TxLog, normalize_now
-from .errors import INVALID_REQUEST, WisdomError
+from .errors import INVALID_REQUEST, STORAGE, WisdomError
 
 # Events where stdout becomes context for the model.
 _INJECT = {"UserPromptSubmit", "SessionStart"}
@@ -72,14 +72,21 @@ def handle(harness, event, doc, now=None):
         except UnicodeEncodeError as err:
             raise WisdomError(INVALID_REQUEST,
                               "session_id must be UTF-8 encodable") from err
-    cwd = doc.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    try:
+        cwd = doc.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    except OSError as err:
+        raise WisdomError(STORAGE, f"cwd unavailable: {err}") from err
     try:
         root = Path(cwd).resolve()
     except RuntimeError as err:
         raise WisdomError(STORAGE, f"cwd resolve failed: {err}") from err
     _wdir = root / ".wisdom"
     if _wdir.is_symlink():
-        _wdir.unlink()  # planted .wisdom link: replace, never follow (R86 F4)
+        try:
+            _wdir.unlink()  # planted .wisdom link: replace, never follow (R86 F4)
+        except OSError as err:
+            raise WisdomError(
+                STORAGE, f"store dir unlink failed: {err}") from err
     if not _wdir.exists():
         return ""
     session = doc.get("session_id") or "session:unknown"

@@ -388,8 +388,11 @@ def load_scenario_jsonl(path):
     for line in _scenario_text.splitlines():
         if not line.strip():
             continue
-        obj = json.loads(line, parse_constant=_reject_constant,
-                         parse_float=_strict_float)
+        try:
+            obj = json.loads(line, parse_constant=_reject_constant,
+                             parse_float=_strict_float)
+        except (ValueError, TypeError, RecursionError) as err:
+            raise ValueError(f"scenario line invalid: {err}") from err
         if not isinstance(obj, dict):
             raise ValueError(
                 f"scenario line must be a JSON object: {line[:80]!r}")

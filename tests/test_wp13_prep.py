@@ -11920,3 +11920,77 @@ def test_ingest_resolve_loop_storage(project, tmp_path):
         ingest(log, str(tmp_path / "x.db"), project_dir=str(_a))
     assert ei.value.code == "WISDOM_E_STORAGE"
     log.close()
+
+
+def test_hook_resolve_loop_storage(tmp_path):
+    """Symlink-loop cwd: typed STORAGE from handle() (R100 F3)."""
+    import pytest
+
+    from wisdom import hook
+    from wisdom.errors import WisdomError
+
+    _a = tmp_path / "loop-a"
+    _b = tmp_path / "loop-b"
+    _a.symlink_to(_b, target_is_directory=True)
+    _b.symlink_to(_a, target_is_directory=True)
+    with pytest.raises(WisdomError) as ei:
+        hook.handle("opencode", "SessionStart",
+                    {"cwd": str(_a), "session_id": "s1"})
+    assert ei.value.code == "WISDOM_E_STORAGE"
+
+
+def test_bench_deep_nesting_valueerror(tmp_path):
+    """Deeply nested scenario line: ValueError family (R100 F2)."""
+    import pytest
+
+    from wisdom.bench.metrics import load_scenario_jsonl
+
+    _f = tmp_path / "deep.jsonl"
+    _f.write_text("[" * 100000 + "\n")
+    with pytest.raises(ValueError):
+        load_scenario_jsonl(str(_f))
+
+
+def test_keys_create_cleanup_on_write_failure(project, monkeypatch):
+    """fsync failure during create: partial key unlinked (R100 F4)."""
+    import os as _os
+
+    import pytest
+
+    import wisdom.keys as _keys
+
+    def _boom(_fd):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(_os, "fsync", _boom)
+    with pytest.raises(ValueError):
+        _keys.load_or_create_master(str(project))
+    assert not (project / ".wisdom" / "keys" / "master.key").exists()
+    monkeypatch.undo()
+    _master = _keys.load_or_create_master(str(project))
+    assert len(_master) == 32
+
+
+def test_profiles_remove_read_split(project, tmp_path):
+    """Chmod-000 profile.json: STORAGE; corrupt JSON: quiet False (R100 F5)."""
+    import os as _os
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.profiles import install_profile, remove_profile
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    install_profile(str(project), "wisdom-min")
+    log.close()
+    _dest = project / ".wisdom" / "profile.json"
+    _os.chmod(_dest, 0o000)
+    try:
+        with pytest.raises(WisdomError) as ei:
+            remove_profile(str(project), "wisdom-min")
+        assert ei.value.code == "WISDOM_E_STORAGE"
+    finally:
+        _os.chmod(_dest, 0o644)
+    _dest.write_text("{corrupt json")
+    assert remove_profile(str(project), "wisdom-min") is False
