@@ -371,6 +371,42 @@ def test_ts_adapter_argv_accepted_by_cli_parsers():
     for _m in ("splice", "push", "pop", "shift", "unshift", "sort",
                "reverse"):
         assert f"ids.{_m}(" not in _rec_seg
+    # Live-expression pins (R137 F1): wired expressions, not substrings.
+    assert r'text.split(/\r\n|\r|\n|\u2028|\u2029|\u0085/).join("\n" + QUOTE_PREFIX)' in _dem_seg
+    assert "text = text.slice(0, -1)" in _tool_seg
+    assert _tool_seg.count("text.slice(0, -1)") == 1
+    assert _tool_seg.count("text.charCodeAt(text.length - 1)") == 1
+    _ck_seg = _src[_src.index("function checkpoint("):
+                   _src.index("export const WisdomOpencode")]
+    assert _ck_seg.count("return") == 2
+    assert "return true" not in _ck_seg
+    assert _ck_seg.index("const _res = call") < \
+        _ck_seg.index('return _res?.status === "ok"')
+    # Compacting adjacency + _ok census (R137 F2).
+    assert re.search(
+        r'const _ok = checkpoint\(directory, input\.sessionID, "pre_compact"\)'
+        r'\s*output\.context\.push\(_ok\s*\?\s*"wisdom: task state was checkpointed[^"]*"'
+        r'\s*:\s*"wisdom: checkpoint of task state before compaction FAILED',
+        _comp_seg, re.S)
+    assert len(re.findall(r"\b_ok\b", _comp_seg)) == 2
+    # Param-token censuses (R137 F3) + ids.length guard (R137 F3/F4).
+    assert len(re.findall(r"\bdirectory\b", _call_seg)) == 3
+    assert len(re.findall(r"\bsessionID\b", _call_seg)) == 2
+    assert len(re.findall(r"\bop\b", _call_seg)) == 5
+    assert "if (!ids.length) return" in _rec_seg
+    assert not re.search(r"ids\.length\s*(\+\+|--|=[^=])", _rec_seg)
+    # primeBrief guards + handler call-sites (R137 F4).
+    _pb_seg = _src[_src.index("function primeBrief"):
+                   _src.index("function checkpoint(")]
+    assert "if (!page) return" in _pb_seg
+    assert "!items.length && !allowEmpty" in _pb_seg
+    assert _pb_seg.index("if (!page) return") < _pb_seg.index("briefs.set")
+    assert _pb_seg.count("demarcate(i.text)") == 1
+    _tb_seg = _src[_src.index('"tool.execute.before"'):
+                   _src.index('"tool.execute.after"')]
+    assert _tb_seg.count("demarcate(i.text)") == 1
+    assert 'primeBrief(directory, info.id, info.title ?? "", false)' in _src
+    assert _src.count("recordExposure(directory, sessionID, brief.ids)") == 1
     _parser_obj.parse_args(
         ["record-exposure", "--project", "/tmp/proj",
          "--session", "session:t", "--datom", "datom:x"])
