@@ -46,12 +46,24 @@ def handle(harness, event, doc, now=None):
     now = normalize_now(now)  # entry validation before any open/no-op return
     if not isinstance(doc, dict):
         raise WisdomError(INVALID_REQUEST, "doc must be an object")
-    if doc.get("cwd") is not None \
-            and not isinstance(doc.get("cwd"), (str, os.PathLike)):
-        raise WisdomError(INVALID_REQUEST, "cwd must be a path")
-    if isinstance(doc.get("cwd"), (str, os.PathLike)):
+    _cwd_norm = None
+    if doc.get("cwd") is not None:
         try:
-            str(doc["cwd"]).encode("utf-8")
+            _fs = os.fspath(doc["cwd"])
+        except TypeError as err:
+            raise WisdomError(INVALID_REQUEST, "cwd must be a path") from err
+        if isinstance(_fs, bytes):
+            try:
+                _cwd_norm = _fs.decode("utf-8")
+            except UnicodeDecodeError as err:
+                raise WisdomError(
+                    INVALID_REQUEST, "cwd must be UTF-8 encodable") from err
+        elif isinstance(_fs, str):
+            _cwd_norm = _fs
+        else:
+            raise WisdomError(INVALID_REQUEST, "cwd must be a path")
+        try:
+            _cwd_norm.encode("utf-8")
         except UnicodeEncodeError as err:
             raise WisdomError(INVALID_REQUEST,
                               "cwd must be UTF-8 encodable") from err
@@ -73,7 +85,7 @@ def handle(harness, event, doc, now=None):
             raise WisdomError(INVALID_REQUEST,
                               "session_id must be UTF-8 encodable") from err
     try:
-        cwd = doc.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+        cwd = _cwd_norm or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     except OSError as err:
         raise WisdomError(STORAGE, f"cwd unavailable: {err}") from err
     if "\x00" in str(cwd):

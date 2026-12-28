@@ -43,10 +43,17 @@ def projections(project_dir):
         raise ValueError(f".wisdom stat failed: {_err}") from _err
     if _wis_link:
         raise ValueError("refusing symlinked .wisdom source directory")
-    if not db.is_file():
+    try:
+        _db_isfile = db.is_file()
+    except OSError as _err:
+        raise ValueError(f"db stat failed: {_err}") from _err
+    if not _db_isfile:
         raise FileNotFoundError(f"no wisdom log at {project_dir}")
     # Symlinked db: wal/keys resolve beside the TARGET (R13 F1 secondary).
-    real_db = db.resolve() if db.is_symlink() else db
+    try:
+        real_db = db.resolve() if db.is_symlink() else db
+    except (OSError, RuntimeError) as _err:
+        raise ValueError(f"db resolve failed: {_err}") from _err
     with tempfile.TemporaryDirectory() as td:
         copy_root = Path(td) / "proj"
         # Minimal copy scope (R13 F3): db + wal + master key only. Blobs,
@@ -71,7 +78,11 @@ def projections(project_dir):
         # Master key lives beside the PROJECT (link side), matching
         # TxLog/keys.py — not beside a symlinked db target (R14 F3).
         master = db.parent / "keys" / "master.key"
-        if master.is_file():
+        try:
+            _master_isfile = master.is_file()
+        except OSError as _err:
+            raise ValueError(f"master stat failed: {_err}") from _err
+        if _master_isfile:
             (dest_dir / "keys").mkdir(parents=True, exist_ok=True)
             shutil.copy2(master, dest_dir / "keys" / "master.key")
         log = TxLog.open(copy_root)

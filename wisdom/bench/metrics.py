@@ -304,8 +304,14 @@ def portability_fidelity(dir_a, dir_b):
         for r in pa.values():
             refs |= _blob_refs(r["v"])
         blob_dir = Path(dir_b) / ".wisdom" / "blobs" / "sha256"
-        avail = {"present": sum(1 for h in refs if (blob_dir / h).exists()),
-                 "missing": sum(1 for h in refs if not (blob_dir / h).exists())}
+        def _blob_exists(_h):
+            try:
+                return (blob_dir / _h).exists()
+            except OSError as _err:
+                raise ValueError(f"blob stat failed: {_err}") from _err
+
+        avail = {"present": sum(1 for h in refs if _blob_exists(h)),
+                 "missing": sum(1 for h in refs if not _blob_exists(h))}
         env = metric_envelope(
             "M6-PF", len(preserved) / len(pa) if pa else 0.0,
             k=len(preserved), n=len(pa),

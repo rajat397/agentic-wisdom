@@ -66,10 +66,14 @@ def load_profile(name):
         raise WisdomError(INVALID_REQUEST, f"invalid profile name {_safe_repr(name)}")
     path = PROFILES_DIR / f"{name}.json"
     try:
-        _path_exists = path.exists()
+        _pmode = path.lstat().st_mode
+    except FileNotFoundError:
+        _pmode = None
     except OSError as err:
         raise WisdomError(STORAGE, f"profile stat failed: {err}") from err
-    if not _path_exists:
+    if _pmode is not None and not stat.S_ISREG(_pmode):
+        raise WisdomError(INVALID_REQUEST, f"profile {name} is not a regular file")
+    if _pmode is None:
         raise WisdomError(INVALID_REQUEST, f"unknown profile {_safe_repr(name)}")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))

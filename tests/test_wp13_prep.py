@@ -12237,40 +12237,6 @@ def test_cli_expanduser_runtime_typed(project, monkeypatch, capsys):
     assert _json.loads(out)["error"]["code"] == "WISDOM_E_STORAGE"
 
 
-def test_export_dest_entry_eacces_storage(project, tmp_path):
-    """0444 dest sha256 with stale entry: typed STORAGE (R104 F1)."""
-    import os as _os
-
-    import pytest
-
-    from wisdom.errors import WisdomError
-    from wisdom.ops import checkpoint
-    from wisdom.portability import export_log
-    from wisdom.txlog import TxLog
-
-    log = TxLog.open(project)
-    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
-                     "channel": "user_message",
-                     "observations": [{"e": "fact:x",
-                                       "a": "wisdom.fact.claim",
-                                       "v": "export fact"}]}, now=NOW)
-    out = tmp_path / "out"
-    export_log(log, str(out))
-    log.close()
-    _dest = out / "blobs" / "sha256"
-    _dest.mkdir(parents=True, exist_ok=True)
-    (_dest / ("ef" * 32)).write_bytes(b"stale")
-    _os.chmod(_dest, 0o444)
-    try:
-        log = TxLog.open(project)
-        with pytest.raises(WisdomError) as ei:
-            export_log(log, str(out))
-        assert ei.value.code == "WISDOM_E_STORAGE"
-        log.close()
-    finally:
-        _os.chmod(_dest, 0o755)
-
-
 def test_load_profile_eacces_storage(tmp_path):
     """chmod-000 profiles dir: load_profile -> STORAGE (R104 F2)."""
     import os as _os
@@ -12356,6 +12322,8 @@ def test_export_dest_entry_eacces_storage(project, tmp_path):
                                        "v": "export fact"}]}, now=NOW)
     out = tmp_path / "out"
     export_log(log, str(out))
+    _prior_log = (out / "log.jsonl").read_bytes()
+    _prior_manifest = (out / "manifest.json").read_bytes()
     log.close()
     _dest = out / "blobs" / "sha256"
     _dest.mkdir(parents=True, exist_ok=True)
@@ -12367,5 +12335,60 @@ def test_export_dest_entry_eacces_storage(project, tmp_path):
             export_log(log, str(out))
         assert ei.value.code == "WISDOM_E_STORAGE"
         log.close()
+        assert (out / "log.jsonl").read_bytes() == _prior_log
+        assert (out / "manifest.json").read_bytes() == _prior_manifest
     finally:
         _os.chmod(_dest, 0o755)
+
+
+def test_load_profile_fifo_typed(tmp_path, monkeypatch):
+    """FIFO profile file: typed error, no hang (R105 F3)."""
+    import os as _os
+    import threading
+
+    import pytest
+
+    import wisdom.profiles as _profiles
+    from wisdom.errors import WisdomError
+
+    _dir = tmp_path / "profiles"
+    _dir.mkdir()
+    _os.mkfifo(_dir / "wisdom-min.json")
+    monkeypatch.setattr(_profiles, "PROFILES_DIR", _dir)
+    _done = []
+
+    def _call():
+        try:
+            _profiles.load_profile("wisdom-min")
+            _done.append("ok")
+        except WisdomError as _e:
+            _done.append(_e.code)
+        except Exception as _e:  # noqa: BLE001
+            _done.append(type(_e).__name__)
+
+    _t = threading.Thread(target=_call, daemon=True)
+    _t.start()
+    _t.join(timeout=10)
+    assert not _t.is_alive()
+    assert _done and _done[0] != "ok"
+
+
+def test_hook_custom_pathlike_typed():
+    """Custom PathLike returning int/bytes-NUL: typed WisdomError (R105 F7)."""
+    import pytest
+
+    from wisdom import hook
+    from wisdom.errors import WisdomError
+
+    class _Bad:
+        def __fspath__(self):
+            return 123
+
+    class _BytesNul:
+        def __fspath__(self):
+            return b"/tmp/a\x00b"
+
+    for _bad in (_Bad(), _BytesNul()):
+        with pytest.raises(WisdomError):
+            hook.handle("opencode", "SessionStart",
+                        {"cwd": _bad, "session_id": "s"})

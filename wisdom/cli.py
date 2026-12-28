@@ -314,6 +314,9 @@ def main(argv=None):
                         _dest.unlink()
                         _out({"status": "ok", "harness": "opencode",
                               "dest": str(_dest), "removed": True})
+            except ValueError as err:
+                raise WisdomError(
+                    INVALID_REQUEST, f"adapter dest invalid: {err}") from err
             except OSError as err:
                 raise WisdomError(STORAGE, f"adapter {args.adapter_action} failed: {err}") from err
             return 0
