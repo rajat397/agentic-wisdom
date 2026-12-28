@@ -101,3 +101,35 @@ def test_append_dedupe_blob_id_storage_class(project):
         "SELECT count(*) FROM datom").fetchone()[0] == _before
     assert log.head() == _head
     log.close()
+
+
+def test_append_dedupe_null_id_storage_class(project):
+    """NULL datom.id row: append STORAGEs, never reinserts (R148 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+
+    log = TxLog.open(project)
+    _d = _datom("one")
+    _r1 = log.append(op="checkpoint", writer_session_id="s1",
+                     datoms=[_d], now=FIXED_NOW)
+    _did = _r1["datom_ids"][0]
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE datom SET id=NULL WHERE id=?", (_did,))
+    log.conn.execute(
+        "DELETE FROM fts_doc WHERE datom_id=?", (_did,))
+    log.conn.commit()
+    _before = log.conn.execute("SELECT count(*) FROM datom").fetchone()[0]
+    _head = log.head()
+    with pytest.raises(WisdomError) as ei:
+        log.append(op="checkpoint", writer_session_id="s1",
+                   datoms=[_d], now=FIXED_NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    assert log.conn.execute(
+        "SELECT count(*) FROM datom").fetchone()[0] == _before
+    assert log.head() == _head
+    log.close()

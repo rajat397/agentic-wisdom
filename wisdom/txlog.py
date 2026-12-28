@@ -485,7 +485,9 @@ class TxLog:
 
     def destroy_key(self, did):
         """Destroy one value's wrapped key (shred/redact key material)."""
-        self.conn.execute("DELETE FROM datom_keys WHERE datom_id = ?", (did,))
+        self.conn.execute(
+            "DELETE FROM datom_keys"
+            " WHERE CAST(datom_id AS BLOB) = CAST(? AS BLOB)", (did,))
         self.conn.commit()
         if hasattr(self, "_key_cache"):
             self._key_cache.pop(did, None)
@@ -1179,6 +1181,14 @@ class TxLog:
                     return _stored
             # A datom id already in the log makes the append a no-op: identity is
             # content-addressed, so there is nothing new to record.
+            # Rowid-table TEXT PKs admit NULL ids (no NOT NULL historically);
+            # a NULL-id row is invisible to the CAST-equality probe below,
+            # so probe for the class explicitly (R148 F2).
+            if self.conn.execute(
+                    "SELECT 1 FROM datom WHERE typeof(id) = 'null'"
+                    " LIMIT 1").fetchone():
+                raise WisdomError(
+                    STORAGE, "corrupt datom id storage class")
             existing = {}
             for did in ids:
                 row = self.conn.execute(
@@ -1292,7 +1302,9 @@ class TxLog:
                 # Key destruction rides the tombstone transaction: crash
                 # before commit rolls both back (WP5b review F4).
                 self.conn.execute(
-                    "DELETE FROM datom_keys WHERE datom_id = ?", (_dk,))
+                    "DELETE FROM datom_keys"
+                    " WHERE CAST(datom_id AS BLOB) = CAST(? AS BLOB)",
+                    (_dk,))
                 if hasattr(self, "_key_cache"):
                     self._key_cache.pop(_dk, None)
             self.conn.execute(

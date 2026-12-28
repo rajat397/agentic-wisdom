@@ -355,3 +355,31 @@ def test_forget_shared_blob_survives_blob_id_sibling(project):
     assert ei.value.code == "WISDOM_E_STORAGE"
     assert (_bdir / _hh).exists()
     log.close()
+
+
+def test_forget_blob_datom_keys_remnant_destroyed(project):
+    """BLOB datom_keys row is deleted by redact, not retained (R148 F1)."""
+    from wisdom.ops import forget
+
+    log = TxLog.open(project)
+    _seed(log)
+    _tid = log.conn.execute(
+        "SELECT id FROM datom WHERE op='assert' LIMIT 1").fetchone()[0]
+    log.conn.execute(
+        "UPDATE datom_keys SET datom_id=CAST(datom_id AS BLOB)"
+        " WHERE datom_id=?", (_tid,))
+    log.conn.commit()
+    _res = forget(log, {
+        "protocol_version": "0.1", "idempotency_key": "meas-keyblob-01",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "mode": "redact", "reason_code": "user_request",
+        "authorization": {"principal": "user:o", "role": "owner"},
+        "selectors": {"datom_ids": [_tid]}}, now=NOW)
+    assert _res["status"] == "ok"
+    _left = log.conn.execute(
+        "SELECT count(*) FROM datom_keys"
+        " WHERE CAST(datom_id AS BLOB) = CAST(? AS BLOB)",
+        (_tid,)).fetchone()[0]
+    assert _left == 0
+    log.close()
