@@ -1676,7 +1676,7 @@ def record_exposure(log, session_id, datom_ids):
     count as exposed (8.7/16.1 assignment != exposure)."""
     _gate_record_args(session_id, datom_ids)
     updated = 0
-    for did in datom_ids:
+    for did in list(dict.fromkeys(datom_ids)):
         cur = log.conn.execute(
             "UPDATE delivery_audit SET exposed = 1 WHERE session_id = ?"
             " AND datom_id = ? AND (verdict IS NULL OR verdict != 'deny')",

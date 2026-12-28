@@ -261,3 +261,15 @@ def test_measure_shredded_rung_no_crash(project):
     }, now=NOW)
     m = measure(log)
     assert isinstance(m["rungs"], dict)
+
+
+def test_record_exposure_duplicate_ids_count_once(project):
+    """Duplicate ids in one call count once (R131 F2)."""
+    log = TxLog.open(project)
+    _seed(log)
+    recall(log, _recall_req(), now=NOW)
+    rows = _audit(log)
+    assert len(rows) == 1
+    out = record_exposure(log, "session:test", [rows[0][0], rows[0][0]])
+    assert out["exposed"] == 1
+    log.close()

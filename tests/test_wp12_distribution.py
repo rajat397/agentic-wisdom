@@ -249,3 +249,26 @@ def test_installed_wheel_adapter_install_works(built_wheel, tmp_path):
         cwd=str(tmp_path))
     assert r.returncode == 0, r.stdout + r.stderr
     assert "WisdomOpencode" in dest.read_text()
+
+
+def test_ts_adapter_argv_accepted_by_cli_parsers():
+    """Every argv shape the TS call() emits parses in cli.py (R131 F1/F3)."""
+    import re
+    from pathlib import Path as _P
+
+    from wisdom.cli import _parser
+
+    _src = (_P(__file__).resolve().parent.parent
+            / "adapters" / "opencode" / "wisdom-opencode.ts").read_text()
+    assert 'op === "measure"' in _src
+    assert "0xd800" in _src and "0xdbff" in _src
+    _ops = sorted(set(re.findall(r'call\(directory, "(\w+)"', _src)))
+    assert {"measure", "recall", "checkpoint"} <= set(_ops)
+    _parser_obj = _parser()
+    for _op in _ops:
+        if _op == "measure":
+            _argv = [_op, "--project", "/tmp/proj"]
+        else:
+            _argv = [_op, "--project", "/tmp/proj",
+                     "--session", "session:t", "--json"]
+        _parser_obj.parse_args(_argv)  # SystemExit here = argv drift

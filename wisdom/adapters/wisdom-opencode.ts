@@ -66,9 +66,13 @@ function log(line: string) {
 
 function call(directory: string, op: string, sessionID: string, request: unknown): any {
   try {
+    // The measure subparser accepts no --session/--json (R131 F1).
+    const args = op === "measure"
+      ? [op, "--project", directory]
+      : [op, "--project", directory, "--session", sessionID, "--json"]
     const out = execFileSync(
       CLI,
-      [op, "--project", directory, "--session", sessionID, "--json"],
+      args,
       {
         input: JSON.stringify(request),
         timeout: TIMEOUT_MS,
@@ -275,7 +279,11 @@ export const WisdomOpencode: Plugin = async ({ directory }) => {
         const rawOut = output?.output
         const raw = typeof rawOut === "string" ? rawOut : JSON.stringify(rawOut ?? output ?? "")
         if (!raw.trim()) return
-        const text = raw.trim().slice(0, 10000)
+        let text = raw.trim().slice(0, 10000)
+        // Never split a surrogate pair: a trailing lone high surrogate
+        // would be rejected by the Python checkpoint gate (R131 F3).
+        const _lc = text.charCodeAt(text.length - 1)
+        if (_lc >= 0xd800 && _lc <= 0xdbff) text = text.slice(0, -1)
         checkpoint(directory, input.sessionID, "tool_output", "tool_output", [
           {
             e: `tool:${input.sessionID}:${input.callID ?? "x"}`,
