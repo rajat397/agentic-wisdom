@@ -2912,12 +2912,10 @@ def forget(log, req, now=None):
             if len(_raw) < 8:
                 continue  # too short to be a distinctive canary substring
             _needle = _raw[:40]
-            _esc = (_needle.replace("\\", "\\\\")
-                    .replace("%", "\\%").replace("_", "\\_"))
             _hits = [_decode_text(r[0], "fts datom_id") for r in log.conn.execute(
                 "SELECT CAST(datom_id AS BLOB) FROM fts_doc"
-                " WHERE text LIKE ? ESCAPE '\\'",
-                (f"%{_esc}%",))]
+                " WHERE instr(CAST(text AS BLOB), CAST(? AS BLOB)) > 0",
+                (_needle,))]
             for _hid in _hits:
                 if _hid in ids:
                     continue  # the erased rows themselves (fts_absent covers)

@@ -338,7 +338,35 @@ def test_record_outcome_blob_exposed_counts(project):
     log.conn.execute(
         "UPDATE delivery_audit SET exposed=CAST(exposed AS BLOB)")
     log.conn.commit()
-    assert measure(log)["exposed_total"] == 1
+    _m = measure(log)
+    assert _m["exposed_total"] == 1
+    _tok = log.conn.execute(
+        "SELECT sum(tokens) FROM delivery_audit").fetchone()[0]
+    assert sum(_m["tokens_exposed_by_tier"].values()) == _tok
+    out = record_outcome(log, "session:test", [tid], decision_id, "changed")
+    assert out["updated"] == 1
+    log.close()
+
+
+def test_record_outcome_blob_session_datom_counts(project):
+    """BLOB session/datom ids still link outcome (R145 F2b)."""
+    log = TxLog.open(project)
+    tid = _seed(log)
+    recall(log, _recall_req(), now=NOW)
+    receipt = commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp9-commit-001",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "record_decision",
+        "targets": [{"e": "decision:oc", "a": "wisdom.fact.claim", "v": "use 8443"}],
+        "rationale": "outcome test",
+    }, now=NOW)
+    decision_id = receipt["committed"][0]["datom_id"]
+    record_exposure(log, "session:test", [tid])
+    log.conn.execute(
+        "UPDATE delivery_audit SET session_id=CAST(session_id AS BLOB),"
+        " datom_id=CAST(datom_id AS BLOB)")
+    log.conn.commit()
     out = record_outcome(log, "session:test", [tid], decision_id, "changed")
     assert out["updated"] == 1
     log.close()

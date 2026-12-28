@@ -162,3 +162,77 @@ def test_view_digest_blob_fts_ids_stable(project):
     log.conn.commit()
     assert log.view_digest() == _d1
     log.close()
+
+
+def test_forget_canary_blob_fts_text_found(project):
+    """BLOB fts text duplicate residue trips canary (R145 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, forget
+
+    log = TxLog.open(project)
+    def _cp(idem, entity, value):
+        return checkpoint(log, {
+            "protocol_version": "0.1", "idempotency_key": idem,
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1"},
+            "boundary": "stop", "channel": "user_message",
+            "observations": [{"e": entity, "a": "wisdom.fact.claim",
+                              "v": value}]}, now=NOW)["accepted"][0]
+
+    _a = _cp("canary-a-001", "fact:ca", "alpha canary text here")
+    _b = _cp("canary-b-001", "fact:cb", "alpha canary text here plus more")
+    log.conn.execute(
+        "UPDATE fts_doc SET text=CAST(text AS BLOB) WHERE datom_id=?",
+        (_b,))
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        forget(log, {
+            "protocol_version": "0.1", "idempotency_key": "canary-f-001",
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1"},
+            "mode": "redact", "reason_code": "user_request",
+            "authorization": {"principal": "user:o", "role": "owner"},
+            "selectors": {"datom_ids": [_a]}}, now=NOW)
+    assert ei.value.code == "WISDOM_E_PARTIAL"
+    log.close()
+
+
+def test_forget_shred_blob_fts_id_purged_counted(project):
+    """Shred path _fts_pre counts BLOB fts id (R145 F2a)."""
+    from wisdom.ops import forget
+
+    log = TxLog.open(project)
+    _seed(log)
+    _tid = log.conn.execute(
+        "SELECT id FROM datom WHERE op='assert' LIMIT 1").fetchone()[0]
+    log.conn.execute(
+        "UPDATE fts_doc SET datom_id=CAST(datom_id AS BLOB)"
+        " WHERE datom_id=?", (_tid,))
+    log.conn.commit()
+    _res = forget(log, {
+        "protocol_version": "0.1", "idempotency_key": "meas-shblob-01",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "mode": "shred", "reason_code": "user_request",
+        "authorization": {"principal": "user:o", "role": "owner"},
+        "selectors": {"datom_ids": [_tid]}}, now=NOW)
+    assert _res["indexes_purged"] == ["fts"]
+    log.close()
+
+
+def test_view_digest_mixed_class_rows_stable(project):
+    """view_digest stable under mixed TEXT/BLOB fts ids (R145 F2c)."""
+    log = TxLog.open(project)
+    _seed(log)
+    _d1 = log.view_digest()
+    _one = log.conn.execute(
+        "SELECT datom_id FROM fts_doc ORDER BY datom_id LIMIT 1"
+    ).fetchone()[0]
+    log.conn.execute(
+        "UPDATE fts_doc SET datom_id=CAST(datom_id AS BLOB)"
+        " WHERE datom_id=?", (_one,))
+    log.conn.commit()
+    assert log.view_digest() == _d1
+    log.close()
