@@ -423,7 +423,10 @@ def main(argv=None):
         result = (dispatch[args.command](log, request, now=pinned_now)
                   if pinned_now else dispatch[args.command](log, request))
         _out(result)
-        return 0
+        # Receipt status drives the exit code (§14.3: denied=3,
+        # partial=5), matching MCP isError for non-ok statuses (R139 F2).
+        return {"denied": 3, "partial": 5}.get(
+            result.get("status") if isinstance(result, dict) else None, 0)
     except WisdomError as err:
         _out({"status": "error", "error": {
             "code": err.code, "message": err.message,

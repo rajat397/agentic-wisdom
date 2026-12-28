@@ -407,6 +407,40 @@ def test_ts_adapter_argv_accepted_by_cli_parsers():
     assert _tb_seg.count("demarcate(i.text)") == 1
     assert 'primeBrief(directory, info.id, info.title ?? "", false)' in _src
     assert _src.count("recordExposure(directory, sessionID, brief.ids)") == 1
+    # Segment-hash altitude (R139 F1): normalized exact-text equality per
+    # delineated segment; legitimate edits update hashes in-commit.
+    import hashlib as _hl
+
+    def _seg_hash(_a, _b=None):
+        _i = _src.index(_a)
+        _text = _src[_i:] if _b is None else _src[_i:_src.index(_b, _i)]
+        return _hl.sha256(
+            re.sub(r"\s+", " ", _text).strip().encode()).hexdigest()
+
+    assert {
+        "demarcate": _seg_hash("function demarcate", "function log("),
+        "call": _seg_hash("function call(", "function resolvePid"),
+        "recordExposure": _seg_hash("function recordExposure",
+                                    "function primeBrief"),
+        "primeBrief": _seg_hash("function primeBrief",
+                                "function checkpoint("),
+        "checkpoint": _seg_hash("function checkpoint(",
+                                "export const WisdomOpencode"),
+        "compacting": _seg_hash('"experimental.session.compacting"',
+                                '"tool.execute.before"'),
+        "tool_before": _seg_hash('"tool.execute.before"',
+                                '"tool.execute.after"'),
+        "tool_after": _seg_hash('"tool.execute.after"'),
+    } == {
+        "demarcate": "c46623096a2060211ce01fd58324134cbbbef97203db66fdd2da0273be1a4812",
+        "call": "b0ded1af92d6d729722a3cb81836416a92e962429a70cd0aad036fdbeef59920",
+        "recordExposure": "87800e5720d1affae4486c40806a177398988a50f4c7bcb8e3f090f4f13bb070",
+        "primeBrief": "65fcffc26a6a34ed1a97b32d9dd5d6ac3e0b1b80f4f00b9ecdb38591e5128663",
+        "checkpoint": "5d7fbd986a88cc1be696e174c84620b6f2bf3e42ad1a96b817a3bd5e231a7969",
+        "compacting": "96b368eaaf4e1e7ba35a70437111fb32119585f3b7b84e012f6397e0b94b5257",
+        "tool_before": "dbcd196e18a0179c963d14927afa6250339a8f8f8e0f6e778e174b858dbf8111",
+        "tool_after": "5b208a7c14acfc3ea569ae10028834d56229dd3d122fe0c268747ad9209cc347",
+    }
     # Anchored lines + parity + handler wiring (R138 F1-F4).
     assert 'return _res?.status === "ok"\n' in _ck_seg
     from wisdom.paging import QUOTE_PREFIX as _QP

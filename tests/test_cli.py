@@ -145,3 +145,55 @@ def test_exit_code_table_matches_appendix_b():
     assert len(rows) == 24, rows
     for code, exit_code in rows:
         assert _EXIT_CODES.get(code) == int(exit_code), code
+
+
+def _commit_req(targets, key="cli-commit-001"):
+    return {
+        "protocol_version": "0.1", "idempotency_key": key,
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": targets, "target_rung": "belief",
+        "rationale": "exit-code pin",
+    }
+
+
+def test_cli_denied_receipt_exit_3(project):
+    """Denied commit receipt (no raise) exits 3, not 0 (R139 F2)."""
+    assert run_cli(["init", "--project", str(project)]).returncode == 0
+    _req = _checkpoint_request()
+    _req["channel"] = "tool_output"
+    r = run_cli(["checkpoint", "--project", str(project),
+                 "--session", "session:test", "--json"],
+                json.dumps(_req))
+    assert r.returncode == 0, r.stderr
+    tid = json.loads(r.stdout)["accepted"][0]
+    r2 = run_cli(["commit", "--project", str(project),
+                  "--session", "session:test", "--json"],
+                 json.dumps(_commit_req([tid])))
+    assert json.loads(r2.stdout)["status"] == "denied"
+    assert r2.returncode == 3
+
+
+def test_cli_partial_receipt_exit_5(project):
+    """Partial commit receipt exits 5 (R139 F2)."""
+    assert run_cli(["init", "--project", str(project)]).returncode == 0
+
+    def _cp(idem, harness_id, entity, value):
+        req = _checkpoint_request()
+        req["idempotency_key"] = idem
+        req["harness"] = {"id": harness_id, "version": "1"}
+        req["observations"] = [
+            {"e": entity, "a": "wisdom.fact.claim", "v": value}]
+        out = run_cli(["checkpoint", "--project", str(project),
+                       "--session", "session:test", "--json"],
+                      json.dumps(req))
+        assert out.returncode == 0, out.stderr
+        return json.loads(out.stdout)["accepted"][0]
+
+    t1 = _cp("cli-p1-xxxxxx", "cli-a", "fact:p", "shared value")
+    r = run_cli(["commit", "--project", str(project),
+                 "--session", "session:test", "--json"],
+                json.dumps(_commit_req([t1, "datom:bogus"],
+                                       key="cli-commit-002")))
+    assert json.loads(r.stdout)["status"] == "partial"
+    assert r.returncode == 5

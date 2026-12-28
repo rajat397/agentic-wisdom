@@ -321,3 +321,20 @@ def test_invalid_param_types(client):
 def test_resources_list_unbound_empty(project, client):
     r = client.call("resources/list")
     assert r["result"]["resources"] == []
+
+
+def test_mcp_denied_commit_is_error(client):
+    """Denied commit receipt maps to MCP isError (R139 F2)."""
+    _req = {**REQ, "channel": "tool_output"}
+    r = client.call("tools/call", {"name": "wisdom_checkpoint",
+                                   "arguments": _req})
+    assert r["result"]["isError"] is False
+    tid = r["result"]["structuredContent"]["accepted"][0]
+    r2 = client.call("tools/call", {"name": "wisdom_commit", "arguments": {
+        "protocol_version": "0.1", "idempotency_key": "mcp-deny-0001",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [tid], "target_rung": "belief",
+        "rationale": "exit pin"}})
+    assert r2["result"]["structuredContent"]["status"] == "denied"
+    assert r2["result"]["isError"] is True
