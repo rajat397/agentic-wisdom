@@ -744,11 +744,13 @@ def _load_supersedes(log, skip_ids=frozenset(), max_seq=None):
             _ca_b, (bytes, bytearray)) else b""
         if _abytes == b"wisdom.supersedes" or _cbytes.startswith(_needle):
             _candidates.append((_did, _seq))
-        elif not _cbytes.startswith(b'{"a":"'):
-            # Non-canonical spacing (tamper-only): parse fallback so a
-            # flipped column cannot hide a supersedes row (R81 F1b).
-            # Nested-key false positives are impossible here: the parsed
-            # top-level "a" is the disposition.
+        elif (not _cbytes.startswith(b'{"a":"')
+                or b"\\" in _cbytes.split(b",", 1)[0]
+                or _cbytes.count(b'"a":') > 1):
+            # Parse fallback (R81 F1b + R82 F1): non-canonical spacing,
+            # escaped first-pair values, or duplicate keys can hide a
+            # supersedes row from both predicates above. The parsed
+            # top-level "a" is the disposition (no nested-key FP).
             try:
                 _raw = _loads_obj(_cb, "datom content")
             except WisdomError:
@@ -904,11 +906,15 @@ def effective_trusts(log, as_of_seq=None):
     imported = imported_ids(log)
     retracted = set()
     for _did, vtext, tseq, _cbody in log.conn.execute("SELECT id, CAST(v_json AS BLOB), tx_seq, CAST(content AS BLOB) FROM datom WHERE op='retract'"):
+        if type(tseq) is not int:
+            raise WisdomError(STORAGE, "corrupt datom tx_seq")
         if as_of_seq is None or tseq <= as_of_seq:
             _tt = _verified_tombstone(log, _did, _cbody, vtext, op="retract")
             if _tt:
                 retracted.add(_tt)
     for _did, vtext, tseq, _cbody in log.conn.execute("SELECT id, CAST(v_json AS BLOB), tx_seq, CAST(content AS BLOB) FROM datom WHERE op='redact'"):
+        if type(tseq) is not int:
+            raise WisdomError(STORAGE, "corrupt datom tx_seq")
         if as_of_seq is not None and tseq > as_of_seq:
             continue
         _t = _verified_tombstone(log, _did, _cbody, vtext, op="redact")
@@ -1294,11 +1300,15 @@ def recall(log, req, now=None, record_delivery=True):
     # redactions appended after s must not leak into an as-of answer.
     retracted = set()
     for _did, vtext, tseq, _cbody in log.conn.execute("SELECT id, CAST(v_json AS BLOB), tx_seq, CAST(content AS BLOB) FROM datom WHERE op='retract'"):
+        if type(tseq) is not int:
+            raise WisdomError(STORAGE, "corrupt datom tx_seq")
         if as_of_seq is None or tseq <= as_of_seq:
             _tt = _verified_tombstone(log, _did, _cbody, vtext, op="retract")
             if _tt:
                 retracted.add(_tt)
     for _did, vtext, tseq, _cbody in log.conn.execute("SELECT id, CAST(v_json AS BLOB), tx_seq, CAST(content AS BLOB) FROM datom WHERE op='redact'"):
+        if type(tseq) is not int:
+            raise WisdomError(STORAGE, "corrupt datom tx_seq")
         if as_of_seq is not None and tseq > as_of_seq:
             continue
         _t = _verified_tombstone(log, _did, _cbody, vtext, op="redact")
@@ -1308,6 +1318,8 @@ def recall(log, req, now=None, record_delivery=True):
     for _rid, ctext, rung_seq, _rce, _rca, _rcop, _vj2 in log.conn.execute(
         "SELECT id, CAST(content AS BLOB), tx_seq, CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE a='wisdom.rung' AND op='assert' ORDER BY tx_seq"
     ):
+        if type(rung_seq) is not int:
+            raise WisdomError(STORAGE, "corrupt datom tx_seq")
         if as_of_seq is not None and rung_seq > as_of_seq:
             continue
         c = log.plain_content(ctext, _rid, _vj2)
