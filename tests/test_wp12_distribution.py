@@ -407,6 +407,28 @@ def test_ts_adapter_argv_accepted_by_cli_parsers():
     assert _tb_seg.count("demarcate(i.text)") == 1
     assert 'primeBrief(directory, info.id, info.title ?? "", false)' in _src
     assert _src.count("recordExposure(directory, sessionID, brief.ids)") == 1
+    # Anchored lines + parity + handler wiring (R138 F1-F4).
+    assert 'return _res?.status === "ok"\n' in _ck_seg
+    from wisdom.paging import QUOTE_PREFIX as _QP
+
+    _ts_qp = re.search(r'const QUOTE_PREFIX = "([^"]*)"', _src).group(1)
+    assert _ts_qp == _QP
+    assert _dem_seg.count(
+        r'text.split(/\r\n|\r|\n|\u2028|\u2029|\u0085/).join("\n" + QUOTE_PREFIX)') == 1
+    assert _pb_seg.index("!items.length && !allowEmpty") < \
+        _pb_seg.index("briefs.set")
+    assert _pb_seg.index("if (!query.trim()) return") < \
+        _pb_seg.index("briefs.set")
+    assert 'if (id) checkpoint(directory, id, "stop")' in _src
+    assert 'checkpoint(directory, input.sessionID, "tool_output", "tool_output", [' in _tool_seg
+    assert '"wisdom.tool.output"' in _tool_seg
+    assert "lastPrompt.set(input.sessionID, text)" in _src
+    assert "if (!briefs.has(input.sessionID)) primeBrief(directory, input.sessionID, text)" in _src
+    assert "if (!briefs.has(sessionID))" in _src
+    assert _src.count("output.system.push(brief.text)") == 1
+    assert 'if (input?.tool !== "task") return' in _tb_seg
+    assert "args.prompt = " in _tb_seg
+    assert "if (info?.id) primeBrief" in _src
     _parser_obj.parse_args(
         ["record-exposure", "--project", "/tmp/proj",
          "--session", "session:t", "--datom", "datom:x"])
