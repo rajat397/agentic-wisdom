@@ -1717,8 +1717,11 @@ def record_outcome(log, session_id, datom_ids, decision_id, outcome):
     _ids = list(dict.fromkeys(datom_ids))
     for did in _ids:
         _n = log.conn.execute(
-            "SELECT count(*) FROM delivery_audit WHERE session_id = ?"
-            " AND datom_id = ? AND exposed = 1 AND outcome IS NULL",
+            "SELECT count(*) FROM delivery_audit"
+            " WHERE CAST(session_id AS BLOB) = CAST(? AS BLOB)"
+            " AND CAST(datom_id AS BLOB) = CAST(? AS BLOB)"
+            " AND CAST(exposed AS BLOB) = CAST(1 AS BLOB)"
+            " AND outcome IS NULL",
             (session_id, did)).fetchone()[0]
         if not _n:
             raise WisdomError(
@@ -1729,8 +1732,10 @@ def record_outcome(log, session_id, datom_ids, decision_id, outcome):
         for did in _ids:
             cur = log.conn.execute(
                 "UPDATE delivery_audit SET decision_id = ?, outcome = ?"
-                " WHERE session_id = ? AND datom_id = ?"
-                " AND exposed = 1 AND outcome IS NULL",
+                " WHERE CAST(session_id AS BLOB) = CAST(? AS BLOB)"
+                " AND CAST(datom_id AS BLOB) = CAST(? AS BLOB)"
+                " AND CAST(exposed AS BLOB) = CAST(1 AS BLOB)"
+                " AND outcome IS NULL",
                 (decision_id, outcome, session_id, did))
             updated += cur.rowcount
         if not updated:
@@ -3073,9 +3078,10 @@ def forget(log, req, now=None):
                     "source_ref": f"shred:{_tid}",
                 },
             })
-        _ph_s = ",".join("?" * len(_shredded_all))
+        _ph_s = ",".join("CAST(? AS BLOB)" for _ in _shredded_all)
         _fts_pre_s = log.conn.execute(
-            f"SELECT count(*) FROM fts_doc WHERE datom_id IN ({_ph_s})",
+            f"SELECT count(*) FROM fts_doc"
+            f" WHERE CAST(datom_id AS BLOB) IN ({_ph_s})",
             _shredded_all).fetchone()[0]
         _bdir_s = Path(log.project_dir) / ".wisdom" / "blobs"
         if _is_link(_bdir_s) or _is_link(_bdir_s / "sha256"):
@@ -3159,9 +3165,10 @@ def forget(log, req, now=None):
 
     _fts_pre = 0
     if todo:
-        _ph = ",".join("?" * len(todo))
+        _ph = ",".join("CAST(? AS BLOB)" for _ in todo)
         _fts_pre = log.conn.execute(
-            f"SELECT count(*) FROM fts_doc WHERE datom_id IN ({_ph})",
+            f"SELECT count(*) FROM fts_doc"
+            f" WHERE CAST(datom_id AS BLOB) IN ({_ph})",
             todo).fetchone()[0]
     datoms, first_rid = [], None
     for tid, content, _, _ in loaded:

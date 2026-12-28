@@ -1320,9 +1320,11 @@ class TxLog:
         """Stable digest of the derived FTS view's logical content."""
         h = hashlib.sha256()
         for did, text in self.conn.execute(
-            "SELECT datom_id, CAST(text AS BLOB) FROM fts_doc ORDER BY datom_id"
+            "SELECT CAST(datom_id AS BLOB), CAST(text AS BLOB)"
+            " FROM fts_doc ORDER BY CAST(datom_id AS BLOB)"
         ):
-            h.update(f"{did}\t{_decode_text(text, 'fts text')}\n".encode("utf-8"))
+            h.update(f"{_decode_text(did, 'fts datom_id')}"
+                     f"\t{_decode_text(text, 'fts text')}\n".encode("utf-8"))
         return "sha256:" + h.hexdigest()
 
     def rebuild_views(self, lease_token=None):

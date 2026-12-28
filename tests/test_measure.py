@@ -143,9 +143,22 @@ def test_forget_blob_fts_id_verification_finds_residue(project):
         "selectors": {"datom_ids": [_tid]}}, now=NOW)
     assert _res["status"] == "ok"
     assert _res["verification"]["fts_absent"] is True
+    assert _res["indexes_purged"] == ["fts"]
     _left = log.conn.execute(
         "SELECT count(*) FROM fts_doc"
         " WHERE CAST(datom_id AS BLOB) = CAST(? AS BLOB)",
         (_tid,)).fetchone()[0]
     assert _left == 0
+    log.close()
+
+
+def test_view_digest_blob_fts_ids_stable(project):
+    """view_digest identical under BLOB-converted fts ids (R144 F3)."""
+    log = TxLog.open(project)
+    _seed(log)
+    _d1 = log.view_digest()
+    log.conn.execute(
+        "UPDATE fts_doc SET datom_id=CAST(datom_id AS BLOB)")
+    log.conn.commit()
+    assert log.view_digest() == _d1
     log.close()

@@ -124,7 +124,8 @@ def measure(log, since=None):
     assigned_total = conn.execute(
         "SELECT count(*) FROM delivery_audit").fetchone()[0]
     exposed_total = conn.execute(
-        "SELECT count(*) FROM delivery_audit WHERE exposed = 1").fetchone()[0]
+        "SELECT count(*) FROM delivery_audit"
+        " WHERE CAST(exposed AS BLOB) = CAST(1 AS BLOB)").fetchone()[0]
     decisions_linked = conn.execute(
         "SELECT count(*) FROM delivery_audit WHERE decision_id IS NOT NULL"
     ).fetchone()[0]
@@ -133,10 +134,12 @@ def measure(log, since=None):
         " WHERE CAST(outcome AS BLOB) = CAST('changed' AS BLOB)"
     ).fetchone()[0]
     tokens_exposed = Counter({_decode_text(_t, "tier"): _n for _t, _n in conn.execute(
-        "SELECT CAST(tier AS BLOB), sum(tokens) FROM delivery_audit WHERE exposed = 1"
+        "SELECT CAST(tier AS BLOB), sum(tokens) FROM delivery_audit"
+        " WHERE CAST(exposed AS BLOB) = CAST(1 AS BLOB)"
         " GROUP BY CAST(tier AS BLOB)").fetchall()})
     stale_returns = conn.execute(
-        "SELECT count(*) FROM delivery_audit WHERE exposed = 1"
+        "SELECT count(*) FROM delivery_audit"
+        " WHERE CAST(exposed AS BLOB) = CAST(1 AS BLOB)"
         " AND CAST(freshness_state AS BLOB) IN"
         " (CAST('stale' AS BLOB), CAST('expired' AS BLOB))").fetchone()[0]
     verdicts_by_reason = Counter()
