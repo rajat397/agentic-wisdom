@@ -412,11 +412,13 @@ def test_ts_adapter_argv_accepted_by_cli_parsers():
     import hashlib as _hl
 
     def _norm(_text):
-        # Line-preserving (R140 F1): strip each line, keep line boundaries
-        # and intra-line runs — a newline merged into a comment changes
-        # the line structure and REDs.
+        # Line-preserving (R140 F1), JS-terminator-only split (R141 F1):
+        # splitlines() also splits on VT/FF/NEL/FS-GS-RS, which JS does
+        # not treat as line terminators — those bytes must stay visible
+        # to the hash. Strip spaces/tabs per line only.
         return "\n".join(
-            _line.strip() for _line in _text.splitlines()).strip()
+            _line.strip(" \t")
+            for _line in re.split(r"\r\n|\r|\n", _text)).strip(" \t")
 
     def _seg_hash(_a, _b=None):
         _i = _src.index(_a)
@@ -439,15 +441,15 @@ def test_ts_adapter_argv_accepted_by_cli_parsers():
         "tool_after": _seg_hash('"tool.execute.after"'),
         "whole": _hl.sha256(_norm(_src).encode()).hexdigest(),
     } == {
-        "demarcate": "59e03c979f3b9cd635babc5de1a535e439abdd2724116ae45e5a58818157e376",
-        "call": "8c38fc6f0391c54cc3fbee78ab50ff615ecf6badac066c782ea0827d7e4b8e26",
-        "recordExposure": "4a43b841aecce33395b02691536be2ff0552ad805f2cedbf7a2c64b1f91ae126",
-        "primeBrief": "e1b68294cec8c05b394c605bd9346a973eda2bad6bbfb36e1e950873d86624c9",
-        "checkpoint": "70c1f092fca12fa31327667a746c10eddf1ea99a63de20cb4817485d209c6d34",
-        "compacting": "897b80ccbd86a6ea08a4049a4c0250575497b612e04bdfab959ba541bc9fb8d6",
-        "tool_before": "23e4b7b0a265358b17425a44f9dd756c5ab812d04138526608df5637b8d37f21",
-        "tool_after": "d177645069797ee653a20465ae5e6588970f91fa4c95f648a8774e273d86a547",
-        "whole": "513a556cbcbb0b94e1913cbc79a41eaa83507240cd8326e49913b504a797b1d9",
+        "demarcate": "be30f9ecdf111c1c633830a28ae253a8a129032bf71ce34efc88f62b30e08eda",
+        "call": "24e8756e42efcacc58e1e189fd02a5b00fdfa6b00af43c9602bd37037555b845",
+        "recordExposure": "b94201c93d56a2129f21967a7968e676df672f4fb5b3729850753f6e367cd07e",
+        "primeBrief": "d5040086470530d60958e1c9a234d65d11452ca5f0bb98ef3fa03545f28cf874",
+        "checkpoint": "a4150206ddcae7bdecc83a3611a9054244fb5da3e7a9ae310b4ebce8e08adf81",
+        "compacting": "1c465f6635dbc47ce04d8691c1b6148757d87b74a3b924a2b13ceaecacfd46ae",
+        "tool_before": "a578241cda18cd3478dba04c83930f04b048f64a6095330819ddc41ab11f7ac4",
+        "tool_after": "a93cd261e79d239537684fb30f7dcba7546aee77478075a8ee2d85a607aa21ef",
+        "whole": "0f6c039b5d8b61c47c6cc75394a2837a4ded53c93e63aa8ca4eb1dcb187f1df5",
     }
     # Anchored lines + parity + handler wiring (R138 F1-F4).
     assert 'return _res?.status === "ok"\n' in _ck_seg
