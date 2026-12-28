@@ -719,6 +719,9 @@ def _loads_no_dup(text):
 
 
 def _read_capped(path, limit=16 * 1024 * 1024):
+    import stat as _stat
+    if not _stat.S_ISREG(Path(path).lstat().st_mode):
+        raise ValueError(f"non-regular artifact file: {path}")
     with open(path, "rb") as _fh:
         data = _fh.read(limit + 1)
     if len(data) > limit:
@@ -752,6 +755,9 @@ def main(argv=None):
         # (OSError -> guard), never silently absent (R10 F4).
         if args.corpus is not None:
             _h = hashlib.sha256()
+            import stat as _stat
+            if not _stat.S_ISREG(Path(args.corpus).lstat().st_mode):
+                raise ValueError("non-regular corpus file")
             with open(args.corpus, "rb") as _cf:
                 for _chunk in iter(lambda: _cf.read(65536), b""):
                     _h.update(_chunk)

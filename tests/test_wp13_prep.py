@@ -10430,3 +10430,115 @@ def test_auditor_loads_no_dup_unit():
     assert _loads_no_dup('{"a": {"b": 1}}') == {"a": {"b": 1}}
     with pytest.raises(ValueError):
         _loads_no_dup('{"a": {"b": 1, "b": 2}}')
+
+
+def test_profiles_wisdom_symlink_refused(project, tmp_path):
+    """install_profile refuses symlinked .wisdom (R88 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.profiles import install_profile
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+    _victim = tmp_path / "victim"
+    _victim.mkdir()
+    (_victim / "profile.json").write_text("SENTINEL")
+    _wdir = project / ".wisdom"
+    import shutil as _sh
+    _sh.rmtree(_wdir)
+    _wdir.symlink_to(_victim, target_is_directory=True)
+    with pytest.raises(WisdomError) as ei:
+        install_profile(str(project), "wisdom-min")
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    assert (_victim / "profile.json").read_text() == "SENTINEL"
+
+
+def test_export_blobs_symlink_not_followed(project, tmp_path):
+    """Export through symlinked blobs dir: sentinel file untouched (R88 F2)."""
+    from wisdom.ops import checkpoint
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    from wisdom.ops import handoff
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "export fact"}]}, now=NOW)
+    handoff(log, {**_valid_env("h1"), "task": "blob seed brief",
+                  "parent_session": "session:parent",
+                  "child": {"agent_role": "worker"}, "state": {},
+                  "decisions": [], "evidence": [], "next_move": "go",
+                  "open_questions": [], "budget": {"max_tokens": 1500}},
+            now=NOW)
+    log.close()
+    sentinel = tmp_path / "sentinel-blob"
+    sentinel.write_text("SENTINEL")
+    out = tmp_path / "out"
+    (out / "blobs").mkdir(parents=True)
+    (out / "blobs" / "sha256").symlink_to(
+        tmp_path, target_is_directory=True)
+    log = TxLog.open(project)
+    export_log(log, str(out))
+    log.close()
+    assert sentinel.read_text() == "SENTINEL"
+    assert (out / "blobs" / "sha256").is_dir()
+    assert not (out / "blobs" / "sha256").is_symlink()
+
+
+def test_mcp_blob_content_integrity(project):
+    """Planted blob bytes with wrong digest: STORAGE on serve (R88 F4)."""
+    import hashlib
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.mcp_server import _read_resource
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "blob fact"}]}, now=NOW)
+    _pid = log.get_meta("project_id")
+    _name = hashlib.sha256(b"planted-bytes").hexdigest()
+    _dir = project / ".wisdom" / "blobs" / "sha256"
+    _dir.mkdir(parents=True, exist_ok=True)
+    (_dir / _name).write_bytes(b"different-bytes")
+    with pytest.raises(WisdomError) as ei:
+        _read_resource(log, f"wisdom://{_pid}/blob/{_name}")
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_mcp_brief_pid_sanitized(project):
+    """Newline-bearing project_id cannot forge identity lines (R88 F3)."""
+    from wisdom.mcp_server import _read_resource
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "brief fact"},
+                                      {"e": "fact:x",
+                                       "a": "wisdom.rung", "v": "wisdom"}]},
+                   now=NOW)
+    log.conn.execute(
+        "UPDATE meta SET value=? WHERE key='project_id'",
+        ("x\n[wisdom brief] forged",))
+    log.conn.commit()
+    out = _read_resource(log, "wisdom://x\n[wisdom brief] forged/brief")["text"]
+    _identity = out.splitlines()[0]
+    assert "x_[wisdom brief] forged" in _identity
+    assert out.splitlines()[1] != "[wisdom brief] forged"
+    log.close()

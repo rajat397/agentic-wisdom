@@ -2346,13 +2346,21 @@ def handoff(log, req, now=None):
         )
     blob = hashlib.sha256(brief.encode("utf-8")).hexdigest()
     blob_dir = log.project_dir / ".wisdom" / "blobs" / "sha256"
+    _blobs_dir = blob_dir.parent
+    if _blobs_dir.is_symlink():
+        _blobs_dir.unlink()  # intermediate component guard (R88 F2)
     if blob_dir.is_symlink():
         blob_dir.unlink()
     blob_dir.mkdir(parents=True, exist_ok=True)
     blob_path = blob_dir / blob
     if blob_path.is_symlink():
         blob_path.unlink()  # dangling link: replace, never write through (R87 F2)
-    if not blob_path.exists():
+    if blob_path.exists():
+        # Content-address integrity: never trust a planted regular file
+        if hashlib.sha256(blob_path.read_bytes()).hexdigest() != blob:
+            raise WisdomError(
+                STORAGE, "handoff blob content digest mismatch")
+    else:
         blob_path.write_text(brief, encoding="utf-8")
     return {
         "handoff_id": f"handoff:{blob[:16]}",
@@ -2849,6 +2857,10 @@ def forget(log, req, now=None):
                 raise WisdomError(
                     STORAGE,
                     f"corrupt datom value: {err}") from err
+        _bdir = Path(log.project_dir) / ".wisdom" / "blobs"
+        if _bdir.is_symlink() or (_bdir / "sha256").is_symlink():
+            raise WisdomError(
+                STORAGE, "refusing symlinked blobs directory in shred")
         _deleted_files = 0
         for _h in sorted(_refs_s - _remaining_refs):
             _fp = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256" / _h
@@ -2956,6 +2968,10 @@ def forget(log, req, now=None):
                 raise WisdomError(
                     STORAGE,
                     f"corrupt datom value: {err}") from err
+        _bdir = Path(log.project_dir) / ".wisdom" / "blobs"
+        if _bdir.is_symlink() or (_bdir / "sha256").is_symlink():
+            raise WisdomError(
+                STORAGE, "refusing symlinked blobs directory in shred")
         for _h in sorted(_refs_r - _remaining_r):
             _fp = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256" / _h
             if _fp.exists():

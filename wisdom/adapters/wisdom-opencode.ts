@@ -40,7 +40,10 @@ function log(line: string) {
   try {
     const _dir = path.dirname(LOG)
     try { if (fs.lstatSync(_dir).isSymbolicLink()) return } catch {}
-    try { if (fs.lstatSync(LOG).isSymbolicLink()) fs.unlinkSync(LOG) } catch {}
+    try {
+      const _st = fs.lstatSync(LOG)
+      if (_st.isSymbolicLink() || !_st.isFile()) fs.unlinkSync(LOG)
+    } catch {}
     fs.mkdirSync(_dir, { recursive: true })
     fs.appendFileSync(LOG, `${new Date().toISOString()} ${line}\n`)
   } catch {}
@@ -71,16 +74,19 @@ const lastPrompt = new Map<string, string>()
 const pidCache = new Map<string, string>()
 
 function resolvePid(directory: string, sessionID: string): string {
+  // Sanitize line separators: pid lands in the brief identity line (R88 F3)
+  const clean = (v: string) => v.replace(/[\r\n\u2028\u2029\u0085]/g, "_")
   const cached = pidCache.get(directory)
   if (cached) return cached
   const m = call(directory, "measure", sessionID, {})
   if (typeof m?.project_id === "string" && m.project_id) {
-    pidCache.set(directory, m.project_id)
-    return m.project_id
+    const pid = clean(m.project_id)
+    pidCache.set(directory, pid)
+    return pid
   }
   // Unbound/measure failed: fall back for this call only, never cache it
   // (a later bind must be picked up by the next prime).
-  return `project:${path.basename(directory)}`
+  return `project:${clean(path.basename(directory))}`
 }
 
 function harness() {

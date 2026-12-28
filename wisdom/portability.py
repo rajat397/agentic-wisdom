@@ -27,6 +27,19 @@ from .scope import find_secret
 from .txlog import GENESIS, _decode_text, _parse_ts, normalize_now, tx_digest, utc_now
 
 
+def _read_regular_bytes(path):
+    """Read a regular file only (R88 F5): symlinks/FIFOs are typed STORAGE."""
+    import stat as _stat
+
+    try:
+        _mode = Path(path).lstat().st_mode
+    except OSError as err:
+        raise WisdomError(STORAGE, f"unreadable artifact: {err}") from err
+    if not _stat.S_ISREG(_mode):
+        raise WisdomError(STORAGE, f"non-regular artifact file: {path}")
+    return Path(path).read_bytes()
+
+
 def _loads_strict(text):
     """Strict JSON for untrusted export files: no NaN/Infinity (R20 F4)."""
     return json.loads(text, parse_constant=reject_nonfinite_constant,
@@ -550,7 +563,8 @@ def export_log(log, out_dir):
             _prev_expected = digest
             _expected_seq += 1
         _log_dest = out / "log.jsonl"
-        if _log_dest.is_symlink():
+        if _log_dest.is_symlink() or (_log_dest.exists()
+                                      and not _log_dest.is_file()):
             _log_dest.unlink()
         _log_dest.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
         _keep_blobs = set()
@@ -571,6 +585,8 @@ def export_log(log, out_dir):
         blob_src = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256"
         if blob_src.exists():
             dest = out / "blobs" / "sha256"
+            if (out / "blobs").is_symlink():
+                (out / "blobs").unlink()
             if dest.is_symlink():
                 dest.unlink()
             dest.mkdir(parents=True, exist_ok=True)
@@ -583,7 +599,8 @@ def export_log(log, out_dir):
                 shutil.copy2(blob_src / name, _bdest)
                 blobs.append(name)
         _mdest = out / "manifest.json"
-        if _mdest.is_symlink():
+        if _mdest.is_symlink() or (_mdest.exists()
+                                    and not _mdest.is_file()):
             _mdest.unlink()
         _mdest.write_text(json.dumps({
             "project_id": _project_id(log),
@@ -610,7 +627,7 @@ def verify_export(out_dir):
     if not manifest_path.exists():
         return {"ok": False, "bad_tx": None, "reason": "manifest.json missing", "txs": 0}
     try:
-        manifest = _loads_strict(manifest_path.read_text(encoding="utf-8"))
+        manifest = _loads_strict(_read_regular_bytes(manifest_path).decode("utf-8"))
     except Exception as err:
         return {"ok": False, "bad_tx": None, "reason": f"manifest unreadable: {err}", "txs": 0}
     if not isinstance(manifest, dict):
@@ -657,7 +674,7 @@ def verify_export(out_dir):
             or not all(isinstance(x, str) for x in _lh):
         return {"ok": False, "bad_tx": None, "reason": "manifest legal_holds malformed", "txs": 0}
     try:
-        _log_text = path.read_text(encoding="utf-8")
+        _log_text = _read_regular_bytes(path).decode("utf-8")
     except (OSError, UnicodeDecodeError) as err:
         return {"ok": False, "bad_tx": None, "reason": f"log unreadable: {err}", "txs": 0}
     lines = [ln for ln in _log_text.splitlines() if ln.strip()]
@@ -831,7 +848,7 @@ def verify_export(out_dir):
     for name in on_disk:
         try:
             actual = hashlib.sha256(
-                (out / "blobs" / "sha256" / name).read_bytes()).hexdigest()
+                _read_regular_bytes(out / "blobs" / "sha256" / name)).hexdigest()
         except OSError as err:
             return {"ok": False, "bad_tx": None,
                     "reason": f"blobs unreadable: {err}", "txs": len(lines)}
@@ -862,14 +879,14 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
     if not verdict["ok"]:
         raise WisdomError(INVALID_REQUEST, f"export failed verification ({verdict['reason']})")
     out = Path(out_dir)
-    manifest = _loads_strict((out / "manifest.json").read_text(encoding="utf-8"))
+    manifest = _loads_strict(_read_regular_bytes(out / "manifest.json").decode("utf-8"))
     now = now or utc_now()
 
     # Up-front validation of every datom before anything is appended, so a
     # malformed export leaves the destination untouched. Appends are per-tx
     # atomic: a mid-loop failure can leave earlier txs imported, but the
     # destination is bound to the manifest project only on full success.
-    _log_text = (out / "log.jsonl").read_text(encoding="utf-8")
+    _log_text = _read_regular_bytes(out / "log.jsonl").decode("utf-8")
     _redact_refs = set()
     for _raw in _log_text.splitlines():
         try:
@@ -959,6 +976,9 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
     blob_src = out / "blobs" / "sha256"
     if blob_src.exists():
         dest = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256"
+        _blobs_root = dest.parent
+        if _blobs_root.is_symlink():
+            _blobs_root.unlink()
         if dest.is_symlink():
             dest.unlink()
         dest.mkdir(parents=True, exist_ok=True)

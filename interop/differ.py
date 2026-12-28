@@ -37,6 +37,8 @@ def projections(project_dir):
     from the copy open. The original project is never touched.
     """
     db = Path(project_dir) / ".wisdom" / "wisdom.db"
+    if (Path(project_dir) / ".wisdom").is_symlink():
+        raise ValueError("refusing symlinked .wisdom source directory")
     if not db.is_file():
         raise FileNotFoundError(f"no wisdom log at {project_dir}")
     # Symlinked db: wal/keys resolve beside the TARGET (R13 F1 secondary).

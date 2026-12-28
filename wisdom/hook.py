@@ -134,7 +134,7 @@ def handle(harness, event, doc, now=None):
                     _first = []
                 if _first and f"head:{log.head()[:12]}" in _first[0]:
                     return ""  # head unchanged: brief still current
-            _pid_safe = re.sub(r"[\r\n]", "_", pid)
+            _pid_safe = re.sub(r"[\r\n\u2028\u2029\u0085]", "_", pid)
             identity = (f"[wisdom brief] {_pid_safe} head:{log.head()[:12]} "
                         f"unit:approx:chars/4")
             _expose_ids = []

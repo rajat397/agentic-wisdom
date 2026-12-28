@@ -84,6 +84,12 @@ def _read_master(key_path):
     # A concurrent creator may be mid-write: retry brief reads before
     # declaring corruption (O_EXCL winner writes promptly, then fsyncs).
     import time
+    import stat as _stat
+    try:
+        if not _stat.S_ISREG(key_path.lstat().st_mode):
+            raise ValueError("non-regular master key file")
+    except FileNotFoundError:
+        pass
     for _ in range(40):
         try:
             text = key_path.read_text(encoding="utf-8").strip()

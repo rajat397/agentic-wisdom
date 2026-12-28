@@ -8,6 +8,7 @@ delimited JSON-RPC 2.0 on stdin/stdout, diagnostics to stderr.
 """
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -107,7 +108,11 @@ def serve_stdio(project_dir):
     except Exception as err:  # noqa: BLE001 - loud boot failure, never silent degradation (F5)
         print(f"wisdom mcp: schema load failed: {err}", file=sys.stderr)
         return 2
-    log = TxLog.open(project_dir)
+    try:
+        log = TxLog.open(project_dir)
+    except Exception as err:  # noqa: BLE001 - loud boot failure (R88 F6)
+        print(f"wisdom mcp: project open failed: {err}", file=sys.stderr)
+        return 2
     try:
         for _raw_line in sys.stdin.buffer:
             try:
@@ -259,7 +264,8 @@ def _read_resource(log, uri):
             "query": {"rungs": ["wisdom"]}, "tier": "always",
             "budget": {"max_tokens": 300, "max_items": 8},
         }, record_delivery=False)
-        identity = (f"[wisdom brief] {pid} head:{log.head()[:12]} "
+        _pid_safe = re.sub(r"[\r\n\u2028\u2029\u0085]", "_", pid)
+        identity = (f"[wisdom brief] {_pid_safe} head:{log.head()[:12]} "
                     f"unit:approx:chars/4")
         body = "\n".join(_brief_demarcate(i["text"])
                           for i in page["items"]) or "memory empty"
@@ -329,6 +335,9 @@ def _read_resource(log, uri):
         if path.is_symlink() or not path.is_file():
             raise WisdomError(TARGET_NOT_FOUND, f"blob {sha} not found")
         raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != sha:
+            raise WisdomError(
+                STORAGE, f"blob {sha} content digest mismatch")
         try:
             return {"uri": uri, "mimeType": "text/plain",
                     "text": raw.decode("utf-8")}

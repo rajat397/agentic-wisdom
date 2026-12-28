@@ -9,9 +9,10 @@ user/system/assistant/untrusted. Anything less is not a valid profile.
 import json
 import os
 import re
+import stat
 from pathlib import Path
 
-from .errors import INVALID_REQUEST, WisdomError
+from .errors import INVALID_REQUEST, STORAGE, WisdomError
 
 PROFILES_DIR = Path(__file__).parent / "profiles"
 _NAME_RE = re.compile(r"^[a-z0-9-]+$")
@@ -93,14 +94,23 @@ def _project_dir(project_dir):
     return Path(project_dir)
 
 
+def _wisdom_dir(project_dir):
+    _wd = _project_dir(project_dir) / ".wisdom"
+    if _wd.is_symlink():
+        # Planted .wisdom redirect: refuse like TxLog (R88 F1)
+        raise WisdomError(STORAGE, "refusing symlinked .wisdom directory")
+    return _wd
+
+
 def install_profile(project_dir, name):
-    dest_dir = _project_dir(project_dir) / ".wisdom"
+    dest_dir = _wisdom_dir(project_dir)
     data = load_profile(name)
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / "profile.json"
     tmp = dest.with_suffix(".json.tmp")
-    if tmp.is_symlink():
-        tmp.unlink()  # never write through a planted link (R86 F5)
+    if tmp.is_symlink() or (tmp.exists()
+                             and not stat.S_ISREG(tmp.lstat().st_mode)):
+        tmp.unlink()  # never write through a planted link/FIFO (R86 F5/R88 F5)
     tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, dest)
     return dest
@@ -109,8 +119,9 @@ def install_profile(project_dir, name):
 def remove_profile(project_dir, name):
     if not isinstance(name, str) or not _NAME_RE.fullmatch(name):
         raise WisdomError(INVALID_REQUEST, f"invalid profile name {_safe_repr(name)}")
-    dest = _project_dir(project_dir) / ".wisdom" / "profile.json"
-    if not dest.exists():
+    dest = _wisdom_dir(project_dir) / "profile.json"
+    if dest.is_symlink() or not dest.exists() \
+            or not stat.S_ISREG(dest.lstat().st_mode):
         return False
     try:
         installed = json.loads(dest.read_text(encoding="utf-8")).get("name")

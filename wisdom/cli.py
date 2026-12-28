@@ -254,6 +254,10 @@ def main(argv=None):
                     if _dest.is_symlink() and not args.force:
                         raise WisdomError(INVALID_REQUEST,
                                           "refusing to overwrite a symlink dest (pass --force)")
+                    if (_dest.exists() and not _dest.is_symlink()
+                            and not _dest.is_file()):
+                        raise WisdomError(INVALID_REQUEST,
+                                          "refusing non-regular dest (pass --force)")
                     if (_dest.exists() and not _dest.is_symlink() and not args.force
                             and _dest.read_bytes() != _src.read_bytes()):
                         raise WisdomError(INVALID_REQUEST,
