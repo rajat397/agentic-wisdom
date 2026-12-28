@@ -111,13 +111,13 @@ def measure(log, since=None):
     def _rung_key(v):
         return v if isinstance(v, str) else "shredded"
     rungs = _rung_counts
-    redactions = conn.execute("SELECT count(*) FROM datom WHERE op='redact'").fetchone()[0]
     deliveries = conn.execute("SELECT count(*) FROM delivery_audit").fetchone()[0]
     tokens = Counter({_decode_text(_t, "tier"): _n for _t, _n in conn.execute(
         "SELECT CAST(tier AS BLOB), sum(tokens) FROM delivery_audit GROUP BY tier").fetchall()})
     sessions = conn.execute(
         "SELECT count(DISTINCT CAST(session_id AS BLOB)) FROM delivery_audit").fetchone()[0]
     datoms_by_op = Counter(_decode_text(op, "op") for (op,) in conn.execute("SELECT CAST(op AS BLOB) FROM datom"))
+    redactions = datoms_by_op.get("redact", 0)
     pages_by_tier = {_decode_text(_t, "tier"): _n for _t, _n in conn.execute(
         "SELECT CAST(tier AS BLOB), count(DISTINCT CAST(session_id AS BLOB) || '|' || CAST(delivered_at AS BLOB) || '|' || CAST(page_id AS BLOB))"
         " FROM delivery_audit WHERE page_id IS NOT NULL GROUP BY CAST(tier AS BLOB)").fetchall()}
@@ -143,8 +143,9 @@ def measure(log, since=None):
         for code in _decode_text(codes, "reason_codes").split(","):
             if code:
                 verdicts_by_reason[code] += 1
-    conflicts_resolved = conn.execute(
-        "SELECT count(*) FROM datom WHERE a = 'wisdom.supersedes'").fetchone()[0]
+    conflicts_resolved = sum(
+        1 for (a,) in conn.execute("SELECT CAST(a AS BLOB) FROM datom")
+        if _decode_text(a, "attribute") == "wisdom.supersedes")
     try:
         lease_acquisitions = int(log.get_meta("lease_token_highwater", "0") or 0)
     except (TypeError, ValueError) as err:

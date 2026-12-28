@@ -46,3 +46,42 @@ def test_measure_report(project):
     assert report["deliveries"] == 3
     assert report["tokens_by_tier"]["on_demand"] > 0
     assert report["log"]["txs"] == 3  # recall is read-only: no log tx
+
+
+def test_measure_counters_blob_storage_class(project):
+    """BLOB-converted op/a rows still count (R142 F1)."""
+    from wisdom.ops import forget
+
+    log = TxLog.open(project)
+    _seed(log)
+    _tid = log.conn.execute(
+        "SELECT id FROM datom WHERE op='assert' LIMIT 1").fetchone()[0]
+    forget(log, {
+        "protocol_version": "0.1", "idempotency_key": "meas-forget-001",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "mode": "redact", "reason_code": "user_request",
+        "authorization": {"principal": "user:o", "role": "owner"},
+        "selectors": {"datom_ids": [_tid]}}, now=NOW)
+    log.append(op="checkpoint", writer_session_id="session:test",
+               datoms=[{"e": "fact:sup", "a": "wisdom.supersedes", "v": [_tid],
+                        "op": "assert", "trust": "user",
+                        "provenance": {"channel": "user_message",
+                                       "harness_id": "opencode",
+                                       "session_id": "session:test",
+                                       "actor": "user:o",
+                                       "source_ref": None},
+                        "valid_from": None, "valid_to": None}],
+               now=NOW, idempotency_key="meas-sup-0001")
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE datom SET a=CAST(a AS BLOB) WHERE a='wisdom.supersedes'")
+    log.conn.commit()
+    m = measure(log)
+    assert m["datoms_by_op"]["redact"] == 1
+    assert m["redactions"] == 1
+    assert m["conflicts_resolved"] == 1
+    log.close()

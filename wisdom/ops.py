@@ -2245,12 +2245,14 @@ def commit(log, req, now=None):
             committed = []
             for did in result["datom_ids"]:
                 _row = log.conn.execute(
-                    "SELECT op, a FROM datom WHERE id = ?",
+                    "SELECT CAST(op AS BLOB), CAST(a AS BLOB) FROM datom"
+                    " WHERE id = ?",
                     (did,)).fetchone()
                 if _row is None:
                     raise WisdomError(
                         STORAGE, "corrupt datom row missing")
-                if _row[0] == "assert" and _row[1] not in (
+                if _decode_text(_row[0], "op") == "assert" \
+                        and _decode_text(_row[1], "attribute") not in (
                         "wisdom.conflict.rule", "wisdom.evidence",
                         "wisdom.rationale"):
                     committed.append(did)

@@ -226,3 +226,26 @@ def test_additive_merge_refused_for_scalars(project):
     scalars = [i for i in page["items"] if i["text"] in ("1", "2")]
     assert len(scalars) == 2
     assert all(i["conflict"]["conflicted"] for i in scalars)  # merge refused for scalars
+
+
+def test_correct_replay_blob_storage_class(project):
+    """Idempotent replay receipt survives BLOB-converted op/a (R142 F1)."""
+    log = TxLog.open(project)
+    old = _seed(log, text="the port is 8080")
+    _targets = [old, {"e": "fact:port", "a": "wisdom.fact.claim",
+                      "v": "the port is 9090"}]
+    receipt = _commit(log, action="correct", rung=None, targets=_targets)
+    assert len(receipt["committed"]) == 1
+    _new = receipt["committed"][0]
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    _rat = log.conn.execute(
+        "SELECT id FROM datom WHERE a='wisdom.rationale'").fetchone()[0]
+    log.conn.execute(
+        "UPDATE datom SET a=CAST(a AS BLOB) WHERE id=?", (_rat,))
+    log.conn.commit()
+    replay = _commit(log, action="correct", rung=None, targets=_targets)
+    assert replay["committed"] == [_new]
+    log.close()
