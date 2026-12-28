@@ -2879,3 +2879,7 @@ Re-review of `d9c3edd` (948 tests): R161 verified; six P3 per-key pin gaps — o
 ## Round 163 (PARTIAL, 0 P0/P1/P2 — 1 P3)
 
 Re-review of `7d36a56` (948 tests): R162 verified (all six legs discriminating; census otherwise complete); one P3 remained — envelope session_id typing loop entry (ops:114) had no discriminating pin at recall/handoff altitude (checkpoint shapes backstopped by TxLog.append gates, so tuple-removal stayed green while recall bound int sid silently and handoff never re-checked). Fixed same round (pin-only): session_id ∈ {123, surrogate} probes at recall AND handoff altitudes in test_envelope_project_id_and_required_legs; tuple-removal mutant RED parent-run (restored GREEN). Full suite: 948 passed.
+
+## Round 164 (PARTIAL, 0 P0/P1/P2 — 1 P3)
+
+Re-review of `d9af37e` (948 tests): R163 verified (session_id pins discriminating at recall/handoff via silent-success mutant traces); one P3 remained — harness-version encodable leg (ops:120) had no pin (harness-id leg pinned wp13:1392; version unused downstream so deletion mutant silently accepts surrogate versions). Fixed same round (pin-only): harness version surrogate probe in test_envelope_project_id_and_required_legs (checkpoint altitude); line-deletion mutant RED parent-run, restored GREEN. Full suite: 948 passed.

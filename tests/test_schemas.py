@@ -353,6 +353,14 @@ def test_envelope_project_id_and_required_legs(project):
     assert _ei_pv2.value.code == "WISDOM_E_INVALID_REQUEST"
     from wisdom.ops import handoff as _handoff, recall as _recall
 
+    with pytest.raises(WisdomError) as _ei5:
+        checkpoint(log, {**_env(boundary="stop", channel="user_message",
+                                observations=[{"e": "fact:port",
+                                               "a": "wisdom.fact.claim",
+                                               "v": "1"}]),
+                         "harness": {"id": "opencode",
+                                     "version": "\ud800v"}}, now=NOW)
+    assert _ei5.value.code == "WISDOM_E_INVALID_REQUEST"
     for _bad_sid in (123, "\ud800"):
         with pytest.raises(WisdomError) as _ei3:
             _recall(log, {**_env(boundary="stop", channel="user_message",
