@@ -39,13 +39,13 @@ def projections(project_dir):
     db = Path(project_dir) / ".wisdom" / "wisdom.db"
     try:
         _wis_link = (Path(project_dir) / ".wisdom").is_symlink()
-    except OSError as _err:
+    except (OSError, MemoryError) as _err:
         raise ValueError(f".wisdom stat failed: {_err}") from _err
     if _wis_link:
         raise ValueError("refusing symlinked .wisdom source directory")
     try:
         _db_isfile = db.is_file()
-    except OSError as _err:
+    except (OSError, MemoryError) as _err:
         raise ValueError(f"db stat failed: {_err}") from _err
     if not _db_isfile:
         raise FileNotFoundError(f"no wisdom log at {project_dir}")
@@ -65,14 +65,14 @@ def projections(project_dir):
         dest_dir.mkdir(parents=True)
         try:
             shutil.copy2(db, dest_dir / "wisdom.db")
-        except OSError as _err:
+        except (OSError, MemoryError) as _err:
             raise ValueError(f"db copy failed: {_err}") from _err
         # Hot rollback journal: fail closed like a non-regular -wal
         # (R85 F8) — projecting without it reports stale state as current.
         _journal = real_db.with_name(real_db.name + "-journal")
         try:
             _journal_hit = _journal.exists() or _journal.is_symlink()
-        except OSError as _err:
+        except (OSError, MemoryError) as _err:
             raise ValueError(f"journal stat failed: {_err}") from _err
         if _journal_hit:
             raise ValueError(f"hot journal present at {_journal}: "
@@ -80,31 +80,31 @@ def projections(project_dir):
         wal = real_db.with_name(real_db.name + "-wal")
         try:
             _wal_hit = wal.exists() or wal.is_symlink()
-        except OSError as _err:
+        except (OSError, MemoryError) as _err:
             raise ValueError(f"wal stat failed: {_err}") from _err
         if _wal_hit:
             try:
                 _wal_isfile = wal.is_file()
-            except OSError as _err:
+            except (OSError, MemoryError) as _err:
                 raise ValueError(f"wal stat failed: {_err}") from _err
             if not _wal_isfile:
                 raise ValueError(f"non-regular wal entry at {wal}")
             try:
                 shutil.copy2(wal, dest_dir / (db.name + "-wal"))
-            except OSError as _err:
+            except (OSError, MemoryError) as _err:
                 raise ValueError(f"wal copy failed: {_err}") from _err
         # Master key lives beside the PROJECT (link side), matching
         # TxLog/keys.py — not beside a symlinked db target (R14 F3).
         master = db.parent / "keys" / "master.key"
         try:
             _master_isfile = master.is_file()
-        except OSError as _err:
+        except (OSError, MemoryError) as _err:
             raise ValueError(f"master stat failed: {_err}") from _err
         if _master_isfile:
             try:
                 (dest_dir / "keys").mkdir(parents=True, exist_ok=True)
                 shutil.copy2(master, dest_dir / "keys" / "master.key")
-            except OSError as _err:
+            except (OSError, MemoryError) as _err:
                 raise ValueError(f"master copy failed: {_err}") from _err
         log = TxLog.open(copy_root)
         try:

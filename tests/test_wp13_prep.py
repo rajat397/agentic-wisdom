@@ -13037,3 +13037,93 @@ def test_verify_read_memoryerror_verdict(project, tmp_path, monkeypatch):
 
     monkeypatch.setattr(_P, "read_bytes", _boom)
     assert verify_export(str(out))["ok"] is False
+
+
+def test_cli_stdin_read_memoryerror_typed(project, monkeypatch, capsys):
+    """stdin.read() MemoryError: typed INVALID JSON (R117 F1i)."""
+    import json as _json
+
+    from wisdom.cli import main
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+
+    class _BadStdin:
+        def read(self, *a, **k):
+            raise MemoryError("oom")
+
+    monkeypatch.setattr("sys.stdin", _BadStdin())
+    rc = main(["checkpoint", "--project", str(project)])
+    _out = capsys.readouterr().out
+    assert rc != 0
+    assert _json.loads(_out)["error"]["code"] == "WISDOM_E_INVALID_REQUEST"
+
+
+def test_import_copy_memoryerror_storage(project, tmp_path, monkeypatch):
+    """copy2 MemoryError during import: STORAGE typed (R117 F1ii)."""
+    import pytest
+
+    import wisdom.portability as _pf
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, handoff
+    from wisdom.portability import export_log, import_export
+    from wisdom.txlog import TxLog
+
+    src = TxLog.open(project / "src")
+    checkpoint(src, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "import fact"}]}, now=NOW)
+    handoff(src, {**_valid_env("h1"), "task": "blob seed brief",
+                  "parent_session": "session:parent",
+                  "child": {"agent_role": "worker"}, "state": {},
+                  "decisions": [], "evidence": [], "next_move": "go",
+                  "open_questions": [], "budget": {"max_tokens": 1500}},
+            now=NOW)
+    out = tmp_path / "exp"
+    export_log(src, str(out))
+    src.close()
+    dst = TxLog.open(project)
+
+    def _boom(*a, **k):
+        raise MemoryError("oom")
+
+    monkeypatch.setattr(_pf.shutil, "copy2", _boom)
+    with pytest.raises(WisdomError) as ei:
+        import_export(dst, str(out), role="owner", principal="user:o",
+                      session="session:imp", now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    dst.close()
+
+
+def test_differ_copy_memoryerror_valueerror(project, monkeypatch):
+    """copy2 MemoryError in projections(): ValueError (R117 F1iii)."""
+    import pytest
+
+    import interop.differ as _differ
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+
+    def _boom(*a, **k):
+        raise MemoryError("oom")
+
+    monkeypatch.setattr(_differ.shutil, "copy2", _boom)
+    with pytest.raises(ValueError):
+        _differ.projections(str(project))
+
+
+def test_perf_cpuinfo_memoryerror_tolerated(monkeypatch):
+    """cpuinfo read MemoryError: _machine returns str (R117 F1iv)."""
+    from pathlib import Path as _P
+
+    from wisdom.perf import _machine
+
+    def _boom(self, *a, **k):
+        raise MemoryError("oom")
+
+    monkeypatch.setattr(_P, "read_text", _boom)
+    assert isinstance(_machine(), str)

@@ -1271,7 +1271,7 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
             _clear_dest_file(_bdest2)
             try:
                 shutil.copy2(blob_src / name, _bdest2)
-            except OSError as _err:
+            except (OSError, MemoryError) as _err:
                 raise WisdomError(
                     STORAGE, f"blob copy failed: {_err}") from _err
 

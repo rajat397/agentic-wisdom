@@ -2690,3 +2690,7 @@ Re-review of `65ce8a2` (838 tests): PARTIAL on one grouped P3; R114 fixes verifi
 ## Round 116 (PARTIAL, 0 P0/P1/P2 — 1 grouped P3)
 
 Re-review of `65ce8a2` (838 tests): PARTIAL on one grouped P3; R115 fixes verified (hook canonical tuple, auditor reproduce loads, portability central read wrap — all with sensitive pins). Same-class remnants fixed same round: MemoryError added to the remaining typed-contract FS-read tuples — CLI adapter dest reads (MemoryError→STORAGE arm), handoff blob read, keys master read loop, MCP blob serve + export-signature blob reads + export-cache read, hook brief-cache read (cache miss, brief regenerated and returned). Tests: +5 monkeypatched-MemoryError pins (one per boundary family). Full suite: 864 passed.
+
+## Round 117 (PARTIAL, 0 P0/P1/P2 — 1 grouped P3)
+
+Re-review of `509274a` (864 tests): PARTIAL on one grouped P3; R116 fixes verified (all claimed tuples widened, pin sensitivities by trace, census clean). Remainders fixed same round: MemoryError added to the last narrow FS-read tuples — CLI stdin read (→INVALID_REQUEST, matching the loads arm), portability import copy2 (→STORAGE), differ projections copy/stat arms (→ValueError, differ() per-side contract unchanged), perf _machine cpuinfo read (best-effort tolerance). Tests: +4 discriminated monkeypatch pins. Full suite: 868 passed.

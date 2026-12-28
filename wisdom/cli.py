@@ -141,7 +141,7 @@ def _adapter_dest(args):
 def _request(args):
     try:
         raw = sys.stdin.read()
-    except UnicodeDecodeError as err:
+    except (UnicodeDecodeError, MemoryError) as err:
         raise WisdomError(
             INVALID_REQUEST, f"request is not UTF-8 JSON: {err}") from err
     try:
