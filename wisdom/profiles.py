@@ -120,8 +120,14 @@ def install_profile(project_dir, name):
         raise WisdomError(STORAGE, f"profile dir failed: {err}") from err
     dest = dest_dir / "profile.json"
     tmp = dest.with_suffix(".json.tmp")
-    if tmp.is_symlink() or (tmp.exists()
-                             and not stat.S_ISREG(tmp.lstat().st_mode)):
+    try:
+        _tmode = tmp.lstat().st_mode
+        _tmp_bad = stat.S_ISLNK(_tmode) or not stat.S_ISREG(_tmode)
+    except FileNotFoundError:
+        _tmp_bad = False
+    except OSError as err:
+        raise WisdomError(STORAGE, f"profile tmp stat failed: {err}") from err
+    if _tmp_bad:
         try:
             tmp.unlink()  # never write through a planted link/FIFO (R86 F5/R88 F5)
         except OSError as err:

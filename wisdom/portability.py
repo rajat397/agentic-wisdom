@@ -722,8 +722,13 @@ def export_log(log, out_dir):
                 raise WisdomError(
                     STORAGE, f"dest blobs unreadable: {err}") from err
             for _entry in _pf_entries:
+                try:
+                    _entry_is_dir = _entry.is_dir()
+                except OSError as _err:
+                    raise WisdomError(
+                        STORAGE, f"dest entry stat failed: {_err}") from _err
                 if _entry.name not in _planned_blobs \
-                        and _entry.is_dir() and not _entry.is_symlink():
+                        and _entry_is_dir and not _entry.is_symlink():
                     raise WisdomError(
                         STORAGE,
                         f"stale blob dest is a directory: {_entry}")
@@ -796,7 +801,12 @@ def export_log(log, out_dir):
                     STORAGE, f"dest blobs unreadable: {err}") from err
             for _entry in _purge_entries:
                 if _entry.name not in blobs:
-                    if _entry.is_dir() and not _entry.is_symlink():
+                    try:
+                        _entry_is_dir2 = _entry.is_dir()
+                    except OSError as _err:
+                        raise WisdomError(
+                            STORAGE, f"dest entry stat failed: {_err}") from _err
+                    if _entry_is_dir2 and not _entry.is_symlink():
                         raise WisdomError(
                             STORAGE,
                             f"stale blob dest is a directory: {_entry}")
@@ -831,9 +841,15 @@ def verify_export(out_dir):
     out = _out_path(out_dir)
     path = out / "log.jsonl"
     manifest_path = out / "manifest.json"
-    if not path.exists():
+    try:
+        _log_exists = path.exists()
+        _man_exists = manifest_path.exists()
+    except OSError as err:
+        return {"ok": False, "bad_tx": None,
+                "reason": f"export unreadable: {err}", "txs": 0}
+    if not _log_exists:
         return {"ok": False, "bad_tx": None, "reason": "log.jsonl missing", "txs": 0}
-    if not manifest_path.exists():
+    if not _man_exists:
         return {"ok": False, "bad_tx": None, "reason": "manifest.json missing", "txs": 0}
     try:
         manifest = _loads_strict(_read_regular_bytes(manifest_path).decode("utf-8"))

@@ -12152,3 +12152,86 @@ def test_txlog_parent_eacces_storage(project, tmp_path):
         assert "WISDOM_E_STORAGE" in proc.stderr
     finally:
         _os.chmod(project, 0o755)
+
+
+def test_profiles_install_eacces_storage(project):
+    """install under chmod-000 .wisdom: typed STORAGE (R103 F2)."""
+    import os as _os
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.profiles import install_profile
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+    _os.chmod(project / ".wisdom", 0o000)
+    try:
+        with pytest.raises(WisdomError) as ei:
+            install_profile(str(project), "wisdom-min")
+        assert ei.value.code == "WISDOM_E_STORAGE"
+    finally:
+        _os.chmod(project / ".wisdom", 0o755)
+
+
+def test_verify_dir_eacces_verdict(tmp_path):
+    """chmod-000 export dir: ok=False dict, no raw PermissionError (R103 F3)."""
+    import os as _os
+
+    from wisdom.portability import verify_export
+
+    out = tmp_path / "exp"
+    (out / "blobs" / "sha256").mkdir(parents=True)
+    (out / "manifest.json").write_text(
+        '{"project_id":"project:x","log_head":"GENESIS"'
+        + ',"tx_count":0,"schema_versions":["1"],'
+        '"tokenizer":"approx:chars/4","blobs":[],"legal_holds":[]}')
+    (out / "log.jsonl").write_text("")
+    _os.chmod(out, 0o000)
+    try:
+        assert verify_export(str(out))["ok"] is False
+    finally:
+        _os.chmod(out, 0o755)
+
+
+def test_forget_shred_dangling_blob_link(project, tmp_path):
+    """Dangling symlink at blob path: shred unlinks it, receipt ok (R103 F5)."""
+    from wisdom.ops import forget
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    ids = _two_blob_setup(log)
+    _bdir = project / ".wisdom" / "blobs" / "sha256"
+    _bdir.mkdir(parents=True, exist_ok=True)
+    (_bdir / ("aa" * 32)).symlink_to(tmp_path / "missing-target")
+    receipt = forget(log, {**_valid_env("f1"), "mode": "shred",
+                           "reason_code": "user_request",
+                           "authorization": {"principal": "user:o",
+                                             "role": "owner"},
+                           "selectors": {"datom_ids": ids}}, now=NOW)
+    assert receipt["status"] == "ok"
+    assert not (_bdir / ("aa" * 32)).is_symlink()
+    assert not (_bdir / ("aa" * 32)).exists()
+    log.close()
+
+
+def test_cli_expanduser_runtime_typed(project, monkeypatch, capsys):
+    """expanduser RuntimeError: typed STORAGE JSON (R103 F6)."""
+    import json as _json
+    import os as _os
+
+    from wisdom.cli import main
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+
+    def _boom(_p):
+        raise RuntimeError("no home")
+
+    monkeypatch.setattr(_os.path, "expanduser", _boom)
+    rc = main(["ingest", "--project", str(project), "--db", "~/x.db"])
+    out = capsys.readouterr().out
+    assert rc != 0
+    assert _json.loads(out)["error"]["code"] == "WISDOM_E_STORAGE"

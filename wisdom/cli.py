@@ -108,6 +108,13 @@ def _adapter_source():
     raise WisdomError(STORAGE, f"adapter source missing: {pkg_dir / 'adapters'}")
 
 
+def _expanduser_or_storage(_p):
+    try:
+        return os.path.expanduser(_p)
+    except RuntimeError as err:
+        raise WisdomError(STORAGE, f"db path expand failed: {err}") from err
+
+
 def _adapter_dest(args):
     if args.dest:
         return Path(args.dest)
@@ -380,7 +387,7 @@ def main(argv=None):
 
             _out({"status": "ok", **ingest(
                 log,
-                os.path.expanduser(args.db),
+                _expanduser_or_storage(args.db),
                 project_dir=args.source_project or args.project,
                 limit=args.limit,
                 now=pinned_now,

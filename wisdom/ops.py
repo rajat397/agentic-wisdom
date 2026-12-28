@@ -3031,7 +3031,7 @@ def forget(log, req, now=None):
         _deleted_files = 0
         for _h in sorted(_refs_s - _remaining_refs):
             _fp = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256" / _h
-            if _fp.exists():
+            if _fp.exists() or _fp.is_symlink():
                 try:
                     _fp.unlink()
                 except OSError as _err:
@@ -3156,7 +3156,7 @@ def forget(log, req, now=None):
                 STORAGE, "refusing symlinked blobs directory in shred")
         for _h in sorted(_refs_r - _remaining_r):
             _fp = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256" / _h
-            if _fp.exists():
+            if _fp.exists() or _fp.is_symlink():
                 try:
                     _fp.unlink()
                 except OSError as _err:

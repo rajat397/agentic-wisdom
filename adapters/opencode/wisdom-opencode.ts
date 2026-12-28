@@ -43,7 +43,10 @@ function log(line: string) {
     try {
       const _st = fs.lstatSync(LOG)
       if (_st.isSymbolicLink() || !_st.isFile()) fs.unlinkSync(LOG)
-      // unlink failure must not fall through to append-through (R102 F3)
+    } catch {}
+    // Re-lstat after the unlink attempt: a failed unlink must not fall
+    // through to append-through (R103 F1).
+    try {
       const _st2 = fs.lstatSync(LOG)
       if (_st2.isSymbolicLink() || !_st2.isFile()) return
     } catch {}
