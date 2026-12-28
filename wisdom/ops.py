@@ -719,19 +719,52 @@ def _verified_asserts(log, max_seq=None):
                _row[1], _row[2])
 
 def _load_supersedes(log, skip_ids=frozenset(), max_seq=None):
-    """Verified (did, tx_seq, targets) for wisdom.supersedes rows (R70 F3):
-    content-filtered via _verified_asserts (R75 F1), content-sourced."""
-    out = []
-    for _did, _cont, _prov, _seq, _corrupt, _ce2, _ca2, _ctext, _vtext \
-            in _verified_asserts(log, max_seq=max_seq):
-        _match_a = _cont.get("a") if _cont is not None else _ca2
-        if _match_a != "wisdom.supersedes":
+    """Verified (did, tx_seq, targets) for wisdom.supersedes rows (R70 F3).
+
+    Recall-hot-path prefilter (R80 perf): canonical content JSON carries
+    the literal marker `"a":"wisdom.supersedes"`, so candidates are found
+    by substring + column-a without decrypting every assert row; each
+    candidate then gets full plain_content + parity + identity (R75 F1
+    mint protection preserved: flipped-away rows still surface here).
+    Shape-destroyed content without the marker and with a flipped column
+    evades — recorded shape-destroyed residual family."""
+    _needle = b'"a":"wisdom.supersedes"'
+    _candidates = []
+    for _did, _cb, _ca_b, _seq in log.conn.execute(
+            "SELECT id, CAST(content AS BLOB), CAST(a AS BLOB), tx_seq"
+            " FROM datom WHERE op='assert' ORDER BY tx_seq"):
+        if max_seq is not None and _seq > max_seq:
             continue
-        if _corrupt:
+        _cbytes = bytes(_cb) if isinstance(_cb, (bytes, bytearray)) else b""
+        _abytes = bytes(_ca_b) if isinstance(
+            _ca_b, (bytes, bytearray)) else b""
+        if _needle in _cbytes or _abytes == b"wisdom.supersedes":
+            _candidates.append((_did, _seq))
+    out = []
+    for _did, _seq in _candidates:
+        _row = log.conn.execute(
+            "SELECT CAST(content AS BLOB), CAST(v_json AS BLOB),"
+            " CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB),"
+            " CAST(trust AS BLOB), CAST(valid_from AS BLOB),"
+            " CAST(valid_to AS BLOB), CAST(provenance AS BLOB)"
+            " FROM datom WHERE id = ?", (_did,)).fetchone()
+        if _row is None:
+            raise WisdomError(STORAGE, "corrupt supersedes row missing")
+        _full = log.plain_content(_row[0], _did, _row[1])
+        log.verify_datom_identity(_did, _full, _row[1], tx_seq=_seq)
+        if _decode_text(_row[2], "entity") != _full.get("e") \
+                or _decode_text(_row[3], "attribute") != _full.get("a") \
+                or _full.get("a") != "wisdom.supersedes" \
+                or _decode_text(_row[4], "op") != _full.get("op") \
+                or _decode_text(_row[5], "trust") != _full.get("trust") \
+                or _decode_text(_row[6], "valid_from") \
+                != _full.get("valid_from") \
+                or _decode_text(_row[7], "valid_to") \
+                != _full.get("valid_to") \
+                or not _prov_equal(_full.get("provenance"),
+                                   _loads_obj(_row[8], "provenance")):
             raise WisdomError(
-                STORAGE, "supersedes wrapper corrupt")  # R75 F1-mint
-        _full = log.plain_content(_ctext, _did, _vtext)
-        log.verify_datom_identity(_did, _full, _vtext, tx_seq=_seq)
+                STORAGE, "supersedes column/content mismatch")
         if _did in skip_ids:
             continue  # verified above, then excluded (R71 F6)
         _sv = _full.get("v")
