@@ -96,6 +96,8 @@ def _project_dir(project_dir):
 
 def _wisdom_dir(project_dir):
     _wd = _project_dir(project_dir) / ".wisdom"
+    if _wd.exists() and not _wd.is_dir() and not _wd.is_symlink():
+        raise WisdomError(STORAGE, ".wisdom is not a directory")
     if _wd.is_symlink():
         # Planted .wisdom redirect: refuse like TxLog (R88 F1)
         raise WisdomError(STORAGE, "refusing symlinked .wisdom directory")
@@ -114,8 +116,11 @@ def install_profile(project_dir, name):
             tmp.unlink()  # never write through a planted link/FIFO (R86 F5/R88 F5)
         except OSError as err:
             raise WisdomError(STORAGE, f"profile tmp unlink failed: {err}") from err
-    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, dest)
+    try:
+        tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, dest)
+    except OSError as err:
+        raise WisdomError(STORAGE, f"profile install failed: {err}") from err
     return dest
 
 

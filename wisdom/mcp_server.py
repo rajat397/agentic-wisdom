@@ -408,7 +408,11 @@ def _read_resource(log, uri):
             if _blob_dir.is_dir():
                 for _bp in sorted(_blob_dir.iterdir(), key=lambda q: q.name):
                     _feed(os.fsencode(_bp.name))
-                    _feed(b"file" if _bp.is_file() else b"other")
+                    # Content digest: corrupted bytes must miss (R93 F4)
+                    if _bp.is_file() and not _bp.is_symlink():
+                        _feed(hashlib.sha256(_bp.read_bytes()).hexdigest())
+                    else:
+                        _feed(b"nonregular")
             _head = _sig.hexdigest()
         except (OSError, _sqlite3.Error) as _err:
             raise WisdomError(

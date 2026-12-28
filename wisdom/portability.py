@@ -217,7 +217,13 @@ def _validate_datom(d, redact_refs=None):
 def _blob_names(out):
     blob_dir = Path(out) / "blobs" / "sha256"
     if not blob_dir.exists():
-        return []
+        _root = blob_dir.parent
+        try:
+            _root.lstat()
+        except OSError:
+            return []
+        raise WisdomError(
+            STORAGE, "blobs path is not a directory")
     # ALL entries (R91 F4): unlisted non-regular entries must mismatch
     # manifest inventory, not vanish from it.
     return sorted(p.name for p in blob_dir.iterdir())
@@ -271,6 +277,10 @@ def export_log(log, out_dir):
             raise WisdomError(
                 STORAGE, "export out path is not a directory")
         out.mkdir(parents=True, exist_ok=True)
+        # Dest preflight (R93 F3): clear/refuse dest blob dirs BEFORE the
+        # log write so a refusal never destroys a prior good export.
+        _clear_dest_dir(out / "blobs")
+        _clear_dest_dir(out / "blobs" / "sha256")
         _holds = []
         for (_k,) in log.conn.execute(
                 "SELECT CAST(key AS BLOB) FROM meta"
@@ -912,7 +922,7 @@ def verify_export(out_dir):
         return {"ok": False, "bad_tx": None, "reason": "manifest log_head mismatch", "txs": len(lines)}
     try:
         on_disk = _blob_names(out)
-    except OSError as err:
+    except (OSError, WisdomError) as err:
         return {"ok": False, "bad_tx": None,
                 "reason": f"blobs unreadable: {err}", "txs": len(lines)}
     _blobs = manifest.get("blobs", [])
@@ -1005,6 +1015,14 @@ def import_export(log, out_dir, *, role, principal, session, now=None):
         raise WisdomError(PROJECT_NOT_FOUND,
                           f"project {_safe_repr(manifest_project)} is not bound to this log")
 
+    # Dest preflight (R93 F1): blobs component damage is knowable before
+    # any append — refuse before mutating/binding.
+    _dest_blobs = Path(log.project_dir) / ".wisdom" / "blobs"
+    for _comp in (_dest_blobs, _dest_blobs / "sha256"):
+        if _comp.exists() and not _comp.is_symlink() \
+                and not _comp.is_dir():
+            raise WisdomError(
+                STORAGE, "import dest blobs path is not a directory")
     _lease = log.acquire_lease(f"import:{session}", ttl_seconds=30)
     imported = skipped = 0
     try:

@@ -11074,3 +11074,172 @@ def test_ingest_fifo_db_storage(project, tmp_path):
     assert not _t.is_alive()
     assert _done == ["WISDOM_E_STORAGE"]
     log.close()
+
+
+def test_import_blobs_as_file_no_bind(project, tmp_path):
+    """Import dest blobs-as-file: STORAGE before append/bind (R93 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, handoff
+    from wisdom.portability import export_log, import_export
+    from wisdom.txlog import TxLog
+
+    src = TxLog.open(project / "src")
+    checkpoint(src, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "import fact"}]}, now=NOW)
+    handoff(src, {**_valid_env("h1"), "task": "blob seed brief",
+                  "parent_session": "session:parent",
+                  "child": {"agent_role": "worker"}, "state": {},
+                  "decisions": [], "evidence": [], "next_move": "go",
+                  "open_questions": [], "budget": {"max_tokens": 1500}},
+            now=NOW)
+    out = tmp_path / "exp"
+    export_log(src, str(out))
+    src.close()
+    dst = TxLog.open(project)
+    _head = dst.head()
+    (project / ".wisdom" / "blobs").write_text("not a dir")
+    with pytest.raises(WisdomError) as ei:
+        import_export(dst, str(out), role="owner", principal="user:o",
+                      session="session:imp", now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    assert dst.head() == _head
+    assert dst.get_meta("project_id") is None
+    dst.close()
+
+
+def test_verify_blobs_as_file_mismatch(tmp_path):
+    """blobs-as-regular-file: verify ok=False (R93 F2)."""
+    from wisdom.portability import verify_export
+
+    out = tmp_path / "exp"
+    out.mkdir()
+    (out / "manifest.json").write_text(
+        '{"project_id":"project:x","log_head":"GENESIS"'
+        + ',"tx_count":0,"schema_versions":["1"],'
+        '"tokenizer":"approx:chars/4","blobs":[],"legal_holds":[]}')
+    (out / "log.jsonl").write_text("")
+    (out / "blobs").write_text("not a dir")
+    assert verify_export(str(out))["ok"] is False
+
+
+def test_export_dest_preflight_preserves_prior(project, tmp_path):
+    """Planted sha256-as-file: STORAGE before log.jsonl overwrite (R93 F3)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, handoff
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "export fact"}]}, now=NOW)
+    handoff(log, {**_valid_env("h1"), "task": "blob seed brief",
+                  "parent_session": "session:parent",
+                  "child": {"agent_role": "worker"}, "state": {},
+                  "decisions": [], "evidence": [], "next_move": "go",
+                  "open_questions": [], "budget": {"max_tokens": 1500}},
+            now=NOW)
+    out = tmp_path / "out"
+    export_log(log, str(out))
+    _prior_log = (out / "log.jsonl").read_bytes()
+    _prior_manifest = (out / "manifest.json").read_bytes()
+    _sha_dir = out / "blobs" / "sha256"
+    import shutil as _sh
+    _sh.rmtree(_sha_dir)
+    _sha_dir.write_text("not a dir")
+    checkpoint(log, {**_valid_env("seed2"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:y",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "changed fact"}]}, now=NOW)
+    with pytest.raises(WisdomError) as ei:
+        export_log(log, str(out))
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    assert (out / "log.jsonl").read_bytes() == _prior_log
+    assert (out / "manifest.json").read_bytes() == _prior_manifest
+    log.close()
+
+
+def test_mcp_export_blob_corrupt_reread_storage(project):
+    """Corrupted source blob bytes: MCP re-read STORAGEs (R93 F4)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.mcp_server import _read_resource
+    from wisdom.ops import checkpoint, handoff
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "export fact"}]}, now=NOW)
+    handoff(log, {**_valid_env("h1"), "task": "blob seed brief",
+                  "parent_session": "session:parent",
+                  "child": {"agent_role": "worker"}, "state": {},
+                  "decisions": [], "evidence": [], "next_move": "go",
+                  "open_questions": [], "budget": {"max_tokens": 1500}},
+            now=NOW)
+    _pid = log.get_meta("project_id")
+    _uri = f"wisdom://{_pid}/export/head"
+    _read_resource(log, _uri)  # prime cache
+    _bdir = project / ".wisdom" / "blobs" / "sha256"
+    _name = next(p.name for p in _bdir.iterdir() if p.is_file())
+    (_bdir / _name).write_bytes(b"corrupted-bytes")
+    with pytest.raises(WisdomError) as ei:
+        _read_resource(log, _uri)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_export_out_as_file_storage(project, tmp_path):
+    """Out path as regular file: STORAGE (R93 F6)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "export fact"}]}, now=NOW)
+    _out_file = tmp_path / "outfile"
+    _out_file.write_text("not a dir")
+    with pytest.raises(WisdomError) as ei:
+        export_log(log, str(_out_file))
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    assert _out_file.read_text() == "not a dir"
+    log.close()
+
+
+def test_profiles_wisdom_as_file_storage(project):
+    """install_profile with .wisdom-as-file: typed STORAGE (R93 F5)."""
+    import shutil as _sh
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.profiles import install_profile
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+    _sh.rmtree(project / ".wisdom")
+    (project / ".wisdom").write_text("not a dir")
+    with pytest.raises(WisdomError) as ei:
+        install_profile(str(project), "wisdom-min")
+    assert ei.value.code == "WISDOM_E_STORAGE"
