@@ -11391,3 +11391,95 @@ def test_profiles_wisdom_as_file_storage(project):
     with pytest.raises(WisdomError) as ei:
         install_profile(str(project), "wisdom-min")
     assert ei.value.code == "WISDOM_E_STORAGE"
+
+
+def _two_blob_setup(log):
+    from wisdom.ops import checkpoint
+
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:a",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "blob:sha256:" + "aa" * 32},
+                                          {"e": "fact:b",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "blob:sha256:" + "bb" * 32}]},
+                   now=NOW)
+    return s["accepted"]
+
+
+def test_forget_shred_blob_dir_preflight_no_append(project, tmp_path):
+    """Dir at first blob path: refuse BEFORE append, head unchanged (R95 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import forget
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    ids = _two_blob_setup(log)
+    _head = log.head()
+    _bdir = project / ".wisdom" / "blobs" / "sha256"
+    _bdir.mkdir(parents=True, exist_ok=True)
+    (_bdir / ("aa" * 32)).mkdir()
+    with pytest.raises(WisdomError) as ei:
+        forget(log, {**_valid_env("f1"), "mode": "shred",
+                     "reason_code": "user_request",
+                     "authorization": {"principal": "user:o", "role": "owner"},
+                     "selectors": {"datom_ids": ids}}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    assert log.head() == _head
+    log.close()
+
+
+def test_forget_noop_retry_heals_orphan_blobs(project, tmp_path):
+    """Retry after orphaning: blob files unlinked by heal path (R95 F1)."""
+    from wisdom.ops import forget
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    ids = _two_blob_setup(log)
+    _req = {**_valid_env("f1"), "mode": "shred",
+            "reason_code": "user_request",
+            "authorization": {"principal": "user:o", "role": "owner"},
+            "selectors": {"datom_ids": ids}}
+    forget(log, dict(_req), now=NOW)
+    _bdir = project / ".wisdom" / "blobs" / "sha256"
+    _bdir.mkdir(parents=True, exist_ok=True)
+    (_bdir / ("aa" * 32)).write_bytes(b"orphaned")
+    (_bdir / ("bb" * 32)).write_bytes(b"orphaned")
+    forget(log, {**_req, "idempotency_key": "key-f2-xxxxxxxx"}, now=NOW)
+    assert not (_bdir / ("aa" * 32)).exists()
+    assert not (_bdir / ("bb" * 32)).exists()
+    log.close()
+
+
+def test_export_wisdom_as_file_postopen_storage(project, tmp_path):
+    """.wisdom swapped to file after open: export STORAGE (R95 F2)."""
+    import shutil as _sh
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "export fact"}]}, now=NOW)
+    _sh.rmtree(project / ".wisdom" / "blobs", ignore_errors=True)
+    _save = tmp_path / "wisdom-save"
+    _sh.move(str(project / ".wisdom"), str(_save))
+    (project / ".wisdom").write_text("not a dir")
+    try:
+        with pytest.raises(WisdomError) as ei:
+            export_log(log, str(tmp_path / "out"))
+        assert ei.value.code == "WISDOM_E_STORAGE"
+    finally:
+        (project / ".wisdom").unlink()
+        _sh.move(str(_save), str(project / ".wisdom"))
+        log.close()

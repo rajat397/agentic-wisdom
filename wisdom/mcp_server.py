@@ -407,6 +407,18 @@ def _read_resource(log, uri):
             _blob_dir = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256"
             # Non-dir blobs components change the signature (R94 F4):
             # primed-empty caches must not mask a planted file/FIFO.
+            # .wisdom ancestor itself feeds typing too (R95 F2).
+            _wdir_sig = Path(log.project_dir) / ".wisdom"
+            try:
+                import stat as _stat_w
+
+                _wmode = _wdir_sig.lstat().st_mode
+                _feed(b"wisdom-dir" if _stat_w.S_ISDIR(_wmode)
+                      else b"wisdom-nondir")
+            except FileNotFoundError:
+                _feed(b"wisdom-absent")
+            except OSError:
+                _feed(b"wisdom-inaccessible")
             for _comp in (_blob_dir.parent, _blob_dir):
                 try:
                     _cmode = _comp.lstat().st_mode

@@ -2709,6 +2709,29 @@ def forget(log, req, now=None):
                 _stack.extend(_o)
         return _out
 
+    def _remaining_blob_refs(exclude_ids):
+        _refs = set()
+        for _oid, _ovtext in log.conn.execute(
+                "SELECT id, CAST(v_json AS BLOB) FROM datom WHERE op='assert'"):
+            if _oid in exclude_ids:
+                continue
+            _refs |= _blob_refs(log.plain_v(_loads_stored(_ovtext), _oid))
+        return _refs
+
+    def _refuse_blob_dirs(hashes):
+        import stat as _stat_r
+
+        _bdir = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256"
+        for _h in sorted(hashes):
+            _fp = _bdir / _h
+            try:
+                _mode = _fp.lstat().st_mode
+            except OSError:
+                continue
+            if _stat_r.S_ISDIR(_mode):
+                raise WisdomError(
+                    STORAGE, f"blob dest is a directory: {_h}")
+
     def _receipt(status, **kw):
         base = {"status": status, "mode": mode, "dry_run": dry_run,
                 "tx_seq": None, "redaction_id": None, "redaction_ids": [],
@@ -2786,11 +2809,39 @@ def forget(log, req, now=None):
     if not todo and not held:
         # Idempotent repeat: heal any surviving keys (crash-window), then
         # re-verify rather than silently reporting success.
+        _loaded_existing = _load_datoms(log, list(existing)) if existing else []
         if mode in ("redact", "shred") and not dry_run:
             for _tid in existing:
                 if log.has_key(_tid):
                     log.destroy_key(_tid)
-        _loaded_existing = _load_datoms(log, list(existing)) if existing else []
+            # Heal orphaned blob files (crash-window / prior post-commit
+            # refusal): unlink now-unreferenced refs (R95 F1).
+            _refs_ex = set()
+            for _tid2, _content2, _, _ in _loaded_existing:
+                _refs_ex |= _blob_refs(_content2.get("v"))
+            # Redact datoms carry blob_refs hex lists (their keys survive;
+            # originals read as shred markers post-erasure) (R95 F1 heal).
+            for _rid2 in existing.values():
+                _rt = _load_datoms(log, [_rid2])
+                _rv = _rt[0][1].get("v") if _rt else None
+                if isinstance(_rv, dict):
+                    for _h in _rv.get("blob_refs") or []:
+                        if isinstance(_h, str) and \
+                                re.fullmatch(r"[0-9a-f]{64}", _h):
+                            _refs_ex.add(_h)
+                        else:
+                            _refs_ex |= _blob_refs(_h)
+            _rem_ex = _remaining_blob_refs(set(existing))
+            _todo_unlink = _refs_ex - _rem_ex
+            _refuse_blob_dirs(_todo_unlink)
+            for _h in sorted(_todo_unlink):
+                _fp = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256" / _h
+                if _fp.exists() or _fp.is_symlink():
+                    try:
+                        _fp.unlink()
+                    except OSError as _err:
+                        raise WisdomError(
+                            STORAGE, f"blob unlink failed: {_err}") from _err
         _ver, _locs = _verify(_loaded_existing, list(existing), mode)
         if _locs:
             _partial(_locs, None, sorted(existing.values()), list(existing))
@@ -2847,6 +2898,11 @@ def forget(log, req, now=None):
         if _bdir_s.is_symlink() or (_bdir_s / "sha256").is_symlink():
             raise WisdomError(
                 STORAGE, "refusing symlinked blobs directory in shred")
+        _refs_pre_s = set()
+        for _tid, _content, _, _ in _loaded_s:
+            _refs_pre_s |= _blob_refs(_content.get("v"))
+        _refuse_blob_dirs(_refs_pre_s - _remaining_blob_refs(
+            set(_shredded_all) | set(_redact_by) | set(_retract_by)))
         _lease_s = log.acquire_lease(f"forget:{req['session_id']}", ttl_seconds=30)
         try:
             _sres = log.append(op="forget", writer_session_id=req["session_id"],
@@ -2961,6 +3017,12 @@ def forget(log, req, now=None):
                              or (_bdir_r / "sha256").is_symlink()):
         raise WisdomError(
             STORAGE, "refusing symlinked blobs directory in forget")
+    if mode == "redact":
+        _refs_pre_r = set()
+        for _tid, _content, _, _ in loaded:
+            _refs_pre_r |= _blob_refs(_content.get("v"))
+        _refuse_blob_dirs(_refs_pre_r - _remaining_blob_refs(
+            set(todo) | set(_redact_by) | set(_retract_by)))
     _lease = log.acquire_lease(f"forget:{req['session_id']}", ttl_seconds=30)
     try:
         result = log.append(

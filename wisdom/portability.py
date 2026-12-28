@@ -265,6 +265,21 @@ def export_log(log, out_dir):
         _snap_seq = log.conn.execute(
             "SELECT COALESCE(MAX(tx_seq), 0) FROM tx").fetchone()[0]
         _blob_src0 = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256"
+        # .wisdom ancestor typing (R95 F2): post-open swap to file/link
+        # must not read as "absent blobs tree".
+        import stat as _stat_src
+
+        _wdir_src = Path(log.project_dir) / ".wisdom"
+        try:
+            _wmode = _wdir_src.lstat().st_mode
+        except FileNotFoundError:
+            _wmode = None
+        except OSError as err:
+            raise WisdomError(
+                STORAGE, f"source .wisdom stat failed: {err}") from err
+        if _wmode is not None and not _stat_src.S_ISDIR(_wmode):
+            raise WisdomError(
+                STORAGE, "source .wisdom is not a directory")
         _blobs_root_src = _blob_src0.parent
         if _blobs_root_src.exists() and not _blobs_root_src.is_dir():
             raise WisdomError(
@@ -275,11 +290,15 @@ def export_log(log, out_dir):
         if _blob_src0.parent.is_symlink() or _blob_src0.is_symlink():
             raise WisdomError(
                 STORAGE, "refusing symlinked source blobs directory")
-        _snap_blobs = ({p.name for p in _blob_src0.iterdir()
-                        if len(p.name) == 64
-                        and all(c in "0123456789abcdef" for c in p.name)
-                        and (p.is_file() or p.is_symlink() or p.exists())}
-                       if _blob_src0.exists() else set())
+        try:
+            _snap_blobs = ({p.name for p in _blob_src0.iterdir()
+                            if len(p.name) == 64
+                            and all(c in "0123456789abcdef" for c in p.name)
+                            and (p.is_file() or p.is_symlink() or p.exists())}
+                           if _blob_src0.exists() else set())
+        except OSError as err:
+            raise WisdomError(
+                STORAGE, f"source blobs unreadable: {err}") from err
         out = Path(out_dir)
         if out.is_symlink():
             out.unlink()  # never write through a planted link (R87 F2)
@@ -673,7 +692,12 @@ def export_log(log, out_dir):
                 raise WisdomError(
                     STORAGE, f"source blob {_name} content digest mismatch")
         if _dest_blobs_pf.is_dir():
-            for _entry in list(_dest_blobs_pf.iterdir()):
+            try:
+                _pf_entries = list(_dest_blobs_pf.iterdir())
+            except OSError as err:
+                raise WisdomError(
+                    STORAGE, f"dest blobs unreadable: {err}") from err
+            for _entry in _pf_entries:
                 if _entry.name not in _planned_blobs \
                         and _entry.is_dir() and not _entry.is_symlink():
                     raise WisdomError(
@@ -725,7 +749,12 @@ def export_log(log, out_dir):
             _dest_blobs.unlink()
             _dest_blobs.mkdir(parents=True, exist_ok=True)
         elif _dest_blobs.is_dir():
-            for _entry in list(_dest_blobs.iterdir()):
+            try:
+                _purge_entries = list(_dest_blobs.iterdir())
+            except OSError as err:
+                raise WisdomError(
+                    STORAGE, f"dest blobs unreadable: {err}") from err
+            for _entry in _purge_entries:
                 if _entry.name not in blobs:
                     if _entry.is_dir() and not _entry.is_symlink():
                         raise WisdomError(
