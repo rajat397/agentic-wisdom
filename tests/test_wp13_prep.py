@@ -10861,3 +10861,107 @@ def test_forget_expire_blobs_symlink_ok(project, tmp_path):
     assert receipt["status"] in ("ok", "partial")
     assert log.head() != _head
     log.close()
+
+
+def test_txlog_main_db_type_gates(project, tmp_path):
+    """FIFO/dir main db and .wisdom-as-file: typed STORAGE, no hang (R91 F1)."""
+    import os as _os
+    import subprocess
+    import sys as _sys
+
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+    _db = project / ".wisdom" / "wisdom.db"
+    _db.unlink()
+    _os.mkfifo(_db)
+    _code = ("from wisdom.txlog import TxLog; TxLog.open(%r)" % str(project))
+    proc = subprocess.run([_sys.executable, "-c", _code],
+                          capture_output=True, text=True, timeout=30)
+    assert proc.returncode != 0
+    assert "WISDOM_E_STORAGE" in proc.stderr or "STORAGE" in proc.stderr
+    _db.unlink()
+    _db.mkdir()
+    proc = subprocess.run([_sys.executable, "-c", _code],
+                          capture_output=True, text=True, timeout=30)
+    assert proc.returncode != 0
+    assert "Traceback" not in proc.stderr or "WisdomError" in proc.stderr
+    _db.rmdir()
+    import shutil as _sh
+    _sh.rmtree(project / ".wisdom")
+    (project / ".wisdom").write_text("not a dir")
+    proc = subprocess.run([_sys.executable, "-c", _code],
+                          capture_output=True, text=True, timeout=30)
+    assert proc.returncode != 0
+    assert "Traceback" not in proc.stderr or "WisdomError" in proc.stderr
+
+
+def test_export_reused_dest_purges_stale_blobs(project, tmp_path):
+    """Re-export to same dir purges stale blobs; verify ok (R91 F2)."""
+    from wisdom.ops import checkpoint, handoff
+    from wisdom.portability import export_log, verify_export
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "export fact"}]}, now=NOW)
+    handoff(log, {**_valid_env("h1"), "task": "blob seed brief",
+                  "parent_session": "session:parent",
+                  "child": {"agent_role": "worker"}, "state": {},
+                  "decisions": [], "evidence": [], "next_move": "go",
+                  "open_questions": [], "budget": {"max_tokens": 1500}},
+            now=NOW)
+    out = tmp_path / "out"
+    export_log(log, str(out))
+    _dest_blobs = out / "blobs" / "sha256"
+    _stale = _dest_blobs / ("cd" * 32)
+    _stale.write_bytes(b"stale-erased-bytes")
+    export_log(log, str(out))
+    assert not _stale.exists()
+    assert verify_export(str(out))["ok"] is True
+    log.close()
+
+
+def test_export_sha256_as_file_storage(project, tmp_path):
+    """blobs/sha256 as regular file: export STORAGE typed (R91 F3)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "export fact"}]}, now=NOW)
+    _bdir = project / ".wisdom" / "blobs"
+    _bdir.mkdir(parents=True, exist_ok=True)
+    (_bdir / "sha256").write_text("not a dir")
+    with pytest.raises(WisdomError) as ei:
+        export_log(log, str(tmp_path / "out"))
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_verify_unlisted_fifo_blob_mismatch(tmp_path):
+    """Unlisted FIFO in export blobs: verify ok=False (R91 F4)."""
+    import os as _os
+
+    from wisdom.portability import verify_export
+
+    out = tmp_path / "exp"
+    (out / "blobs" / "sha256").mkdir(parents=True)
+    (out / "manifest.json").write_text(
+        '{"project_id":"project:x","log_head":"sha256:' + "00" * 32
+        + '","tx_count":0,"schema_versions":["1"],'
+        '"tokenizer":"approx:chars/4","blobs":[],"legal_holds":[]}')
+    (out / "log.jsonl").write_text("")
+    _os.mkfifo(out / "blobs" / "sha256" / ("ef" * 32))
+    assert verify_export(str(out))["ok"] is False

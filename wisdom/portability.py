@@ -46,12 +46,19 @@ def _clear_dest_file(path):
 
     try:
         _mode = Path(path).lstat().st_mode
-    except (FileNotFoundError, OSError):
+    except FileNotFoundError:
         return
+    except OSError as err:
+        raise WisdomError(
+            STORAGE, f"dest stat failed: {err}") from err
     if _stat.S_ISDIR(_mode):
         raise WisdomError(STORAGE, f"dest is a directory: {path}")
     if not _stat.S_ISREG(_mode):
-        Path(path).unlink()
+        try:
+            Path(path).unlink()
+        except OSError as err:
+            raise WisdomError(
+                STORAGE, f"dest unlink failed: {err}") from err
 
 
 def _clear_dest_dir(path):
@@ -60,12 +67,19 @@ def _clear_dest_dir(path):
 
     try:
         _mode = Path(path).lstat().st_mode
-    except (FileNotFoundError, OSError):
+    except FileNotFoundError:
         return
+    except OSError as err:
+        raise WisdomError(
+            STORAGE, f"dest stat failed: {err}") from err
     if _stat.S_ISLNK(_mode) or not _stat.S_ISDIR(_mode):
         if _stat.S_ISREG(_mode):
             raise WisdomError(STORAGE, f"dest is not a directory: {path}")
-        Path(path).unlink()
+        try:
+            Path(path).unlink()
+        except OSError as err:
+            raise WisdomError(
+                STORAGE, f"dest unlink failed: {err}") from err
 
 
 def _loads_strict(text):
@@ -204,7 +218,9 @@ def _blob_names(out):
     blob_dir = Path(out) / "blobs" / "sha256"
     if not blob_dir.exists():
         return []
-    return sorted(p.name for p in blob_dir.iterdir() if p.is_file())
+    # ALL entries (R91 F4): unlisted non-regular entries must mismatch
+    # manifest inventory, not vanish from it.
+    return sorted(p.name for p in blob_dir.iterdir())
 
 
 def _project_id(log):
@@ -233,6 +249,13 @@ def export_log(log, out_dir):
         _snap_seq = log.conn.execute(
             "SELECT COALESCE(MAX(tx_seq), 0) FROM tx").fetchone()[0]
         _blob_src0 = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256"
+        _blobs_root_src = _blob_src0.parent
+        if _blobs_root_src.exists() and not _blobs_root_src.is_dir():
+            raise WisdomError(
+                STORAGE, "source blobs path is not a directory")
+        if _blob_src0.exists() and not _blob_src0.is_dir():
+            raise WisdomError(
+                STORAGE, "source blobs/sha256 path is not a directory")
         if _blob_src0.parent.is_symlink() or _blob_src0.is_symlink():
             raise WisdomError(
                 STORAGE, "refusing symlinked source blobs directory")
@@ -631,6 +654,20 @@ def export_log(log, out_dir):
                         STORAGE, f"source blob {name} content digest mismatch")
                 _bdest.write_bytes(_src_bytes)
                 blobs.append(name)
+        # Purge stale dest blobs (reused --out dir): erased/absent source
+        # blobs must not survive a successful re-export (R91 F2).
+        _dest_blobs = out / "blobs" / "sha256"
+        if _dest_blobs.is_symlink():
+            _dest_blobs.unlink()
+            _dest_blobs.mkdir(parents=True, exist_ok=True)
+        elif _dest_blobs.is_dir():
+            for _entry in list(_dest_blobs.iterdir()):
+                if _entry.name not in blobs:
+                    if _entry.is_dir() and not _entry.is_symlink():
+                        raise WisdomError(
+                            STORAGE,
+                            f"stale blob dest is a directory: {_entry}")
+                    _entry.unlink()
         _mdest = out / "manifest.json"
         _clear_dest_file(_mdest)
         _mdest.write_text(json.dumps({

@@ -349,6 +349,17 @@ class TxLog:
             # master key — refuse at the choke point (R87 F1).
             raise WisdomError(
                 STORAGE, "refusing symlinked .wisdom directory")
+        if self.db_path.parent.exists() \
+                and not self.db_path.parent.is_dir():
+            raise WisdomError(STORAGE, ".wisdom is not a directory")
+        _db_ok = True
+        try:
+            import stat as _stat
+            _db_ok = _stat.S_ISREG(self.db_path.stat().st_mode)
+        except FileNotFoundError:
+            _db_ok = True  # absent/dangling: sqlite creates (R14 db symlinks)
+        if not _db_ok:
+            raise WisdomError(STORAGE, "db path is not a regular file")
         # Sidecar symlinks write WAL frames through the link (R90 F3)
         for _suffix in ("-wal", "-shm", "-journal"):
             _side = Path(str(self.db_path) + _suffix)
