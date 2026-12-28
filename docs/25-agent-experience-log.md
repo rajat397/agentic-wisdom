@@ -2706,3 +2706,7 @@ Re-review of `e448fdc` (838 tests): PARTIAL on one grouped P3; R118 fixes verifi
 ## Round 120 (PARTIAL, 0 P0/P1/P2 — 1 P3 pin gap)
 
 Re-review of `6c909d1` (875 tests): PARTIAL on one completeness P3; R119 mechanics verified (keep-set equivalence traced including scrubbed-original and tombstone blob_refs shapes, _loads_strict caller census clean). Fixed same round: pin for file-present keep-set semantics — erased-only blob file restored post-forget is excluded from export (manifest + dest absent) while a live referenced blob is retained byte-identical. Full suite: 876 passed.
+
+## Round 121 (PARTIAL, 0 P0/P1/P2 — 1 P2/1 P3)
+
+Re-review of `e448fdc` (838 tests): PARTIAL; R120 pin verified sensitive both directions (keep accumulation + skip rule traced; restore-step authenticity confirmed). New P2 fixed same round: blob references hide in positions the walks never visited — dict keys and provenance source_ref — so an erased datom's blob bytes shipped in fresh exports (values-only walks in ops._blob_refs and both portability walks). All ref/keep/unlink walks now recognize blob-ref grammar in every string position of whole content (dict keys + values, provenance included); keep-walk stays v-only for scrubbed originals (their provenance is retained verbatim in exports and must not keep erased blobs alive), whole-content for live datoms. Shared-hash and nested-ref semantics pinned file-present (erased excluded, live shared kept byte-identical). Tests: +3. Full suite: 879 passed.

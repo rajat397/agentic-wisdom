@@ -653,7 +653,7 @@ def export_log(log, out_dir):
                         STORAGE,
                         "corrupt tx envelope in export: "
                         "column/content mismatch")
-                _stack = [content.get("v")]
+                _stack = [content]
                 while _stack:
                     _o = _stack.pop()
                     if isinstance(_o, str):
@@ -661,6 +661,7 @@ def export_log(log, out_dir):
                         if _m:
                             _ref_all.add(_m.group(1))
                     elif isinstance(_o, dict):
+                        _stack.extend(_o.keys())
                         _stack.extend(_o.values())
                     elif isinstance(_o, list):
                         _stack.extend(_o)
@@ -681,7 +682,8 @@ def export_log(log, out_dir):
                         STORAGE,
                         "export datom id mismatch")
                 full.append(content)
-                _kstack = [content.get("v")]
+                _kstack = ([content.get("v")] if did in _redacted_ids
+                           else [content])
                 while _kstack:
                     _ko = _kstack.pop()
                     if isinstance(_ko, str):
@@ -689,6 +691,7 @@ def export_log(log, out_dir):
                         if _km:
                             _keep_blobs_all.add(_km.group(1))
                     elif isinstance(_ko, dict):
+                        _kstack.extend(_ko.keys())
                         _kstack.extend(_ko.values())
                     elif isinstance(_ko, list):
                         _kstack.extend(_ko)

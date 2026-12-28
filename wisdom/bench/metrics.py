@@ -278,6 +278,7 @@ def _blob_refs(v):
             if m:
                 out.add(m.group(1))
         elif isinstance(o, dict):
+            stack.extend(o.keys())
             stack.extend(o.values())
         elif isinstance(o, list):
             stack.extend(o)

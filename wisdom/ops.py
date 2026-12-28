@@ -2755,6 +2755,9 @@ def forget(log, req, now=None):
         return _v if _v >= 0 else 30
 
     def _blob_refs(_v):
+        # Whole-structure walk (R121 F1): refs recognized in ALL string
+        # positions (dict keys and values, provenance included) so no
+        # position can hide a blob reference from erasure sets.
         _out = set()
         _stack = [_v]
         while _stack:
@@ -2764,6 +2767,7 @@ def forget(log, req, now=None):
                 if _m:
                     _out.add(_m.group(1))
             elif isinstance(_o, dict):
+                _stack.extend(_o.keys())
                 _stack.extend(_o.values())
             elif isinstance(_o, list):
                 _stack.extend(_o)
@@ -2778,11 +2782,12 @@ def forget(log, req, now=None):
 
     def _remaining_blob_refs(exclude_ids):
         _refs = set()
-        for _oid, _ovtext in log.conn.execute(
-                "SELECT id, CAST(v_json AS BLOB) FROM datom WHERE op='assert'"):
+        for _oid, _cbody, _ovtext in log.conn.execute(
+                "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB)"
+                " FROM datom WHERE op='assert'"):
             if _oid in exclude_ids:
                 continue
-            _refs |= _blob_refs(log.plain_v(_loads_stored(_ovtext), _oid))
+            _refs |= _blob_refs(log.plain_content(_cbody, _oid, _ovtext))
         return _refs
 
     def _refuse_blob_dirs(hashes):
@@ -2907,7 +2912,7 @@ def forget(log, req, now=None):
                     STORAGE, "refusing symlinked blobs directory in heal")
             _refs_ex = set()
             for _tid2, _content2, _, _ in _loaded_existing:
-                _refs_ex |= _blob_refs(_content2.get("v"))
+                _refs_ex |= _blob_refs(_content2)
             # Redact datoms carry blob_refs hex lists (their keys survive;
             # originals read as shred markers post-erasure) (R95 F1 heal).
             for _rid2 in existing.values():
@@ -2976,8 +2981,8 @@ def forget(log, req, now=None):
                 "v": {"redacted": True, "redaction_id": _rid,
                       "original_id": _tid, "reason_class": reason_code,
                       "shredded": True,
-                      **({"blob_refs": sorted(_blob_refs(_content.get("v")))}
-                         if _blob_refs(_content.get("v")) else {})},
+                      **({"blob_refs": sorted(_blob_refs(_content))}
+                         if _blob_refs(_content) else {})},
                 "valid_from": now, "valid_to": None, "op": "redact",
                 "trust": trust_for_channel(channel),
                 "provenance": {
@@ -2998,7 +3003,7 @@ def forget(log, req, now=None):
                 STORAGE, "refusing symlinked blobs directory in shred")
         _refs_pre_s = set()
         for _tid, _content, _, _ in _loaded_s:
-            _refs_pre_s |= _blob_refs(_content.get("v"))
+            _refs_pre_s |= _blob_refs(_content)
         _refuse_blob_dirs(_refs_pre_s - _remaining_blob_refs(
             set(_shredded_all) | set(_redact_by) | set(_retract_by)))
         _lease_s = log.acquire_lease(f"forget:{req['session_id']}", ttl_seconds=30)
@@ -3012,15 +3017,15 @@ def forget(log, req, now=None):
         # Unlink blob files whose only references were shredded.
         _refs_s = set()
         for _tid, _content, _, _ in _loaded_s:
-            _refs_s |= _blob_refs(_content.get("v"))
+            _refs_s |= _blob_refs(_content)
         _remaining_refs = set()
-        for _oid, _ovtext in log.conn.execute(
-                "SELECT id, CAST(v_json AS BLOB) FROM datom WHERE op='assert'"):
+        for _oid, _cbody2, _ovtext in log.conn.execute(
+                "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE op='assert'"):
             if _oid in set(_shredded_all) or _oid in _redact_by or _oid in _retract_by:
                 continue
             try:
                 _remaining_refs |= _blob_refs(
-                    log.plain_v(_loads_stored(_ovtext), _oid))
+                    log.plain_content(_cbody2, _oid, _ovtext))
             except WisdomError:
                 raise
             except Exception as err:
@@ -3096,8 +3101,8 @@ def forget(log, req, now=None):
                 "a": content["a"],
                 "v": {"redacted": True, "redaction_id": _rid,
                       "original_id": tid, "reason_class": reason_code,
-                      **({"blob_refs": sorted(_blob_refs(content.get("v")))}
-                         if _blob_refs(content.get("v")) else {})},
+                      **({"blob_refs": sorted(_blob_refs(content))}
+                         if _blob_refs(content) else {})},
                 "valid_from": now,
                 "valid_to": None,
                 "op": "redact",
@@ -3118,7 +3123,7 @@ def forget(log, req, now=None):
     if mode == "redact":
         _refs_pre_r = set()
         for _tid, _content, _, _ in loaded:
-            _refs_pre_r |= _blob_refs(_content.get("v"))
+            _refs_pre_r |= _blob_refs(_content)
         _refuse_blob_dirs(_refs_pre_r - _remaining_blob_refs(
             set(todo) | set(_redact_by) | set(_retract_by)))
     _lease = log.acquire_lease(f"forget:{req['session_id']}", ttl_seconds=30)
@@ -3138,15 +3143,15 @@ def forget(log, req, now=None):
     if mode == "redact" and todo:
         _refs_r = set()
         for _tid, _content, _, _ in loaded:
-            _refs_r |= _blob_refs(_content.get("v"))
+            _refs_r |= _blob_refs(_content)
         _remaining_r = set()
-        for _oid, _ovtext in log.conn.execute(
-                "SELECT id, CAST(v_json AS BLOB) FROM datom WHERE op='assert'"):
+        for _oid, _cbody2, _ovtext in log.conn.execute(
+                "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE op='assert'"):
             if _oid in set(todo) or _oid in _redact_by or _oid in _retract_by:
                 continue
             try:
                 _remaining_r |= _blob_refs(
-                    log.plain_v(_loads_stored(_ovtext), _oid))
+                    log.plain_content(_cbody2, _oid, _ovtext))
             except WisdomError:
                 raise
             except Exception as err:

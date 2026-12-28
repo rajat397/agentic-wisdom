@@ -13361,3 +13361,104 @@ def test_export_keepset_file_present_semantics(project, tmp_path):
     assert not (out / "blobs" / "sha256" / _ha).exists()
     assert _hb in _manifest["blobs"]
     assert (out / "blobs" / "sha256" / _hb).read_bytes() == b"live-blob-bytes"
+
+
+def _plant_blob(project, _h, _data):
+    _bdir = project / ".wisdom" / "blobs" / "sha256"
+    _bdir.mkdir(parents=True, exist_ok=True)
+    (_bdir / _h).write_bytes(_data)
+
+
+def test_export_prov_ref_erased_excluded(project, tmp_path):
+    """Provenance-position blob ref: erased blob excluded from export (R121 F1)."""
+    import hashlib as _hl
+
+    from wisdom.ops import checkpoint, forget
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    _h = _hl.sha256(b"prov-blob-bytes").hexdigest()
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "source_ref": f"blob:sha256:{_h}",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "prov ref fact"}]},
+                   now=NOW)
+    _plant_blob(project, _h, b"prov-blob-bytes")
+    forget(log, {**_valid_env("f1"), "mode": "redact",
+                 "reason_code": "user_request",
+                 "authorization": {"principal": "user:o", "role": "owner"},
+                 "selectors": {"datom_ids": s["accepted"]}}, now=NOW)
+    _plant_blob(project, _h, b"prov-blob-bytes")  # restore post-forget
+    out = tmp_path / "out"
+    export_log(log, str(out))
+    log.close()
+    import json as _json
+
+    _manifest = _json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert _h not in _manifest["blobs"]
+    assert not (out / "blobs" / "sha256" / _h).exists()
+
+
+def test_export_shared_hash_live_kept(project, tmp_path):
+    """Shared blob hash: one referrer erased, file present -> kept (R121 F2)."""
+    import hashlib as _hl
+    import json as _json
+
+    from wisdom.ops import checkpoint, forget
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    _h = _hl.sha256(b"shared-blob-bytes").hexdigest()
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [
+                             {"e": "fact:dead", "a": "wisdom.fact.claim",
+                              "v": f"blob:sha256:{_h}"},
+                             {"e": "fact:live", "a": "wisdom.fact.claim",
+                              "v": f"blob:sha256:{_h}"}]}, now=NOW)
+    _plant_blob(project, _h, b"shared-blob-bytes")
+    forget(log, {**_valid_env("f1"), "mode": "redact",
+                 "reason_code": "user_request",
+                 "authorization": {"principal": "user:o", "role": "owner"},
+                 "selectors": {"datom_ids": [s["accepted"][0]]}}, now=NOW)
+    _plant_blob(project, _h, b"shared-blob-bytes")
+    out = tmp_path / "out"
+    export_log(log, str(out))
+    log.close()
+    _manifest = _json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert _h in _manifest["blobs"]
+    assert (out / "blobs" / "sha256" / _h).read_bytes() == b"shared-blob-bytes"
+
+
+def test_export_nested_ref_erased_excluded(project, tmp_path):
+    """Nested-list blob ref erased: excluded with file present (R121 F2)."""
+    import hashlib as _hl
+    import json as _json
+
+    from wisdom.ops import checkpoint, forget
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    _h = _hl.sha256(b"nested-blob-bytes").hexdigest()
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:n",
+                                           "a": "wisdom.fact.claim",
+                                           "v": {"k": [f"blob:sha256:{_h}"]}}]},
+                   now=NOW)
+    _plant_blob(project, _h, b"nested-blob-bytes")
+    forget(log, {**_valid_env("f1"), "mode": "redact",
+                 "reason_code": "user_request",
+                 "authorization": {"principal": "user:o", "role": "owner"},
+                 "selectors": {"datom_ids": s["accepted"]}}, now=NOW)
+    _plant_blob(project, _h, b"nested-blob-bytes")
+    out = tmp_path / "out"
+    export_log(log, str(out))
+    log.close()
+    _manifest = _json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert _h not in _manifest["blobs"]
