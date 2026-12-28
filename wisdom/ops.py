@@ -2801,8 +2801,9 @@ def forget(log, req, now=None):
     def _remaining_blob_refs(exclude_ids):
         _refs = set()
         for _oid, _cbody, _ovtext in log.conn.execute(
-                "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB)"
-                " FROM datom WHERE op='assert'"):
+                "SELECT CAST(id AS BLOB), CAST(content AS BLOB),"
+                " CAST(v_json AS BLOB) FROM datom WHERE op='assert'"):
+            _oid = _decode_text(_oid, "datom_id")
             if _oid in exclude_ids:
                 continue
             _refs |= _blob_refs(log.plain_content(_cbody, _oid, _ovtext))
@@ -2920,9 +2921,16 @@ def forget(log, req, now=None):
                 if _hid in ids:
                     continue  # the erased rows themselves (fts_absent covers)
                 _hv = log.conn.execute(
-                    "SELECT CAST(v_json AS BLOB) FROM datom WHERE id = ?", (_hid,)).fetchone()
+                    "SELECT CAST(v_json AS BLOB) FROM datom"
+                    " WHERE CAST(id AS BLOB) = CAST(? AS BLOB)",
+                    (_hid,)).fetchone()
                 if _hv is None:
-                    continue
+                    # Orphan fts hit: needle remains in the derived view
+                    # with no datom row — residue, not absence (R146 F1).
+                    canary_absent = False
+                    if "fts" not in locations:
+                        locations.append("fts")
+                    break
                 try:
                     _same = canonical_bytes(log.plain_v(_loads_stored(_hv[0]), _hid)) == canonical_bytes(_content.get("v"))
                 except WisdomError:
@@ -3111,7 +3119,9 @@ def forget(log, req, now=None):
             _refs_s |= _blob_refs(_content)
         _remaining_refs = set()
         for _oid, _cbody2, _ovtext in log.conn.execute(
-                "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE op='assert'"):
+                "SELECT CAST(id AS BLOB), CAST(content AS BLOB),"
+                " CAST(v_json AS BLOB) FROM datom WHERE op='assert'"):
+            _oid = _decode_text(_oid, "datom_id")
             if _oid in set(_shredded_all) or _oid in _redact_by or _oid in _retract_by:
                 continue
             try:
@@ -3249,7 +3259,9 @@ def forget(log, req, now=None):
             _refs_r |= _blob_refs(_content)
         _remaining_r = set()
         for _oid, _cbody2, _ovtext in log.conn.execute(
-                "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE op='assert'"):
+                "SELECT CAST(id AS BLOB), CAST(content AS BLOB),"
+                " CAST(v_json AS BLOB) FROM datom WHERE op='assert'"):
+            _oid = _decode_text(_oid, "datom_id")
             if _oid in set(todo) or _oid in _redact_by or _oid in _retract_by:
                 continue
             try:

@@ -236,3 +236,122 @@ def test_view_digest_mixed_class_rows_stable(project):
     log.conn.commit()
     assert log.view_digest() == _d1
     log.close()
+
+
+def _canary_setup(log):
+    from wisdom.ops import checkpoint
+
+    def _cp(idem, entity, value):
+        return checkpoint(log, {
+            "protocol_version": "0.1", "idempotency_key": idem,
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1"},
+            "boundary": "stop", "channel": "user_message",
+            "observations": [{"e": entity, "a": "wisdom.fact.claim",
+                              "v": value}]}, now=NOW)["accepted"][0]
+
+    _a = _cp("canary2-a-01", "fact:ca", "alpha canary text here")
+    _b = _cp("canary2-b-01", "fact:cb", "alpha canary text here plus more")
+    return _a, _b
+
+
+def _drop_datom_triggers(log):
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+
+
+def test_forget_canary_blob_datom_id_found(project):
+    """BLOB datom.id duplicate still trips canary (R146 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import forget
+
+    log = TxLog.open(project)
+    _a, _b = _canary_setup(log)
+    _drop_datom_triggers(log)
+    log.conn.execute(
+        "UPDATE datom SET id=CAST(id AS BLOB) WHERE id=?", (_b,))
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        forget(log, {
+            "protocol_version": "0.1", "idempotency_key": "canary2-f-01",
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1"},
+            "mode": "redact", "reason_code": "user_request",
+            "authorization": {"principal": "user:o", "role": "owner"},
+            "selectors": {"datom_ids": [_a]}}, now=NOW)
+    # Fail-closed at forget preflight identity scan (envelope membership
+    # on the raw BLOB id) — never a false-ok canary claim (R146 F1).
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_forget_canary_orphan_fts_hit_is_residue(project):
+    """Orphan fts_doc hit (datom row gone) is residue (R146 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import forget
+
+    log = TxLog.open(project)
+    _a, _b = _canary_setup(log)
+    _drop_datom_triggers(log)
+    log.conn.execute("DELETE FROM datom WHERE id=?", (_b,))
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        forget(log, {
+            "protocol_version": "0.1", "idempotency_key": "canary3-f-01",
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1"},
+            "mode": "redact", "reason_code": "user_request",
+            "authorization": {"principal": "user:o", "role": "owner"},
+            "selectors": {"datom_ids": [_a]}}, now=NOW)
+    assert ei.value.code == "WISDOM_E_PARTIAL"
+    log.close()
+
+
+def test_forget_shared_blob_survives_blob_id_sibling(project):
+    """Shared blob survives when sibling datom.id is BLOB (R146 F2)."""
+    from wisdom.ops import checkpoint, forget
+
+    log = TxLog.open(project)
+    _hh = "cc" * 32
+
+    def _cp(idem, entity):
+        return checkpoint(log, {
+            "protocol_version": "0.1", "idempotency_key": idem,
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1"},
+            "boundary": "stop", "channel": "user_message",
+            "observations": [{"e": entity, "a": "wisdom.fact.claim",
+                              "v": "blob:sha256:" + _hh}]},
+            now=NOW)["accepted"][0]
+
+    _a = _cp("shared-a-001", "fact:sa")
+    _b = _cp("shared-b-001", "fact:sb")
+    _bdir = project / ".wisdom" / "blobs" / "sha256"
+    _bdir.mkdir(parents=True, exist_ok=True)
+    (_bdir / _hh).write_bytes(b"shared-blob")
+    _drop_datom_triggers(log)
+    log.conn.execute(
+        "UPDATE datom SET id=CAST(id AS BLOB) WHERE id=?", (_b,))
+    log.conn.commit()
+    # Fail-closed at preflight identity scan; blob never over-unlinked.
+    import pytest
+
+    from wisdom.errors import WisdomError
+
+    with pytest.raises(WisdomError) as ei:
+        forget(log, {
+            "protocol_version": "0.1", "idempotency_key": "shared-f-001",
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1"},
+            "mode": "redact", "reason_code": "user_request",
+            "authorization": {"principal": "user:o", "role": "owner"},
+            "selectors": {"datom_ids": [_a]}}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    assert (_bdir / _hh).exists()
+    log.close()
