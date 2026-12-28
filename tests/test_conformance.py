@@ -138,3 +138,58 @@ def test_mapped_integrity_detects_shadow_and_hollow(tmp_path):
     _probs6 = _mapped_integrity_problems(
         _td, {"test_chain_detects_tamper"})
     assert any("shadowed" in p for p in _probs6)
+    for _src in (
+            "def test_chain_detects_tamper():\n"
+            "    assert True\n"
+            "for test_chain_detects_tamper in (lambda: None,):\n"
+            "    pass\n",
+            "def test_chain_detects_tamper():\n"
+            "    assert True\n"
+            "with __import__('contextlib').nullcontext(lambda: None)"
+            " as test_chain_detects_tamper:\n"
+            "    pass\n",
+            "def test_chain_detects_tamper():\n"
+            "    assert True\n"
+            "match 1:\n"
+            "    case test_chain_detects_tamper:\n"
+            "        pass\n",
+            "def test_chain_detects_tamper():\n"
+            "    assert True\n"
+            "try:\n"
+            "    pass\n"
+            "except Exception as test_chain_detects_tamper:\n"
+            "    pass\n",
+            "def test_chain_detects_tamper():\n"
+            "    assert True\n"
+            "test_chain_detects_tamper = lambda: None\n"
+            "del test_chain_detects_tamper\n",
+            "def test_chain_detects_tamper():\n"
+            "    assert True\n"
+            "x, test_chain_detects_tamper = 1, lambda: None\n",
+            "def test_chain_detects_tamper():\n"
+            "    assert True\n"
+            "from helpers import *\n",
+            "def test_chain_detects_tamper():\n"
+            "    assert True\n"
+            "def _later(_=(test_chain_detects_tamper := lambda: None)):\n"
+            "    pass\n"):
+        (_td / "test_x.py").write_text(_src)
+        _pp = _mapped_integrity_problems(
+            _td, {"test_chain_detects_tamper"})
+        assert any("shadowed" in p for p in _pp), _src
+    for _src_ok in (
+            "def test_chain_detects_tamper():\n"
+            "    assert True\n"
+            "test_chain_detects_tamper: object\n",
+            "def test_chain_detects_tamper():\n"
+            "    assert True\n"
+            "g = lambda: (test_chain_detects_tamper := 1)\n",
+            "import x.test_chain_detects_tamper\n"
+            "def test_chain_detects_tamper():\n"
+            "    assert True\n",
+            "from helpers import test_chain_detects_tamper as _alias\n"
+            "def test_chain_detects_tamper():\n"
+            "    assert True\n"):
+        (_td / "test_x.py").write_text(_src_ok)
+        assert _mapped_integrity_problems(
+            _td, {"test_chain_detects_tamper"}) == [], _src_ok

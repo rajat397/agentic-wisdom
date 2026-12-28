@@ -69,6 +69,8 @@ def _mapped_integrity_problems(tests_dir, mapped_names):
             continue  # unreadable files already reported by test_names
         _seen = {}
         _shadowed = set()
+        _star_import = False
+        _TYPEALIAS = getattr(_ast, "TypeAlias", ())
 
         def _target_names(_tgt):
             if isinstance(_tgt, _ast.Name):
@@ -79,13 +81,24 @@ def _mapped_integrity_problems(tests_dir, mapped_names):
             elif isinstance(_tgt, _ast.Starred):
                 yield from _target_names(_tgt.value)
 
+        def _note(_names):
+            for _nm in _names:
+                if _nm in mapped_names:
+                    _shadowed.add(_nm)
+
         def _collect(_stmts):
-            # Generic module-level walk (R170 F1/F1): descend every
-            # compound statement body (If/Try/For/While/With/Match/...)
-            # but never into function/class scopes — a def there cannot
-            # rebind the module-level name pytest collects. Non-def
-            # bindings of a mapped name (assign/annassign/namedexpr/
-            # class/import/delete) shadow it at runtime (R171 F1).
+            # Generic module-level walk (R170 F1/R171 F1/R172 F1):
+            # descend every compound statement body (If/Try/For/While/
+            # With/Match/...) but never into function/class scopes,
+            # except their headers (decorator/default/base expressions
+            # execute at module level and can rebind via walrus). Any
+            # module-level binding of a mapped name by a non-def form
+            # (assign/annassign/namedexpr/class/import/delete/for/with/
+            # match/except/augassign/typealias/star) is recorded as a
+            # shadow (order-insensitive over-approx: a binding before
+            # the def is also flagged; defs remain authoritative only
+            # when nothing else binds the name).
+            nonlocal _star_import
             _stack = list(_stmts)
             while _stack:
                 _node = _stack.pop()
@@ -93,37 +106,69 @@ def _mapped_integrity_problems(tests_dir, mapped_names):
                                       _ast.AsyncFunctionDef)):
                     if _node.name in mapped_names:
                         _seen.setdefault(_node.name, []).append(_node)
+                    _stack.extend(_node.decorator_list)
+                    _stack.extend(_node.args.defaults)
+                    _stack.extend(d for d in _node.args.kw_defaults
+                                  if d is not None)
                     continue
                 if isinstance(_node, _ast.ClassDef):
                     if _node.name in mapped_names:
                         _shadowed.add(_node.name)
+                    _stack.extend(_node.decorator_list)
+                    _stack.extend(_node.bases)
+                    _stack.extend(kw.value for kw in _node.keywords)
+                    continue
+                if isinstance(_node, _ast.Lambda):
+                    _stack.extend(_node.args.defaults)
+                    _stack.extend(d for d in _node.args.kw_defaults
+                                  if d is not None)
                     continue
                 if isinstance(_node, _ast.Assign):
                     for _t in _node.targets:
-                        for _nm in _target_names(_t):
-                            if _nm in mapped_names:
-                                _shadowed.add(_nm)
+                        _note(_target_names(_t))
                 elif isinstance(_node, _ast.AnnAssign):
-                    for _nm in _target_names(_node.target):
-                        if _nm in mapped_names:
-                            _shadowed.add(_nm)
+                    if _node.value is not None:
+                        _note(_target_names(_node.target))
                 elif isinstance(_node, _ast.NamedExpr):
-                    for _nm in _target_names(_node.target):
-                        if _nm in mapped_names:
-                            _shadowed.add(_nm)
+                    _note(_target_names(_node.target))
                 elif isinstance(_node, (_ast.Import, _ast.ImportFrom)):
                     for _al in _node.names:
-                        _bound = _al.asname or _al.name.split(".")[0]
-                        if _bound in mapped_names:
-                            _shadowed.add(_bound)
+                        if _al.name == "*":
+                            _star_import = True
+                        else:
+                            _bound = _al.asname or _al.name.split(".")[0]
+                            if _bound in mapped_names:
+                                _shadowed.add(_bound)
                 elif isinstance(_node, _ast.Delete):
                     for _t in _node.targets:
-                        for _nm in _target_names(_t):
-                            if _nm in mapped_names:
-                                _shadowed.add(_nm)
+                        _note(_target_names(_t))
+                elif isinstance(_node, (_ast.For, _ast.AsyncFor)):
+                    _note(_target_names(_node.target))
+                elif isinstance(_node, _ast.AugAssign):
+                    _note(_target_names(_node.target))
+                elif isinstance(_node, (_ast.With, _ast.AsyncWith)):
+                    for _item in _node.items:
+                        if _item.optional_vars is not None:
+                            _note(_target_names(_item.optional_vars))
+                elif isinstance(_node, _ast.ExceptHandler):
+                    if _node.name:
+                        _note([_node.name])
+                elif _TYPEALIAS and isinstance(_node, _TYPEALIAS):
+                    _note([_node.name.id])
+                elif isinstance(_node, _ast.Match):
+                    for _pat in _ast.walk(_node):
+                        if isinstance(_pat, _ast.MatchAs) and _pat.name:
+                            _note([_pat.name])
+                        elif isinstance(_pat, _ast.MatchStar) and _pat.name:
+                            _note([_pat.name])
+                        elif isinstance(_pat, _ast.MatchMapping) \
+                                and _pat.rest:
+                            _note([_pat.rest])
                 _stack.extend(_ast.iter_child_nodes(_node))
 
         _collect(_tree.body)
+        if _star_import:
+            _shadowed.update(_seen)
         for _nm in sorted(_shadowed):
             problems.append(
                 f"shadowed test {_nm} in {path.name} (non-def binding)")
