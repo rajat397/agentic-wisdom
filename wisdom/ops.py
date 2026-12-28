@@ -745,8 +745,8 @@ def _load_supersedes(log, skip_ids=frozenset(), max_seq=None):
         if _abytes == b"wisdom.supersedes" or _cbytes.startswith(_needle):
             _candidates.append((_did, _seq))
         elif (not _cbytes.startswith(b'{"a":"')
-                or b"\\" in _cbytes.split(b",", 1)[0]
-                or _cbytes.count(b'"a":') > 1):
+                or b"\\" in _cbytes
+                or _cbytes.count(b'"a"') > 1):
             # Parse fallback (R81 F1b + R82 F1): non-canonical spacing,
             # escaped first-pair values, or duplicate keys can hide a
             # supersedes row from both predicates above. The parsed
@@ -1395,6 +1395,8 @@ def recall(log, req, now=None, record_delivery=True):
     _sel_k = set(query.get("kinds") or [])
     _sel_r = set(query.get("rungs") or [])
     for did, content_text, trust, prov_text, tx_seq, bm25, _ce2, _ca2, _cop2, _cvf2, _cvt2, _vj2 in rows:
+        if type(tx_seq) is not int:
+            raise WisdomError(STORAGE, "corrupt datom tx_seq")
         if as_of_seq is not None and tx_seq > as_of_seq:
             continue
         if watermark is not None and tx_seq > watermark:
@@ -1463,6 +1465,8 @@ def recall(log, req, now=None, record_delivery=True):
     for _rid, ctext, rule_seq, _rce, _rca, _rcop, _vj2 in log.conn.execute(
         "SELECT id, CAST(content AS BLOB), tx_seq, CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE a='wisdom.conflict.rule' AND op='assert' ORDER BY tx_seq"
     ):
+        if type(rule_seq) is not int:
+            raise WisdomError(STORAGE, "corrupt datom tx_seq")
         if as_of_seq is not None and rule_seq > as_of_seq:
             continue
         rc = log.plain_content(ctext, _rid, _vj2)

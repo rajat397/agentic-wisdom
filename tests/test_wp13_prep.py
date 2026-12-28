@@ -9666,3 +9666,169 @@ def test_txseq_crafted_rung_asof_storage(project):
                      "budget": {"max_tokens": 4000}}, now=NOW)
     assert ei.value.code == "WISDOM_E_STORAGE"
     log.close()
+
+
+def _supersedes_row_bytes(log):
+    return log.conn.execute(
+        "SELECT id, CAST(content AS BLOB) FROM datom"
+        " WHERE a='wisdom.supersedes'").fetchone()
+
+
+def test_supersedes_escaped_2ndkey_flip_storage(project):
+    """Escaped second 'a' key supersedes flip STORAGEs (R83 F1 V1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    srow = _supersedes_tamper_setup(project, log)
+    _canon = bytes(srow[1])
+    _rest = _canon.split(b",", 1)[1]
+    _v1 = (b'{"a":"wisdom.fact.claim","\\u0061":"wisdom.supersedes",'
+           + _rest)
+    log.conn.execute(
+        "UPDATE datom SET content=?, a='wisdom.fact.claim' WHERE id=?",
+        (_v1.decode("utf-8"), srow[0]))
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r1"),
+                     "query": {"text": "port 9999"},
+                     "tier": "on_demand", "budget": {"max_tokens": 4000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_supersedes_whitespace_2ndkey_flip_storage(project):
+    """Whitespace second 'a' key supersedes flip STORAGEs (R83 F1 V2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    srow = _supersedes_tamper_setup(project, log)
+    _canon = bytes(srow[1])
+    _rest = _canon.split(b",", 1)[1]
+    _v2 = (b'{"a":"wisdom.fact.claim","a" :"wisdom.supersedes",'
+           + _rest)
+    log.conn.execute(
+        "UPDATE datom SET content=?, a='wisdom.fact.claim' WHERE id=?",
+        (_v2.decode("utf-8"), srow[0]))
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r1"),
+                     "query": {"text": "port 9999"},
+                     "tier": "on_demand", "budget": {"max_tokens": 4000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_txseq_crafted_rule_asof_storage(project):
+    """TEXT tx_seq on conflict-rule row: STORAGE at as-of recall (R83 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "x fact"}]}, now=NOW)
+    commit(log, {**_valid_env("c1"), "action": "correct",
+                 "targets": [s["accepted"][0],
+                             {"e": "fact:x", "a": "wisdom.fact.claim",
+                              "v": "y fact"}],
+                 "rationale": "r", "conflict_rule": "manual"}, now=NOW)
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE datom SET tx_seq='x' WHERE a='wisdom.conflict.rule'")
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r1"),
+                     "query": {"entities": ["fact:x"]},
+                     "tier": "on_demand", "as_of": {"tx_seq": 1},
+                     "budget": {"max_tokens": 4000}}, now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_txseq_crafted_watermark_storage(project):
+    """TEXT tx_seq on fact row: STORAGE at cursor page 2 (R83 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:a",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "alpha fact"},
+                                          {"e": "fact:b",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "beta fact"}]}, now=NOW)
+    page1 = recall(log, {**_valid_env("r1"),
+                         "query": {"entities": ["fact:a", "fact:b"]},
+                         "tier": "on_demand",
+                         "budget": {"max_tokens": 4000, "max_items": 1}},
+                   now=NOW)
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE datom SET tx_seq='x' WHERE e='fact:b'")
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r2"),
+                     "query": {"entities": ["fact:a", "fact:b"]},
+                     "tier": "on_demand",
+                     "cursor": page1["cursor"],
+                     "budget": {"max_tokens": 4000, "max_items": 1}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_recall_rung_flip_denial_documented(project):
+    """Flipped-away rung column: recall defaults observation (R83 F3)."""
+    from wisdom.ops import checkpoint, commit, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "x fact"}]}, now=NOW)
+    commit(log, {**_valid_env("c1"), "action": "promote",
+                 "targets": s["accepted"], "target_rung": "belief",
+                 "rationale": "r"}, now=NOW)
+    rid = log.conn.execute(
+        "SELECT id FROM datom WHERE a='wisdom.rung'").fetchone()[0]
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE datom SET a='wisdom.fact.claim' WHERE id=?", (rid,))
+    log.conn.commit()
+    page = recall(log, {**_valid_env("r1"),
+                        "query": {"text": "x fact"},
+                        "tier": "on_demand", "budget": {"max_tokens": 4000}},
+                  now=NOW)
+    assert page["items"][0]["rung"] == "observation"
+    log.close()
