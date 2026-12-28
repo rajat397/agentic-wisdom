@@ -2614,6 +2614,14 @@ def test_known_field_type_gates(project):
                               "child": {"agent_role": "w"},
                               "budget": {"max_tokens": 2000},
                               "include": {"decisions": "yes"}}, now=NOW))
+    for _hk in ("evidence", "open_questions", "constraints"):
+        for _hv in ("yes", 1):
+            bad(lambda _hk=_hk, _hv=_hv: handoff(
+                log, {**_valid_env("h7x"), "task": "t",
+                      "parent_session": "session:p",
+                      "child": {"agent_role": "w"},
+                      "budget": {"max_tokens": 2000},
+                      "include": {_hk: _hv}}, now=NOW))
     bad(lambda: handoff(log, {**_valid_env("h8"), "task": "t",
                               "parent_session": "session:p",
                               "child": {"agent_role": "w"},

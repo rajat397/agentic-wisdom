@@ -2855,3 +2855,7 @@ Re-review of `5b5bc39` (944 tests): R155 verified; two P3 residuals — include.
 ## Round 157 (PARTIAL, 0 P0/P1/P2 — 1 P3)
 
 Re-review of `83efaf3` (947 tests): R156 include-mode pinning verified (decode loop lands both fields correctly, effective modes computed pre-Pass-1, encode persists effective snapshot modes; snapshot-input census now: PINNED query_hash/watermark/offset/t_eval/vt_mode/expired_mode/summaries_mode; per-request family recorded). One P3: expired_mode/summaries_mode malformed-shape + null-fallback behaviors implemented but unpinned (vt_mode got forge pins in R156; sibling fields added same round did not). Fixed same round (pin-only): forge shapes (1/"yes"/[]/{}) → CURSOR for both fields + null → legacy-fallback resume, mirroring vt block; mutant (validation disabled) RED parent-run, restored GREEN. Full suite: 947 passed.
+
+## Round 158 (PARTIAL, 0 P0/P1/P2 — 1 P3)
+
+Re-review of `a5be64b` (947 tests): R157 verified (decode loop lands both mode fields correctly, effective modes persisted, swap mutants discriminated by behavioral pins); one P3 pin gap on a sibling surface — handoff include bool-validation loop pinned only for `decisions`, leaving evidence/open_questions/constraints malformed-value mutants (tuple removal) green. Fixed same round (pin-only): per-key malformed shapes ("yes", 1) for evidence/open_questions/constraints in test_known_field_type_gates; tuple-removal mutant RED parent-run, restored GREEN. Full suite: 947 passed.
