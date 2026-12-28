@@ -9268,3 +9268,104 @@ def test_mcp_export_cache_legal_hold_toggle(project):
     _second = _json.loads(_read_resource(log, _uri)["text"])
     assert _second["legal_holds"] == [tid]
     log.close()
+
+
+def test_mcp_export_cache_datom_flip_storage(project):
+    """Datom-row flip misses MCP export cache and STORAGEs (R79 F1)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.mcp_server import _read_resource
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:x",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "cached fact"}]}, now=NOW)
+    tid = s["accepted"][0]
+    _pid = log.get_meta("project_id")
+    _uri = f"wisdom://{_pid}/export/head"
+    _read_resource(log, _uri)  # prime cache
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute("UPDATE datom SET trust='system' WHERE id=?", (tid,))
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        _read_resource(log, _uri)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_mcp_export_cache_blob_type_toggle(project):
+    """Blob file->dir swap misses MCP export cache (R79 F1)."""
+    import json as _json
+
+    from wisdom.mcp_server import _read_resource
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "blob fact"}]}, now=NOW)
+    _pid = log.get_meta("project_id")
+    _uri = f"wisdom://{_pid}/export/head"
+    _blob_dir = project / ".wisdom" / "blobs" / "sha256"
+    _blob_dir.mkdir(parents=True, exist_ok=True)
+    _blob = _blob_dir / ("ab" * 32)
+    _blob.write_text("blob-bytes")
+    _first = _json.loads(_read_resource(log, _uri)["text"])
+    assert ("ab" * 32) in _first["blobs"]
+    _blob.unlink()
+    _blob.mkdir()
+    _second = _json.loads(_read_resource(log, _uri)["text"])
+    assert ("ab" * 32) not in _second["blobs"]
+    log.close()
+
+
+def test_mcp_export_cache_envelope_flip_storage(project):
+    """Envelope-byte flip misses MCP export cache and STORAGEs (R79 F3)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.canonical import canonical_bytes
+    from wisdom.errors import WisdomError
+    from wisdom.mcp_server import _read_resource
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "cached fact"}]}, now=NOW)
+    _pid = log.get_meta("project_id")
+    _uri = f"wisdom://{_pid}/export/head"
+    _read_resource(log, _uri)  # prime cache
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='tx'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    _env = _json.loads(log.conn.execute(
+        "SELECT CAST(envelope AS BLOB) FROM tx WHERE tx_seq=1"
+    ).fetchone()[0].decode("utf-8"))
+    _env["writer"] = {"session_id": "session:evil", "lease_token": None}
+    log.conn.execute(
+        "UPDATE tx SET envelope=? WHERE tx_seq=1",
+        (canonical_bytes(_env).decode("utf-8"),))
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        _read_resource(log, _uri)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()

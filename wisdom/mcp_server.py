@@ -35,7 +35,7 @@ _DESCRIBE = {
     "wisdom_commit": "promote / correct / resolve / record decision",
     "wisdom_forget": "expire / redact / shred",
 }
-_EXPORT_CACHE = {}  # head digest -> manifest text (export resource cache)
+_EXPORT_CACHE = {}  # signature digest -> manifest text (export resource cache)
 
 _TEMPLATES = [
     ("wisdom://{project}/brief", "the current always-loaded brief", "text/plain"),
@@ -322,30 +322,46 @@ def _read_resource(log, uri):
         # envelope-only tamper must not serve a pre-tamper manifest (R72 F10).
         import hashlib as _hl
         _sig = _hl.sha256()
-        for (_eb, _db, _pb) in log.conn.execute(
+
+        def _feed(_part):
+            _b = bytes(_part) if isinstance(
+                _part, (bytes, bytearray)) else str(_part).encode("utf-8")
+            _sig.update(len(_b).to_bytes(8, "big"))
+            _sig.update(_b)
+
+        # Every input export_log derives the manifest from (R79 F1):
+        # tx envelopes/digests/seq/time, all datom rows, meta holds +
+        # project_id, and blob entries (name + is_file).
+        # Columns fed separately (length-prefixed): SQL || concatenation
+        # NULL-poisons on valid_from/valid_to NULLs (R79 F1 fix follow-up).
+        for _row in log.conn.execute(
                 "SELECT CAST(envelope AS BLOB), CAST(tx_digest AS BLOB),"
-                " CAST(prev_tx AS BLOB) FROM tx ORDER BY tx_seq"):
-            for _part in (_eb, _db, _pb):
-                _sig.update(bytes(_part) if isinstance(
-                    _part, (bytes, bytearray)) else str(_part).encode("utf-8"))
-                _sig.update(b"\x01")
-            _sig.update(b"\x00")
+                " CAST(prev_tx AS BLOB), CAST(tx_seq AS BLOB),"
+                " CAST(tx_time AS BLOB) FROM tx ORDER BY tx_seq"):
+            for _part in _row:
+                _feed(_part)
+        for _row in log.conn.execute(
+                "SELECT CAST(id AS BLOB), CAST(tx_seq AS BLOB),"
+                " CAST(content AS BLOB), CAST(v_json AS BLOB),"
+                " CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB),"
+                " CAST(trust AS BLOB), CAST(valid_from AS BLOB),"
+                " CAST(valid_to AS BLOB), CAST(provenance AS BLOB)"
+                " FROM datom ORDER BY tx_seq, id"):
+            for _part in _row:
+                _feed(_part)
         # Meta-derived manifest fields + blob inventory (R78 F1): legal
         # holds and project_id live in meta (no tx), blobs on disk.
         for (_mk, _mv) in log.conn.execute(
                 "SELECT key, CAST(value AS BLOB) FROM meta"
                 " WHERE key = 'project_id' OR key LIKE 'legal_hold:%'"
                 " ORDER BY key"):
-            _sig.update(str(_mk).encode("utf-8"))
-            _sig.update(b"\x01")
-            _sig.update(bytes(_mv) if isinstance(
-                _mv, (bytes, bytearray)) else str(_mv).encode("utf-8"))
-            _sig.update(b"\x00")
+            _feed(_mk)
+            _feed(_mv)
         _blob_dir = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256"
         if _blob_dir.is_dir():
             for _bp in sorted(_blob_dir.iterdir(), key=lambda q: q.name):
-                _sig.update(_bp.name.encode("utf-8"))
-                _sig.update(b"\x00")
+                _feed(_bp.name)
+                _feed(b"file" if _bp.is_file() else b"other")
         _head = _sig.hexdigest()
         _cached = _EXPORT_CACHE.get(_head)
         if _cached is None:

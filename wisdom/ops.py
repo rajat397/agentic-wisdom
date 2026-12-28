@@ -1817,9 +1817,12 @@ def _wisdom_gates(log, tid, content, trust, eff):
         return PROMOTION_DENIED, "wisdom requires delivery in at least 2 sessions (W1)"
     # W2: a user correction (different value) followed by a user re-assertion
     # of the target value, both after the target.
-    (target_tx,) = log.conn.execute(
+    _trow = log.conn.execute(
         "SELECT tx_seq FROM datom WHERE id = ?", (tid,)
     ).fetchone()
+    if _trow is None:
+        raise WisdomError(STORAGE, "corrupt datom row missing")
+    (target_tx,) = _trow
     correction_tx = reasserted = None
     for _cid, ctext, ctrust, tseq, _ce2, _ca2, _cop2, _vj2 in log.conn.execute(
         "SELECT id, CAST(content AS BLOB), CAST(trust AS BLOB), tx_seq, CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB), CAST(v_json AS BLOB) FROM datom WHERE e = ? AND a = ? AND op='assert' AND tx_seq > ?"
