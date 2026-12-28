@@ -347,7 +347,8 @@ def main(argv=None):
         if args.command == "endorse":
             bound = log.get_meta("project_id") or f"project:{Path(args.project).name or 'local'}"
             try:
-                for _v in list(args.datom or []) + ([args.cls] if args.cls else []):
+                for _v in list(args.datom or []) + \
+                        ([args.cls] if args.cls is not None else []):
                     str(_v).encode("utf-8")
             except UnicodeEncodeError as err:
                 raise WisdomError(
@@ -359,7 +360,7 @@ def main(argv=None):
                    "idempotency_key": "endorse:" + hashlib.sha256(
                        canonical_bytes({"t": args.datom, "c": args.cls})).hexdigest()[:24],
                    "project_id": bound}
-            if args.cls:
+            if args.cls is not None:
                 req["class"] = args.cls
             _out(endorse(log, req, now=pinned_now))
             return 0

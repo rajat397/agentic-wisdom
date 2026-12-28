@@ -1722,7 +1722,7 @@ def test_measure_since_typed(project):
     from wisdom.txlog import TxLog
 
     log = TxLog.open(project)
-    for bad in (["2026-01-01"], 123, "not-a-date"):
+    for bad in (["2026-01-01"], 123, "not-a-date", ""):
         with pytest.raises(WisdomError) as ei:
             measure(log, since=bad)
         assert ei.value.code == "WISDOM_E_INVALID_REQUEST", bad
@@ -12563,3 +12563,26 @@ def test_cli_adapter_empty_dest_typed(project, tmp_path, monkeypatch, capsys):
     assert rc != 0
     assert _json.loads(_out)["error"]["code"] == "WISDOM_E_INVALID_REQUEST"
     assert _dest.is_file()
+
+
+def test_cli_endorse_empty_class_typed(tmp_path):
+    """CLI endorse --class '': INVALID_REQUEST, head unchanged (R109 F1)."""
+    import json as _json
+
+    from tests.test_cli import _portable_project
+    from wisdom.txlog import TxLog
+
+    _bdir, _fact_id = _portable_project(tmp_path)
+    _log = TxLog.open(_bdir)
+    _head = _log.head()
+    _log.close()
+    _r = _cli("endorse", "--project", str(_bdir), "--role", "owner",
+              "--principal", "user:rajat", "--datom", _fact_id,
+              "--class", "")
+    assert _r.returncode != 0
+    assert "Traceback" not in _r.stderr
+    assert _json.loads(_r.stdout)["error"]["code"] \
+        == "WISDOM_E_INVALID_REQUEST"
+    _log = TxLog.open(_bdir)
+    assert _log.head() == _head
+    _log.close()

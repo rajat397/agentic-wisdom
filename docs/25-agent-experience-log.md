@@ -2657,3 +2657,7 @@ Re-review of `65ce8a2` (838 tests): PARTIAL on one P3; R106 fixes verified (expo
 ## Round 108 (PARTIAL, 0 P0/P1/P2 — 3 P3)
 
 Re-review of `aa1a991` (839 tests): PARTIAL on three same-class empty-string aliasing remainders; R107 fix verified (gate placement, Path("")≡Path(".") judged legitimate explicit-current-dir, census of aliasing sites otherwise clean). Fixes: hook explicit session_id "" → INVALID_REQUEST (omitted still buckets to "session:unknown", pinned); hook CLAUDE_PROJECT_DIR="" → INVALID_REQUEST instead of aliasing to getcwd (omitted+unset getcwd fallback preserved, pinned); CLI adapter explicit --dest "" → INVALID_REQUEST (non-empty/NUL/encodable gate; omitted still defaults home, pinned with HOME-redirected install intact after refused remove). Tests: +3. Full suite: 842 passed.
+
+## Round 109 (PARTIAL, 0 P0/P1/P2 — 2 P3)
+
+Re-review of `6b72b29` (842 tests): PARTIAL on two P3 empty-string remainders; R108 fixes verified (session/env/dest gates present and sensitive; census otherwise clean — remaining coalesces are omitted-only fallbacks or recorded benign). Fixed same round: CLI endorse `--class ""` no longer silently omits the class and endorses at full recorded trust (empty class now passes through to the ops gate → INVALID_REQUEST; encode probe includes "" explicitly); measure(since="") added to the typed-rejection pin tuple (behavior already correct — txlog _parse_ts gates it — pin was the gap). Tests: +1 net. Full suite: 843 passed.
