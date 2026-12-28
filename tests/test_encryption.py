@@ -341,3 +341,29 @@ def test_redact_blob_unlinked_and_export_excluded(project, tmp_path):
     shipped = b"".join(q.read_bytes() for q in exp.rglob("*") if q.is_file())
     assert b"zebra-redact-blob-777" not in shipped
     assert verify_export(str(exp))["ok"] is True
+
+
+def test_migration_null_datom_id_fails_loudly(project):
+    """Legacy migration over NULL datom.id: STORAGE, no false completion (R149 F3)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+
+    log = TxLog.open(project)
+    tid = _seed(log)
+    plain = log.plain_content(
+        log.conn.execute("SELECT content FROM datom WHERE id = ?",
+                         (tid,)).fetchone()[0], tid)
+    log.conn.execute("DROP TRIGGER IF EXISTS datom_no_update")
+    log.conn.execute(
+        "UPDATE datom SET content = ?, v_json = ? WHERE id = ?",
+        (canonical_bytes(plain).decode("utf-8"),
+         canonical_bytes(plain.get("v")).decode("utf-8"), tid))
+    log.conn.execute("DELETE FROM datom_keys")
+    log.conn.execute("DELETE FROM meta WHERE key = 'enc_version'")
+    log.conn.execute("UPDATE datom SET id=NULL WHERE id=?", (tid,))
+    log.conn.commit()
+    log.close()
+    with pytest.raises(WisdomError) as ei:
+        TxLog.open(project)
+    assert ei.value.code == "WISDOM_E_STORAGE"

@@ -2839,9 +2839,10 @@ def forget(log, req, now=None):
         return _refs_ex
 
     def _heal_destroy_existing_keys():
+        # Unconditional (R149 F2): TEXT has_key would miss BLOB remnants
+        # this heal exists to destroy; destroy is an idempotent delete.
         for _tid in existing:
-            if log.has_key(_tid):
-                log.destroy_key(_tid)
+            log.destroy_key(_tid)
 
     def _heal_unlink_existing(_refs_ex, _exclude_extra=()):
         _bdir_hu = Path(log.project_dir) / ".wisdom" / "blobs"
@@ -2983,8 +2984,7 @@ def forget(log, req, now=None):
         _n_noop = 0
         if mode in ("redact", "shred") and not dry_run:
             for _tid in existing:
-                if log.has_key(_tid):
-                    log.destroy_key(_tid)
+                log.destroy_key(_tid)
             # Heal orphaned blob files (crash-window / prior post-commit
             # refusal): unlink now-unreferenced refs (R95 F1).
             _bdir_h = Path(log.project_dir) / ".wisdom" / "blobs"

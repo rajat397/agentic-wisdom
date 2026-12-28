@@ -488,6 +488,10 @@ class TxLog:
         self.conn.execute(
             "DELETE FROM datom_keys"
             " WHERE CAST(datom_id AS BLOB) = CAST(? AS BLOB)", (did,))
+        # NULL-keyed rows are corrupt orphans (legit keys always bind a
+        # TEXT datom id); CAST equality never matches NULL (R149 F1).
+        self.conn.execute(
+            "DELETE FROM datom_keys WHERE typeof(datom_id) = 'null'")
         self.conn.commit()
         if hasattr(self, "_key_cache"):
             self._key_cache.pop(did, None)
@@ -558,6 +562,10 @@ class TxLog:
             self.conn.execute("DROP TRIGGER IF EXISTS datom_no_update")
             for did, ctext in self.conn.execute(
                     "SELECT id, CAST(content AS BLOB) FROM datom ORDER BY tx_seq").fetchall():
+                if not isinstance(did, str):
+                    raise WisdomError(
+                        STORAGE,
+                        "corrupt legacy datom id storage class")
                 try:
                     content = json.loads(
                         ctext, parse_constant=reject_nonfinite_constant,
@@ -1185,7 +1193,7 @@ class TxLog:
             # a NULL-id row is invisible to the CAST-equality probe below,
             # so probe for the class explicitly (R148 F2).
             if self.conn.execute(
-                    "SELECT 1 FROM datom WHERE typeof(id) = 'null'"
+                    "SELECT 1 FROM datom WHERE id IS NULL"
                     " LIMIT 1").fetchone():
                 raise WisdomError(
                     STORAGE, "corrupt datom id storage class")
@@ -1298,6 +1306,9 @@ class TxLog:
                         # Erasure purges the derived view in the same tx; the
                         # tombstone keeps the log verifiable.
                         self.conn.execute("DELETE FROM fts_doc WHERE CAST(datom_id AS BLOB) = CAST(? AS BLOB)", (target,))
+            if destroy_keys:
+                self.conn.execute(
+                    "DELETE FROM datom_keys WHERE typeof(datom_id) = 'null'")
             for _dk in destroy_keys:
                 # Key destruction rides the tombstone transaction: crash
                 # before commit rolls both back (WP5b review F4).
