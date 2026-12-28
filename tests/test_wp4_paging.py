@@ -739,6 +739,18 @@ def test_cursor_t_eval_forgery_rejected(project):
         log, query={"text": "port"}, cursor=_null_vt,
         budget={"max_tokens": 2000, "max_items": 1})
     assert len(_resumed_null["items"]) == 1
+    for _field in ("expired_mode", "summaries_mode"):
+        for _bad_val in (1, "yes", [], {}):
+            _forged_m = encode_cursor(secret, {**decoded, _field: _bad_val})
+            with _pt.raises(WisdomError) as _err_m:
+                _recall_raw(log, query={"text": "port"}, cursor=_forged_m,
+                            budget={"max_tokens": 2000, "max_items": 1})
+            assert _err_m.value.code == "WISDOM_E_CURSOR"
+        _null_m = encode_cursor(secret, {**decoded, _field: None})
+        _resumed_m = _recall_raw(
+            log, query={"text": "port"}, cursor=_null_m,
+            budget={"max_tokens": 2000, "max_items": 1})
+        assert len(_resumed_m["items"]) == 1
     _legacy = {k: v for k, v in decoded.items() if k != "t_eval"}
     _resumed = _recall_raw(
         log, query={"text": "port"},
