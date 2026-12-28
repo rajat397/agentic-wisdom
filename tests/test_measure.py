@@ -444,3 +444,33 @@ def test_forget_noop_heal_blob_key_remnant_destroyed(project):
         (_tid,)).fetchone()[0]
     assert _left == 0
     log.close()
+
+
+def test_forget_shred_blob_key_row_shreddable(project):
+    """BLOB-keyed live target shreds for real (R150 F2)."""
+    from wisdom.ops import forget
+
+    log = TxLog.open(project)
+    _seed(log)
+    _tid = log.conn.execute(
+        "SELECT id FROM datom WHERE op='assert' LIMIT 1").fetchone()[0]
+    log.conn.execute(
+        "UPDATE datom_keys SET datom_id=CAST(datom_id AS BLOB)"
+        " WHERE datom_id=?", (_tid,))
+    log.conn.commit()
+    _head = log.head()
+    _res = forget(log, {
+        "protocol_version": "0.1", "idempotency_key": "meas-shkeyblob-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "mode": "shred", "reason_code": "user_request",
+        "authorization": {"principal": "user:o", "role": "owner"},
+        "selectors": {"datom_ids": [_tid]}}, now=NOW)
+    assert _res["status"] == "ok"
+    assert log.head() != _head
+    _left = log.conn.execute(
+        "SELECT count(*) FROM datom_keys"
+        " WHERE CAST(datom_id AS BLOB) = CAST(? AS BLOB)",
+        (_tid,)).fetchone()[0]
+    assert _left == 0
+    log.close()

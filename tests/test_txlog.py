@@ -133,3 +133,38 @@ def test_append_dedupe_null_id_storage_class(project):
         "SELECT count(*) FROM datom").fetchone()[0] == _before
     assert log.head() == _head
     log.close()
+
+
+def test_stored_checkable_blob_key_row_not_skipped(project):
+    """BLOB-class key row is checkable: forged content STORAGEs (R150 F1)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.canonical import canonical_bytes as _cb
+    from wisdom.errors import WisdomError
+
+    log = TxLog.open(project)
+    _d = _datom("one")
+    _r1 = log.append(op="checkpoint", writer_session_id="s1",
+                     datoms=[_d], now=FIXED_NOW)
+    _did = _r1["datom_ids"][0]
+    _row = log.conn.execute(
+        "SELECT CAST(content AS BLOB), CAST(v_json AS BLOB) FROM datom"
+        " WHERE id=?", (_did,)).fetchone()
+    log.conn.execute(
+        "UPDATE datom_keys SET datom_id=CAST(datom_id AS BLOB)"
+        " WHERE datom_id=?", (_did,))
+    log.conn.commit()
+    # Untampered BLOB-keyed row: storage class invisible, verifies clean.
+    _plain = log.plain_content(_row[0], _did, _row[1])
+    log.verify_datom_identity(_did, _plain, _row[1])
+    # Forged e with intact wrapper parity: also STORAGE.
+    _forged = _json.loads(_row[0].decode("utf-8"))
+    _forged["e"] = "fact:forged"
+    _fplain = log.plain_content(
+        _cb(_forged), _did, _row[1])
+    with pytest.raises(WisdomError) as ei2:
+        log.verify_datom_identity(_did, _fplain, _row[1])
+    assert ei2.value.code == "WISDOM_E_STORAGE"
+    log.close()

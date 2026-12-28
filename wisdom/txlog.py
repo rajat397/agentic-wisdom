@@ -409,7 +409,8 @@ class TxLog:
             # Cross-instance revalidation (R54 F8): a key destroyed by
             # another instance must not decrypt from this cache.
             _live = self.conn.execute(
-                "SELECT CAST(wrapped AS BLOB) FROM datom_keys WHERE datom_id = ?",
+                "SELECT CAST(wrapped AS BLOB) FROM datom_keys"
+                " WHERE CAST(datom_id AS BLOB) = CAST(? AS BLOB)",
                 (did,)).fetchone()
             if _live is None:
                 _cache.pop(did, None)
@@ -417,7 +418,8 @@ class TxLog:
             row = (_decode_text(_live[0], "wrapped key"),)
         else:
             row = self.conn.execute(
-                "SELECT CAST(wrapped AS BLOB) FROM datom_keys WHERE datom_id = ?", (did,)
+                "SELECT CAST(wrapped AS BLOB) FROM datom_keys"
+                " WHERE CAST(datom_id AS BLOB) = CAST(? AS BLOB)", (did,)
             ).fetchone()
             if row is not None:
                 row = (_decode_text(row[0], "wrapped key"),)
@@ -498,7 +500,8 @@ class TxLog:
 
     def has_key(self, did):
         return self.conn.execute(
-            "SELECT 1 FROM datom_keys WHERE datom_id = ?", (did,)
+            "SELECT 1 FROM datom_keys"
+            " WHERE CAST(datom_id AS BLOB) = CAST(? AS BLOB)", (did,)
         ).fetchone() is not None
 
     @classmethod
@@ -781,7 +784,8 @@ class TxLog:
         if isinstance(_parsed, dict) and set(_parsed) == {"enc"}:
             _row = self.conn.execute(
                 "SELECT CAST(wrapped AS BLOB) FROM datom_keys"
-                " WHERE datom_id = ?", (did,)).fetchone()
+                " WHERE CAST(datom_id AS BLOB) = CAST(? AS BLOB)",
+                (did,)).fetchone()
             return _row is not None
         return True
 
