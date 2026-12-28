@@ -39,7 +39,7 @@ def _read_regular_bytes(path):
         raise WisdomError(STORAGE, f"non-regular artifact file: {path}")
     try:
         return Path(path).read_bytes()
-    except OSError as err:
+    except (OSError, MemoryError) as err:
         raise WisdomError(
             STORAGE, f"artifact unreadable: {err}") from err
 

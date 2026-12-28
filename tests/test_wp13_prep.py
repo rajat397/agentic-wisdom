@@ -12844,3 +12844,56 @@ def test_bench_lstat_memoryerror_valueerror(tmp_path, monkeypatch):
     monkeypatch.setattr(_P, "lstat", _boom)
     with pytest.raises(ValueError):
         load_scenario_jsonl(str(_f))
+
+
+def test_hook_canonical_memoryerror_typed(project, monkeypatch):
+    """canonical_bytes MemoryError in hook: INVALID_REQUEST (R115 F1)."""
+    import pytest
+
+    import wisdom.hook as _hook
+    from wisdom.errors import WisdomError
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+
+    def _boom(*a, **k):
+        raise MemoryError("oom")
+
+    monkeypatch.setattr(_hook, "canonical_bytes", _boom)
+    with pytest.raises(WisdomError) as ei:
+        _hook.handle("opencode", "PostToolUse",
+                     {"cwd": str(project), "session_id": "s1",
+                      "tool_response": {"x": 1}})
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
+
+
+def test_auditor_reproduce_memoryerror_finding(monkeypatch):
+    """Reproduce-output MemoryError: P1 finding, no raise (R115 F2)."""
+    import subprocess as _sp
+
+    import auditor.audit as _audit
+
+    class _FakeProc:
+        returncode = 0
+        stdout = "{}"
+        stderr = ""
+
+    monkeypatch.setattr(_audit.subprocess, "run",
+                        lambda *a, **k: _FakeProc())
+    _real_loads = _audit.json.loads
+
+    def _boom(_s, *a, **k):
+        raise MemoryError("oom")
+
+    if hasattr(_audit, "loads"):
+        monkeypatch.setattr(_audit, "loads", _boom)
+    else:
+        monkeypatch.setattr(_audit.json, "loads", _boom)
+    _by_metric, _findings, _ran = _audit._run_reproduce(
+        "true", 3, "repro")
+    assert _ran is False
+    assert any(f.get("severity") == "P1"
+               and "not JSON" in f.get("claim", "") for f in _findings)
+    monkeypatch.undo()
+    assert _real_loads("{}") == {}

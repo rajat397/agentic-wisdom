@@ -138,7 +138,7 @@ def handle(harness, event, doc, now=None):
                     text = ""
                 text = text.encode("utf-8")[:12000].decode("utf-8", "ignore").strip()
             except (UnicodeEncodeError, ValueError, TypeError,
-                    RecursionError) as err:
+                    RecursionError, MemoryError) as err:
                 raise WisdomError(
                     INVALID_REQUEST,
                     "tool_response must be JSON-encodable") from err

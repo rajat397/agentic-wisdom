@@ -237,7 +237,8 @@ def _run_reproduce(cmd, seeds, repro):
             return {}, findings, False
         try:
             payload = json.loads(r.stdout)
-        except (json.JSONDecodeError, ValueError, RecursionError) as err:
+        except (json.JSONDecodeError, ValueError, RecursionError,
+                MemoryError) as err:
             findings.append(_finding("P1", "ALL", "reproduction output is not JSON",
                                      str(err)[:200], "stdout parses as metrics JSON", repro))
             return {}, findings, False
