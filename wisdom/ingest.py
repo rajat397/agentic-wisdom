@@ -53,6 +53,14 @@ def ingest(log, db_path, *, project_dir, limit=None, now=None):
     if Path(project_dir).resolve() != Path(log.project_dir).resolve():
         raise WisdomError(PROJECT_NOT_FOUND,
                           "source project does not match the log's project")
+    import stat as _stat
+    try:
+        _db_mode = Path(db_path).stat().st_mode
+    except OSError as err:
+        raise WisdomError(
+            STORAGE, f"source database unusable: {err}") from err
+    if not _stat.S_ISREG(_db_mode):
+        raise WisdomError(STORAGE, "source database is not a regular file")
     try:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
         conn.execute("PRAGMA busy_timeout=5000")

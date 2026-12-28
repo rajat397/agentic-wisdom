@@ -2349,6 +2349,9 @@ def handoff(log, req, now=None):
     _blobs_dir = blob_dir.parent
     if _blobs_dir.is_symlink():
         _blobs_dir.unlink()  # intermediate component guard (R88 F2)
+    elif _blobs_dir.exists() and not _blobs_dir.is_dir():
+        raise WisdomError(
+            STORAGE, "handoff blobs path is not a directory")
     if blob_dir.is_symlink():
         blob_dir.unlink()
     elif blob_dir.exists() and not blob_dir.is_dir():

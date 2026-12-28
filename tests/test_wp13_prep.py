@@ -10886,7 +10886,7 @@ def test_txlog_main_db_type_gates(project, tmp_path):
     proc = subprocess.run([_sys.executable, "-c", _code],
                           capture_output=True, text=True, timeout=30)
     assert proc.returncode != 0
-    assert "Traceback" not in proc.stderr or "WisdomError" in proc.stderr
+    assert "WISDOM_E_STORAGE" in proc.stderr
     _db.rmdir()
     import shutil as _sh
     _sh.rmtree(project / ".wisdom")
@@ -10894,7 +10894,7 @@ def test_txlog_main_db_type_gates(project, tmp_path):
     proc = subprocess.run([_sys.executable, "-c", _code],
                           capture_output=True, text=True, timeout=30)
     assert proc.returncode != 0
-    assert "Traceback" not in proc.stderr or "WisdomError" in proc.stderr
+    assert "WISDOM_E_STORAGE" in proc.stderr
 
 
 def test_export_reused_dest_purges_stale_blobs(project, tmp_path):
@@ -10959,9 +10959,118 @@ def test_verify_unlisted_fifo_blob_mismatch(tmp_path):
     out = tmp_path / "exp"
     (out / "blobs" / "sha256").mkdir(parents=True)
     (out / "manifest.json").write_text(
-        '{"project_id":"project:x","log_head":"sha256:' + "00" * 32
-        + '","tx_count":0,"schema_versions":["1"],'
+        '{"project_id":"project:x","log_head":"GENESIS"'
+        + ',"tx_count":0,"schema_versions":["1"],'
         '"tokenizer":"approx:chars/4","blobs":[],"legal_holds":[]}')
     (out / "log.jsonl").write_text("")
     _os.mkfifo(out / "blobs" / "sha256" / ("ef" * 32))
     assert verify_export(str(out))["ok"] is False
+
+
+def test_export_purge_intermediate_symlink_safe(project, tmp_path):
+    """Source-absent purge does not unlink through out/blobs link (R92 F1)."""
+    from wisdom.ops import checkpoint
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "export fact"}]}, now=NOW)
+    log.close()
+    victim = tmp_path / "victim"
+    (victim / "sha256").mkdir(parents=True)
+    sentinel = victim / "sha256" / ("cd" * 32)
+    sentinel.write_text("SENTINEL")
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "blobs").symlink_to(victim, target_is_directory=True)
+    log = TxLog.open(project)
+    export_log(log, str(out))
+    log.close()
+    assert sentinel.read_text() == "SENTINEL"
+    assert not (out / "blobs").is_symlink()
+
+
+def test_export_sha256_as_file_storage2(project, tmp_path):
+    """Dest sha256 as regular file: STORAGE on purge path (R92 F2)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "export fact"}]}, now=NOW)
+    log.close()
+    out = tmp_path / "out"
+    (out / "blobs").mkdir(parents=True)
+    (out / "blobs" / "sha256").write_text("not a dir")
+    log = TxLog.open(project)
+    with pytest.raises(WisdomError) as ei:
+        export_log(log, str(out))
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_handoff_blobs_as_file_storage(project):
+    """blobs component as regular file: handoff STORAGE typed (R92 F4a)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import handoff
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    _bdir = project / ".wisdom" / "blobs"
+    _bdir.parent.mkdir(parents=True, exist_ok=True)
+    _bdir.write_text("not a dir")
+    with pytest.raises(WisdomError) as ei:
+        handoff(log, {**_valid_env("h1"), "task": "blob seed brief",
+                      "parent_session": "session:parent",
+                      "child": {"agent_role": "worker"}, "state": {},
+                      "decisions": [], "evidence": [], "next_move": "go",
+                      "open_questions": [], "budget": {"max_tokens": 1500}},
+                now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_ingest_fifo_db_storage(project, tmp_path):
+    """FIFO source db: typed STORAGE promptly, no hang (R92 F4b)."""
+    import os as _os
+    import threading
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ingest import ingest
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    _fifo = tmp_path / "opencode.db"
+    _os.mkfifo(_fifo)
+    _done = []
+
+    def _call():
+        try:
+            ingest(log, str(_fifo), project_dir=str(project))
+            _done.append("ok")
+        except WisdomError as _e:
+            _done.append(_e.code)
+        except Exception as _e:  # noqa: BLE001
+            _done.append(type(_e).__name__)
+
+    _t = threading.Thread(target=_call, daemon=True)
+    _t.start()
+    _t.join(timeout=20)
+    assert not _t.is_alive()
+    assert _done == ["WISDOM_E_STORAGE"]
+    log.close()

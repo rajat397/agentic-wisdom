@@ -358,6 +358,9 @@ class TxLog:
             _db_ok = _stat.S_ISREG(self.db_path.stat().st_mode)
         except FileNotFoundError:
             _db_ok = True  # absent/dangling: sqlite creates (R14 db symlinks)
+        except OSError as err:
+            raise WisdomError(
+                STORAGE, f"db stat failed: {err}") from err
         if not _db_ok:
             raise WisdomError(STORAGE, "db path is not a regular file")
         # Sidecar symlinks write WAL frames through the link (R90 F3)

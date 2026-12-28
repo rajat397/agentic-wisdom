@@ -267,6 +267,9 @@ def export_log(log, out_dir):
         out = Path(out_dir)
         if out.is_symlink():
             out.unlink()  # never write through a planted link (R87 F2)
+        elif out.exists() and not out.is_dir():
+            raise WisdomError(
+                STORAGE, "export out path is not a directory")
         out.mkdir(parents=True, exist_ok=True)
         _holds = []
         for (_k,) in log.conn.execute(
@@ -656,7 +659,11 @@ def export_log(log, out_dir):
                 blobs.append(name)
         # Purge stale dest blobs (reused --out dir): erased/absent source
         # blobs must not survive a successful re-export (R91 F2).
+        # Intermediate components cleared first (R92 F1/F2): a planted
+        # out/blobs symlink must not redirect the purge outside dest.
+        _clear_dest_dir(out / "blobs")
         _dest_blobs = out / "blobs" / "sha256"
+        _clear_dest_dir(_dest_blobs)
         if _dest_blobs.is_symlink():
             _dest_blobs.unlink()
             _dest_blobs.mkdir(parents=True, exist_ok=True)
