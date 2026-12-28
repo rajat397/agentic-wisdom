@@ -2927,7 +2927,7 @@ def forget(log, req, now=None):
                 _rv = _rt[0][1].get("v") if _rt else None
                 if isinstance(_rv, dict):
                     _br = _rv.get("blob_refs")
-                    if _br is not None and (not isinstance(_br, list)
+                    if "blob_refs" in _rv and (not isinstance(_br, list)
                                             or not all(
                                                 isinstance(x, str) for x in _br)):
                         raise WisdomError(

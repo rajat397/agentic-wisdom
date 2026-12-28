@@ -2722,3 +2722,7 @@ Re-review of `205a363` (882 tests): PARTIAL; R122 fixes verified (selector whole
 ## Round 124 (PARTIAL, 0 P0/P1 — 2 P2/1 P3)
 
 Re-review of `65ce8a2` (838 tests): PARTIAL; R123 fixes verified (whole-content walks traced consistent at heal/tombstone/pre/post sites, conditional keep-walk for scrubbed originals). Same-class remainders fixed same round: retract tombstones were live referrers in the export keep-walk (expire provenance carrying a bare hex64 session_id resurrected an erased blob — keep-walk now excludes retract datoms like redact); blob_refs entry grammar enforced at every ingestion boundary (_validate_datom + TxLog.append reject non-grammar entries, aligning with export seed/heal so verified exports can no longer poison re-export permanently). Tests: +3 (retract-keep exclusion, append grammar refusal, bare-artifact live/erased export pair). Full suite: 887 passed.
+
+## Round 125 (PARTIAL, 0 P0/P1/P2 — 2 P3)
+
+Re-review of `2faf250` (887 tests): PARTIAL on two P3s; R124 fixes verified (retract keep exclusion — expire's own target still ships by design via its assert walk; grammar alignment traced at all four boundaries). Fixed same round: heal blob_refs gate aligned to presence form (present-null now STORAGEs like its three sibling gates instead of silently skipping validation); pins completed — _validate_datom entry-grammar unit pin (garbage entry → problem string) and append-gate pin now asserts INVALID_REQUEST code. Full suite: 888 passed.

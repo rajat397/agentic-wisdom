@@ -13693,7 +13693,7 @@ def test_append_blob_refs_grammar(project):
     from wisdom.txlog import TxLog
 
     log = TxLog.open(project)
-    with pytest.raises(WisdomError):
+    with pytest.raises(WisdomError) as ei:
         log.append(op="forget", writer_session_id="session:test",
                    datoms=[{"e": "fact:x", "a": "wisdom.fact.claim",
                             "v": {"redacted": True,
@@ -13708,6 +13708,7 @@ def test_append_blob_refs_grammar(project):
                                            "session_id": "session:test",
                                            "actor": "user:o",
                                            "source_ref": None}}], now=NOW)
+    assert ei.value.code == "WISDOM_E_INVALID_REQUEST"
     log.close()
 
 
@@ -13747,3 +13748,22 @@ def test_export_bare_artifact_live_and_erased(project, tmp_path):
     log.close()
     _m2 = _json.loads((out2 / "manifest.json").read_text(encoding="utf-8"))
     assert _h not in _m2["blobs"]
+
+
+def test_validate_datom_blob_refs_entry_gate():
+    """Garbage blob_refs entry: _validate_datom problem (R125 F1)."""
+    from wisdom.portability import _validate_datom
+
+    _d = {"e": "fact:x", "a": "wisdom.fact.claim",
+          "v": {"redacted": True, "redaction_id": "redaction:t1",
+                "original_id": "sha256:" + "ab" * 32,
+                "reason_class": "user_request",
+                "blob_refs": ["not-hex"]},
+          "op": "redact", "trust": "user",
+          "provenance": {"channel": "user_message",
+                         "harness_id": "opencode",
+                         "session_id": "session:test",
+                         "actor": "user:o", "source_ref": None},
+          "valid_from": None, "valid_to": None}
+    _problem = _validate_datom(_d, set())
+    assert _problem is not None and "blob_refs" in _problem
