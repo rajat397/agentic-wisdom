@@ -141,9 +141,14 @@ def remove_profile(project_dir, name):
         return False
     try:
         installed = json.loads(dest.read_text(encoding="utf-8")).get("name")
+    except OSError as err:
+        raise WisdomError(STORAGE, f"profile dest unreadable: {err}") from err
     except Exception:  # noqa: BLE001 - unreadable install: leave it alone
         return False
     if installed != name:
         return False  # removing a different profile than installed: no-op
-    dest.unlink()
+    try:
+        dest.unlink()
+    except OSError as err:
+        raise WisdomError(STORAGE, f"profile unlink failed: {err}") from err
     return True

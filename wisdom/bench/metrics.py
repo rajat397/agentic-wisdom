@@ -374,7 +374,11 @@ def _strict_float(s):
 def load_scenario_jsonl(path):
     import stat as _stat
 
-    if not _stat.S_ISREG(Path(path).lstat().st_mode):
+    try:
+        _smode = Path(path).lstat().st_mode
+    except (OSError, TypeError, RuntimeError) as err:
+        raise ValueError(f"scenario unreadable: {err}") from err
+    if not _stat.S_ISREG(_smode):
         raise ValueError("non-regular scenario file")
     steps, ground_truth, name = [], {}, Path(path).stem
     try:

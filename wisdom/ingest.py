@@ -50,7 +50,13 @@ def ingest(log, db_path, *, project_dir, limit=None, now=None):
                               or not isinstance(limit, int) or limit < 0):
         raise WisdomError(INVALID_REQUEST,
                           "limit must be a non-negative integer")
-    if Path(project_dir).resolve() != Path(log.project_dir).resolve():
+    try:
+        _resolved = Path(project_dir).resolve()
+        _log_resolved = Path(log.project_dir).resolve()
+    except RuntimeError as err:
+        raise WisdomError(
+            STORAGE, f"project_dir resolve failed: {err}") from err
+    if _resolved != _log_resolved:
         raise WisdomError(PROJECT_NOT_FOUND,
                           "source project does not match the log's project")
     import stat as _stat
@@ -76,7 +82,7 @@ def ingest(log, db_path, *, project_dir, limit=None, now=None):
         rows = conn.execute(
             "SELECT CAST(id AS BLOB) AS id_b FROM session"
             " WHERE directory = ? ORDER BY time_updated",
-            (str(Path(project_dir).resolve()),),
+            (str(_resolved),),
         ).fetchall()
         for row in rows:
             try:

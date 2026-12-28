@@ -334,7 +334,11 @@ def _read_resource(log, uri):
         # Regular-file gate: planted symlinks/FIFOs are not served (R87 F2)
         if path.is_symlink() or not path.is_file():
             raise WisdomError(TARGET_NOT_FOUND, f"blob {sha} not found")
-        raw = path.read_bytes()
+        try:
+            raw = path.read_bytes()
+        except OSError as _err:
+            raise WisdomError(
+                STORAGE, f"blob unreadable: {_err}") from _err
         if hashlib.sha256(raw).hexdigest() != sha:
             raise WisdomError(
                 STORAGE, f"blob {sha} content digest mismatch")
@@ -444,7 +448,11 @@ def _read_resource(log, uri):
         if _cached is None:
             with tempfile.TemporaryDirectory() as td:
                 export_log(log, td)
-                _cached = (Path(td) / "manifest.json").read_text(encoding="utf-8")
+                try:
+                    _cached = (Path(td) / "manifest.json").read_text(encoding="utf-8")
+                except OSError as _err:
+                    raise WisdomError(
+                        STORAGE, f"export cache read failed: {_err}") from _err
             _EXPORT_CACHE.clear()
             _EXPORT_CACHE[_head] = _cached
         return {"uri": uri, "mimeType": "application/json", "text": _cached}

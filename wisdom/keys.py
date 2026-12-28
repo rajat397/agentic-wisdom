@@ -151,5 +151,9 @@ def load_or_create_master(project_dir):
             fh.flush()
             os.fsync(fh.fileno())
     except OSError as err:
+        try:
+            key_path.unlink()
+        except OSError:
+            pass
         raise ValueError(f"master key write failed: {err}") from err
     return master

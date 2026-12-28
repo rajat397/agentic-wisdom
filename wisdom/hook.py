@@ -73,7 +73,10 @@ def handle(harness, event, doc, now=None):
             raise WisdomError(INVALID_REQUEST,
                               "session_id must be UTF-8 encodable") from err
     cwd = doc.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
-    root = Path(cwd).resolve()
+    try:
+        root = Path(cwd).resolve()
+    except RuntimeError as err:
+        raise WisdomError(STORAGE, f"cwd resolve failed: {err}") from err
     _wdir = root / ".wisdom"
     if _wdir.is_symlink():
         _wdir.unlink()  # planted .wisdom link: replace, never follow (R86 F4)
@@ -166,14 +169,19 @@ def handle(harness, event, doc, now=None):
                 text = f"{identity}\n{body}"
             # Refuse planted symlinks (R85 F3): replace the link itself,
             # never write through it (mirrors cli adapter posture).
-            if brief.parent.is_symlink():
-                brief.parent.unlink()
-            brief.parent.mkdir(parents=True, exist_ok=True)
-            if brief.is_symlink() or (
-                    brief.exists()
-                    and not stat.S_ISREG(os.lstat(brief).st_mode)):
-                brief.unlink()  # symlink/FIFO: replace, never write through
-            brief.write_text(text, encoding="utf-8")
+            # Cache persistence is best-effort: failures never lose the
+            # already-recalled brief text (R99 F4).
+            try:
+                if brief.parent.is_symlink():
+                    brief.parent.unlink()
+                brief.parent.mkdir(parents=True, exist_ok=True)
+                if brief.is_symlink() or (
+                        brief.exists()
+                        and not stat.S_ISREG(os.lstat(brief).st_mode)):
+                    brief.unlink()  # symlink/FIFO: replace, never write through
+                brief.write_text(text, encoding="utf-8")
+            except OSError:
+                pass
             if _expose_ids:
                 record_exposure(log, session, _expose_ids)
             return text

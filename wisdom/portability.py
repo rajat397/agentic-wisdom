@@ -777,8 +777,12 @@ def export_log(log, out_dir):
         _dest_blobs = out / "blobs" / "sha256"
         _clear_dest_dir(_dest_blobs)
         if _dest_blobs.is_symlink():
-            _dest_blobs.unlink()
-            _dest_blobs.mkdir(parents=True, exist_ok=True)
+            try:
+                _dest_blobs.unlink()
+                _dest_blobs.mkdir(parents=True, exist_ok=True)
+            except OSError as _err:
+                raise WisdomError(
+                    STORAGE, f"dest blobs reset failed: {_err}") from _err
         elif _dest_blobs.is_dir():
             try:
                 _purge_entries = list(_dest_blobs.iterdir())

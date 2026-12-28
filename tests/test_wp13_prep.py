@@ -11803,3 +11803,120 @@ def test_profiles_remove_eacces_storage(project, tmp_path):
         assert ei.value.code == "WISDOM_E_STORAGE"
     finally:
         _os.chmod(project / ".wisdom", 0o755)
+
+
+def test_profiles_remove_readonly_dir_storage(project, tmp_path):
+    """remove under readonly .wisdom: STORAGE not raw PermissionError (R99 F1)."""
+    import os as _os
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.profiles import install_profile, remove_profile
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    install_profile(str(project), "wisdom-min")
+    log.close()
+    _os.chmod(project / ".wisdom", 0o555)
+    try:
+        with pytest.raises(WisdomError) as ei:
+            remove_profile(str(project), "wisdom-min")
+        assert ei.value.code == "WISDOM_E_STORAGE"
+    finally:
+        _os.chmod(project / ".wisdom", 0o755)
+
+
+def test_bench_missing_scenario_valueerror(tmp_path):
+    """Missing scenario file: ValueError family (R99 F2)."""
+    import pytest
+
+    from wisdom.bench.metrics import load_scenario_jsonl
+
+    with pytest.raises(ValueError):
+        load_scenario_jsonl(tmp_path / "absent.jsonl")
+
+
+def test_mcp_blob_chmod_storage(project):
+    """chmod-000 blob: typed STORAGE not generic internal (R99 F3)."""
+    import hashlib
+    import os as _os
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.mcp_server import _read_resource
+    from wisdom.ops import checkpoint, handoff
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:x",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "blob fact"}]}, now=NOW)
+    handoff(log, {**_valid_env("h1"), "task": "blob seed brief",
+                  "parent_session": "session:parent",
+                  "child": {"agent_role": "worker"}, "state": {},
+                  "decisions": [], "evidence": [], "next_move": "go",
+                  "open_questions": [], "budget": {"max_tokens": 1500}},
+            now=NOW)
+    _bdir = project / ".wisdom" / "blobs" / "sha256"
+    _name = next(p.name for p in _bdir.iterdir() if p.is_file())
+    _os.chmod(_bdir / _name, 0o000)
+    try:
+        with pytest.raises(WisdomError) as ei:
+            _read_resource(log, f"wisdom://{log.get_meta('project_id')}/blob/{_name}")
+        assert ei.value.code == "WISDOM_E_STORAGE"
+    finally:
+        _os.chmod(_bdir / _name, 0o644)
+        log.close()
+
+
+def test_hook_readonly_briefs_returns_text(project):
+    """Readonly briefs dir: hook still returns brief text (R99 F4)."""
+    import os as _os
+
+    from wisdom import hook
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                     "channel": "user_message",
+                     "observations": [{"e": "fact:seed",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "seeded hook fact"},
+                                      {"e": "fact:seed",
+                                       "a": "wisdom.rung", "v": "wisdom"}]},
+                   now=NOW)
+    log.close()
+    _briefs = project / ".wisdom" / "briefs"
+    _briefs.mkdir(parents=True, exist_ok=True)
+    _os.chmod(_briefs, 0o555)
+    try:
+        out = hook.handle("opencode", "UserPromptSubmit",
+                          {"cwd": str(project), "session_id": "s1",
+                           "prompt": "seeded hook fact"})
+        assert "seeded hook fact" in out
+    finally:
+        _os.chmod(_briefs, 0o755)
+
+
+def test_ingest_resolve_loop_storage(project, tmp_path):
+    """Symlink-loop project_dir: typed STORAGE not RuntimeError (R99 F6)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ingest import ingest
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    _a = tmp_path / "loop-a"
+    _b = tmp_path / "loop-b"
+    _a.symlink_to(_b, target_is_directory=True)
+    _b.symlink_to(_a, target_is_directory=True)
+    with pytest.raises(WisdomError) as ei:
+        ingest(log, str(tmp_path / "x.db"), project_dir=str(_a))
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
