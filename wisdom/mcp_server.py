@@ -320,64 +320,69 @@ def _read_resource(log, uri):
         from .portability import export_log
         # Cache keyed on envelope bytes, not the digest column: an
         # envelope-only tamper must not serve a pre-tamper manifest (R72 F10).
-        import hashlib as _hl
-        _sig = _hl.sha256()
+        try:
+            import hashlib as _hl
+            import sqlite3 as _sqlite3
+            _sig = _hl.sha256()
 
-        def _feed(_part):
-            # Tag byte distinguishes NULL from literal "None" (R80 F2);
-            # fsencode keeps surrogateescape names feedable (R80 F3).
-            if _part is None:
-                _sig.update(b"\x00")
-                _sig.update((2**64 - 1).to_bytes(8, "big"))
-                return
-            _b = bytes(_part) if isinstance(
-                _part, (bytes, bytearray)) else os.fsencode(str(_part))
-            _sig.update(b"\x01")
-            _sig.update(len(_b).to_bytes(8, "big"))
-            _sig.update(_b)
+            def _feed(_part):
+                # Tag byte distinguishes NULL from literal "None" (R80 F2);
+                # fsencode keeps surrogateescape names feedable (R80 F3).
+                if _part is None:
+                    _sig.update(b"\x00")
+                    _sig.update((2**64 - 1).to_bytes(8, "big"))
+                    return
+                _b = bytes(_part) if isinstance(
+                    _part, (bytes, bytearray)) else os.fsencode(str(_part))
+                _sig.update(b"\x01")
+                _sig.update(len(_b).to_bytes(8, "big"))
+                _sig.update(_b)
 
-        # Every input export_log derives the manifest from (R79 F1):
-        # tx envelopes/digests/seq/time, all datom rows, meta holds +
-        # project_id, and blob entries (name + is_file).
-        # Columns fed separately (length-prefixed): SQL || concatenation
-        # NULL-poisons on valid_from/valid_to NULLs (R79 F1 fix follow-up).
-        for _row in log.conn.execute(
-                "SELECT CAST(envelope AS BLOB), CAST(tx_digest AS BLOB),"
-                " CAST(prev_tx AS BLOB), CAST(tx_seq AS BLOB),"
-                " CAST(tx_time AS BLOB) FROM tx ORDER BY tx_seq"):
-            for _part in _row:
-                _feed(_part)
-        for _row in log.conn.execute(
-                "SELECT CAST(id AS BLOB), CAST(tx_seq AS BLOB),"
-                " CAST(content AS BLOB), CAST(v_json AS BLOB),"
-                " CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB),"
-                " CAST(trust AS BLOB), CAST(valid_from AS BLOB),"
-                " CAST(valid_to AS BLOB), CAST(provenance AS BLOB)"
-                " FROM datom ORDER BY tx_seq, id"):
-            for _part in _row:
-                _feed(_part)
-        # Meta-derived manifest fields + blob inventory (R78 F1): legal
-        # holds and project_id live in meta (no tx), blobs on disk.
-        for (_mk, _mv) in log.conn.execute(
-                "SELECT CAST(key AS BLOB), CAST(value AS BLOB) FROM meta"
-                " WHERE key = 'project_id' OR key LIKE 'legal_hold:%'"
-                " ORDER BY key"):
-            _feed(_mk)
-            _feed(_mv)
-        # datom_keys state drives plain_content outcomes in export
-        # (scrub sets, decrypt integrity) — hashed like every other
-        # manifest input (R80 F1).
-        for _row in log.conn.execute(
-                "SELECT CAST(datom_id AS BLOB), CAST(wrapped AS BLOB)"
-                " FROM datom_keys ORDER BY datom_id"):
-            for _part in _row:
-                _feed(_part)
-        _blob_dir = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256"
-        if _blob_dir.is_dir():
-            for _bp in sorted(_blob_dir.iterdir(), key=lambda q: q.name):
-                _feed(os.fsencode(_bp.name))
-                _feed(b"file" if _bp.is_file() else b"other")
-        _head = _sig.hexdigest()
+            # Every input export_log derives the manifest from (R79 F1):
+            # tx envelopes/digests/seq/time, all datom rows, meta holds +
+            # project_id, and blob entries (name + is_file).
+            # Columns fed separately (length-prefixed): SQL || concatenation
+            # NULL-poisons on valid_from/valid_to NULLs (R79 F1 fix follow-up).
+            for _row in log.conn.execute(
+                    "SELECT CAST(envelope AS BLOB), CAST(tx_digest AS BLOB),"
+                    " CAST(prev_tx AS BLOB), CAST(tx_seq AS BLOB),"
+                    " CAST(tx_time AS BLOB) FROM tx ORDER BY tx_seq"):
+                for _part in _row:
+                    _feed(_part)
+            for _row in log.conn.execute(
+                    "SELECT CAST(id AS BLOB), CAST(tx_seq AS BLOB),"
+                    " CAST(content AS BLOB), CAST(v_json AS BLOB),"
+                    " CAST(e AS BLOB), CAST(a AS BLOB), CAST(op AS BLOB),"
+                    " CAST(trust AS BLOB), CAST(valid_from AS BLOB),"
+                    " CAST(valid_to AS BLOB), CAST(provenance AS BLOB)"
+                    " FROM datom ORDER BY tx_seq, id"):
+                for _part in _row:
+                    _feed(_part)
+            # Meta-derived manifest fields + blob inventory (R78 F1): legal
+            # holds and project_id live in meta (no tx), blobs on disk.
+            for (_mk, _mv) in log.conn.execute(
+                    "SELECT CAST(key AS BLOB), CAST(value AS BLOB) FROM meta"
+                    " WHERE key = 'project_id' OR key LIKE 'legal_hold:%'"
+                    " ORDER BY key"):
+                _feed(_mk)
+                _feed(_mv)
+            # datom_keys state drives plain_content outcomes in export
+            # (scrub sets, decrypt integrity) — hashed like every other
+            # manifest input (R80 F1).
+            for _row in log.conn.execute(
+                    "SELECT CAST(datom_id AS BLOB), CAST(wrapped AS BLOB)"
+                    " FROM datom_keys ORDER BY datom_id"):
+                for _part in _row:
+                    _feed(_part)
+            _blob_dir = Path(log.project_dir) / ".wisdom" / "blobs" / "sha256"
+            if _blob_dir.is_dir():
+                for _bp in sorted(_blob_dir.iterdir(), key=lambda q: q.name):
+                    _feed(os.fsencode(_bp.name))
+                    _feed(b"file" if _bp.is_file() else b"other")
+            _head = _sig.hexdigest()
+        except (OSError, _sqlite3.Error) as _err:
+            raise WisdomError(
+                STORAGE, f"corrupt export signature inputs: {_err}") from _err
         _cached = _EXPORT_CACHE.get(_head)
         if _cached is None:
             with tempfile.TemporaryDirectory() as td:

@@ -9453,3 +9453,72 @@ def test_mcp_export_cache_nonutf8_blob_name(project):
     _res = _read_resource(log, f"wisdom://{_pid}/export/head")
     assert "blobs" in _res["text"]
     log.close()
+
+
+def test_supersedes_prefilter_nested_prov_key_ok(project):
+    """Provenance nested 'a' key does not brick recall (R81 F1a)."""
+    from wisdom.ops import recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.append(op="checkpoint", writer_session_id="session:test",
+               datoms=[{"e": "fact:nested", "a": "wisdom.fact.claim",
+                        "v": "nested key fact", "valid_from": None,
+                        "valid_to": None, "op": "assert", "trust": "user",
+                        "provenance": {
+                            "channel": "user_message",
+                            "harness_id": "opencode",
+                            "session_id": "session:test",
+                            "actor": "user:u", "source_ref": None,
+                            "a": "wisdom.supersedes"}}], now=NOW)
+    page = recall(log, {**_valid_env("r1"),
+                        "query": {"entities": ["fact:nested"]},
+                        "tier": "on_demand", "budget": {"max_tokens": 4000}},
+                  now=NOW)
+    assert [i["text"] for i in page["items"]] == ["nested key fact"]
+    log.close()
+
+
+def test_supersedes_noncanonical_flip_storage(project):
+    """Spaced-JSON supersedes content + flipped column STORAGEs (R81 F1b)."""
+    import json as _json
+
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint, commit, recall
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "user_message",
+                         "observations": [{"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "port is 8080"},
+                                          {"e": "fact:port",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "port is 9999"}]}, now=NOW)
+    old, new = s["accepted"]
+    commit(log, {**_valid_env("c1"), "action": "resolve_conflict",
+                 "targets": [old, new], "owner": "user:o",
+                 "supersedes": [old], "rationale": "pick new"}, now=NOW)
+    srow = log.conn.execute(
+        "SELECT id, CAST(content AS BLOB) FROM datom"
+        " WHERE a='wisdom.supersedes'").fetchone()
+    _respaced = _json.dumps(_json.loads(srow[1].decode("utf-8")),
+                             separators=(", ", ": "), sort_keys=True)
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE datom SET content=?, a='wisdom.fact.claim' WHERE id=?",
+        (_respaced, srow[0]))
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        recall(log, {**_valid_env("r1"),
+                     "query": {"text": "port 9999"},
+                     "tier": "on_demand", "budget": {"max_tokens": 4000}},
+               now=NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()

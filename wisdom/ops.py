@@ -655,6 +655,8 @@ def _verified_asserts(log, max_seq=None):
             " CAST(trust AS BLOB), CAST(valid_from AS BLOB),"
             " CAST(valid_to AS BLOB), CAST(provenance AS BLOB), tx_seq"
             " FROM datom WHERE op='assert' ORDER BY tx_seq"):
+        if type(_row[10]) is not int:
+            raise WisdomError(STORAGE, "corrupt datom tx_seq")
         if max_seq is not None and _row[10] > max_seq:
             continue
         _ce2 = _decode_text(_row[3], "entity")
@@ -728,18 +730,31 @@ def _load_supersedes(log, skip_ids=frozenset(), max_seq=None):
     mint protection preserved: flipped-away rows still surface here).
     Shape-destroyed content without the marker and with a flipped column
     evades — recorded shape-destroyed residual family."""
-    _needle = b'"a":"wisdom.supersedes"'
+    _needle = b'{"a":"wisdom.supersedes"'
     _candidates = []
     for _did, _cb, _ca_b, _seq in log.conn.execute(
             "SELECT id, CAST(content AS BLOB), CAST(a AS BLOB), tx_seq"
             " FROM datom WHERE op='assert' ORDER BY tx_seq"):
+        if type(_seq) is not int:
+            raise WisdomError(STORAGE, "corrupt datom tx_seq")
         if max_seq is not None and _seq > max_seq:
             continue
         _cbytes = bytes(_cb) if isinstance(_cb, (bytes, bytearray)) else b""
         _abytes = bytes(_ca_b) if isinstance(
             _ca_b, (bytes, bytearray)) else b""
-        if _needle in _cbytes or _abytes == b"wisdom.supersedes":
+        if _abytes == b"wisdom.supersedes" or _cbytes.startswith(_needle):
             _candidates.append((_did, _seq))
+        elif not _cbytes.startswith(b'{"a":"'):
+            # Non-canonical spacing (tamper-only): parse fallback so a
+            # flipped column cannot hide a supersedes row (R81 F1b).
+            # Nested-key false positives are impossible here: the parsed
+            # top-level "a" is the disposition.
+            try:
+                _raw = _loads_obj(_cb, "datom content")
+            except WisdomError:
+                _raw = None
+            if _raw is not None and _raw.get("a") == "wisdom.supersedes":
+                _candidates.append((_did, _seq))
     out = []
     for _did, _seq in _candidates:
         _row = log.conn.execute(
