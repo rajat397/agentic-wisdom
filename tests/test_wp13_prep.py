@@ -749,6 +749,12 @@ def test_portability_validate_datom_temporal_and_nan(project):
     assert _validate_datom(bad) is not None
     assert _validate_datom({**base, "valid_to": "not-a-date"}) is not None
     assert _validate_datom({**base, "valid_to": 123}) is not None
+    for _mk in ("e", "a", "op", "trust", "provenance"):
+        assert _validate_datom(
+            {k: v for k, v in base.items() if k != _mk}) is not None
+    for _pk in ("channel", "session_id", "actor", "source_ref"):
+        _prov = {k: v for k, v in base["provenance"].items() if k != _pk}
+        assert _validate_datom({**base, "provenance": _prov}) is not None
     bad2 = {**base, "v": float("nan")}
     assert _validate_datom(bad2) is not None
 
@@ -2472,6 +2478,18 @@ def test_checkpoint_recall_typing_pinned(project):
                              "targets": [{"e": "fact:x",
                                           "a": "wisdom.fact.claim"}],
                              "rationale": "t"}, now=NOW),
+        lambda: checkpoint(log, {**_valid_env("o3"), "boundary": "stop",
+                                 "channel": "user_message",
+                                 "observations": [{"e": "fact:x",
+                                                   "a": "wisdom.fact.claim",
+                                                   "v": "y",
+                                                   "valid_to": "not-a-date"}]},
+                           now=NOW),
+        lambda: commit(log, {**_valid_env("cc4"), "action": "correct",
+                             "targets": [{"e": "fact:x",
+                                          "a": "wisdom.fact.claim", "v": "y",
+                                          "valid_to": "not-a-date"}],
+                             "rationale": "t"}, now=NOW),
     ]
     for fn in probes:
         with pytest.raises(WisdomError) as ei:
@@ -3243,6 +3261,11 @@ def test_append_inner_datom_gates(project):
         lambda: log.append(op="checkpoint", writer_session_id="s",
                            datoms=[{k: v for k, v in base.items()
                                     if k != "v"}], now=NOW),
+        lambda: log.append(op="checkpoint", writer_session_id="s",
+                           datoms=[{k: v for k, v in base.items()
+                                    if k != "op"}], now=NOW),
+        lambda: log.append(op="\ud800", writer_session_id="s",
+                           datoms=[dict(base)], now=NOW),
     ]
     for fn in probes:
         with pytest.raises(WisdomError) as ei:

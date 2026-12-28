@@ -337,6 +337,20 @@ def test_envelope_project_id_and_required_legs(project):
                                                    "v": "1"}]),
                              "project_id": _bad_pid}, now=NOW)
         assert _ei.value.code == "WISDOM_E_INVALID_REQUEST"
+    _req_pv = _env(boundary="stop", channel="user_message",
+                   observations=[{"e": "fact:port", "a": "wisdom.fact.claim",
+                                  "v": "1"}])
+    del _req_pv["protocol_version"]
+    with pytest.raises(WisdomError) as _ei_pv:
+        checkpoint(log, _req_pv, now=NOW)
+    assert _ei_pv.value.code == "WISDOM_E_INVALID_REQUEST"
+    with pytest.raises(WisdomError) as _ei_pv2:
+        checkpoint(log, {**_env(boundary="stop", channel="user_message",
+                                observations=[{"e": "fact:port",
+                                               "a": "wisdom.fact.claim",
+                                               "v": "1"}]),
+                         "protocol_version": ""}, now=NOW)
+    assert _ei_pv2.value.code == "WISDOM_E_INVALID_REQUEST"
     for _del in ("idempotency_key", "harness"):
         _req = _env(boundary="stop", channel="user_message",
                     observations=[{"e": "fact:port", "a": "wisdom.fact.claim",
