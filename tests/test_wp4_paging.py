@@ -1725,3 +1725,158 @@ def test_system_channel_fail_check_mints_stale(project):
     item = _recall(log, idempotency_key="wp4-recall-sys1")["items"][0]
     assert item["freshness"]["state"] == "stale"
     log.close()
+
+
+def _forge_consistent_row(log, did, mutate):
+    """Consistent content+v_json+columns forgery keeping the row id
+    (R204 F1, _forge_row pattern from test_wp13_prep)."""
+    import hashlib as _hl
+
+    from wisdom.canonical import canonical_bytes as _cb
+
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    _raw = log.conn.execute(
+        "SELECT CAST(content AS BLOB) FROM datom WHERE id=?", (did,)
+    ).fetchone()[0]
+    _plain = log.plain_content(_raw, did)
+    mutate(_plain)
+    log.conn.execute(
+        "UPDATE datom SET content=?, v_json=?, v_hash=?, e=?, a=?, op=?,"
+        " trust=?, valid_from=?, valid_to=?, provenance=? WHERE id=?",
+        (_cb(_plain).decode("utf-8"),
+         _cb(_plain.get("v")).decode("utf-8"),
+         _hl.sha256(_cb(_plain.get("v"))).hexdigest(), _plain.get("e"),
+         _plain.get("a"), _plain.get("op"), _plain.get("trust"),
+         _plain.get("valid_from"), _plain.get("valid_to"),
+         _cb(_plain.get("provenance")).decode("utf-8"), did))
+    log.conn.commit()
+
+
+def test_forged_consistent_fail_check_storages(project):
+    """Consistent content+v_json rewrite ok=false->true: STORAGE via
+    datom_id identity leg at source-check altitude (R204 F1)."""
+    import pytest as _pt
+
+    from wisdom.errors import WisdomError
+
+    log = TxLog.open(project)
+    tid = _seed_at(log, "port sourced forgechk", "forgechk1", "fact:fc1",
+                   NOW, NOW, source_ref="src:fc")
+    commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-commit-fc1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [tid], "target_rung": "belief",
+        "rationale": "test",
+    }, now=NOW)
+    _chk = checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-fc-check-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "source:fc", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:fc", "ok": False}}],
+    }, now=NOW)["accepted"][0]
+
+    def _flip(_plain):
+        _plain["v"] = {**_plain["v"], "ok": True}
+
+    _forge_consistent_row(log, _chk, _flip)
+    with _pt.raises(WisdomError) as _ei:
+        _recall(log, idempotency_key="wp4-recall-fc1")
+    assert _ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_system_corroborator_advances_corr_map(project):
+    """System-class same-value corroborator counts in leg (a) (R204 F2).
+
+    `>=`->`>` at ops.py:1179 or derivation "system"->"user" at :1089
+    would leave corr at the candidate time."""
+    from wisdom.ops import _corroboration_map, effective_trusts
+
+    log = TxLog.open(project)
+    old = "2026-01-01T00:00:00.000000Z"
+    _new = "2026-01-05T00:00:00.000000Z"
+    tid = _seed_at(log, "port syscorr fact", "syscorr1", "fact:syscorr",
+                   NOW, old)
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-syscorr-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "system_prompt",
+        "source_ref": "src:syscorr",
+        "observations": [{"e": "fact:syscorr", "a": "wisdom.fact.claim",
+                          "v": "port syscorr fact"}],
+    }, now=_new)
+    cand_seq, cand_tt = log.conn.execute(
+        "SELECT d.tx_seq, t.tx_time FROM datom d JOIN tx t"
+        " ON t.tx_seq = d.tx_seq WHERE d.id = ?", (tid,)).fetchone()
+    cand = {"did": tid,
+            "content": {"e": "fact:syscorr", "a": "wisdom.fact.claim",
+                        "v": "port syscorr fact"},
+            "provenance": {"source_ref": "src:candidate",
+                           "harness_id": "opencode",
+                           "channel": "user_message",
+                           "session_id": "session:test",
+                           "actor": "agent:test"},
+            "tx_seq": cand_seq}
+    corr, _ = _corroboration_map(log, [cand], effective_trusts(log),
+                                 set(), set(), None, None,
+                                 {cand_seq: cand_tt})
+    assert corr[tid] == _new
+    log.close()
+
+
+def test_legacy_fail_check_epoch_fallback_fresh(project):
+    """Legacy garbage-tx_time fail check loses to modern pass via the
+    epoch fallback key; no crash (R204 F4)."""
+    log = TxLog.open(project)
+    tid = _seed_at(log, "port sourced legacyfc", "legacyfc1", "fact:leg1",
+                   NOW, NOW, source_ref="src:leg")
+    commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-commit-leg1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [tid], "target_rung": "belief",
+        "rationale": "test",
+    }, now=NOW)
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-leg-pass-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "source:leg", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:leg", "ok": True}}],
+    }, now=NOW)
+    _fail = checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-leg-fail-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "source:leg", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:leg", "ok": False}}],
+    }, now=NOW)["accepted"][0]
+    _fail_seq = log.conn.execute(
+        "SELECT tx_seq FROM datom WHERE id=?", (_fail,)).fetchone()[0]
+    # Legacy craft (test_wp13_prep recipe): garbage column+envelope
+    # tx_time, digest recomputed; legacy tx is last (no suffix cascade).
+    from wisdom.canonical import canonical_bytes as _cb
+    from wisdom.txlog import tx_digest as _tdigest
+
+    log.conn.execute("DROP TRIGGER IF EXISTS tx_no_update")
+    _envd = json.loads(bytes(log.conn.execute(
+        "SELECT CAST(envelope AS BLOB) FROM tx WHERE tx_seq=?",
+        (_fail_seq,)).fetchone()[0]).decode("utf-8"))
+    _envd["tx_time"] = "garbage"
+    log.conn.execute(
+        "UPDATE tx SET tx_time='garbage', envelope=?, tx_digest=?"
+        " WHERE tx_seq=?",
+        (_cb(_envd).decode("utf-8"), _tdigest(_envd), _fail_seq))
+    log.conn.commit()
+    item = _recall(log, idempotency_key="wp4-recall-leg1")["items"][0]
+    assert item["freshness"]["state"] == "fresh"
+    log.close()

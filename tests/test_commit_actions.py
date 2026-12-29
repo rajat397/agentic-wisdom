@@ -484,3 +484,61 @@ def test_wisdom_gate_w7_garbled_check_storages(project):
         _promote_wisdom(log, target, "w7garb-commit", NOW)
     assert ei.value.code == "WISDOM_E_STORAGE"
     log.close()
+
+
+def test_wisdom_gate_w6_system_target_promotes(project):
+    """System-effective-trust target passes W6 equality (R204 F3).
+
+    `<=` mutant or "system"->"user" derivation mutant at ops.py:1994
+    would deny."""
+    from wisdom.ops import checkpoint as _cp3
+
+    log = TxLog.open(project)
+    _valid_to = "2099-01-01T00:00:00Z"
+    target = _cp3(log, {
+        "protocol_version": "0.1", "idempotency_key": "w6sys-target",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "system_prompt",
+        "observations": [{"e": "fact:port", "a": "wisdom.fact.claim",
+                          "v": "the port is 8080", "valid_to": _valid_to}],
+    }, now=NOW)["accepted"][0]
+    for _si, _sess in enumerate(("session:a", "session:b")):
+        recall(log, {
+            "protocol_version": "0.1",
+            "idempotency_key": f"del-w6sys-{_si}",
+            "project_id": "project:test", "session_id": _sess,
+            "harness": {"id": "opencode", "version": "1"},
+            "query": {"text": "port"}, "tier": "on_demand",
+            "budget": {"max_tokens": 500, "max_items": 10},
+        }, now=NOW)
+    _corr = _cp3(log, {
+        "protocol_version": "0.1", "idempotency_key": "w6sys-corr",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:port", "a": "wisdom.fact.claim",
+                          "v": "the port is 8081", "valid_to": _valid_to}],
+    }, now=NOW)["accepted"][0]
+    from wisdom.ops import forget as _forget
+
+    _forget(log, {
+        "protocol_version": "0.1", "idempotency_key": "w6sys-retire",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "mode": "expire", "selectors": {"datom_ids": [_corr]},
+        "reason_code": "user_request",
+        "authorization": {"principal": "user:rajat", "role": "owner"},
+    }, now=NOW)
+    _cp3(log, {
+        "protocol_version": "0.1", "idempotency_key": "w6sys-re",
+        "project_id": "project:test", "session_id": "session:other",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:port", "a": "wisdom.fact.claim",
+                          "v": "the port is 8080", "valid_to": _valid_to}],
+    }, now=NOW)
+    receipt = _promote_wisdom(log, target, "w6sys-commit", NOW)
+    assert receipt["committed"] \
+        and receipt["committed"][0]["rung"] == "wisdom", receipt
+    log.close()
