@@ -1005,19 +1005,22 @@ def _source_checks(log, eff, retracted, superseded, as_of_seq, watermark):
             " CAST(d.provenance AS BLOB) FROM datom d"
             " LEFT JOIN tx t ON t.tx_seq = d.tx_seq"
             " WHERE d.op='assert'"):
-        # Content-marker scan (R197 F1): a column-a flip must surface the
-        # row to parity STORAGE, never evade the failed-set downstream.
-        # Stored "a" is plaintext JSON (only v is enc-wrapped), so the
-        # marker filter is a shallow parse — no per-row decrypt.
+        # Content-marker scan (R197 F1/R198 F1): either flip direction
+        # must surface the row to parity STORAGE. Stored "a" is plaintext
+        # JSON (only v is enc-wrapped), so the marker filter is a shallow
+        # parse — no per-row decrypt. Column-claimed rows surface even
+        # when the shallow parse fails (garbled content -> plain_content
+        # STORAGEs below); only unclaimed garble is skipped.
+        _col_is_check = _decode_text(_ca2, "attribute") == "wisdom.source.check"
         try:
-            _raw_a = json.loads(
+            _raw_doc = json.loads(
                 bytes(_ccont_b).decode("utf-8"),
                 parse_constant=reject_nonfinite_constant,
-                parse_float=strict_float).get("a")
+                parse_float=strict_float)
+            _raw_a = _raw_doc.get("a") if isinstance(_raw_doc, dict) else None
         except Exception:
-            continue
-        if _raw_a != "wisdom.source.check" \
-                and _decode_text(_ca2, "attribute") != "wisdom.source.check":
+            _raw_a = None
+        if _raw_a != "wisdom.source.check" and not _col_is_check:
             continue
         _ccont = log.plain_content(_ccont_b, _cid, _vtext3)
         if type(_cseq) is not int:

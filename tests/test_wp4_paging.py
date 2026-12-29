@@ -1234,3 +1234,87 @@ def test_failed_check_column_flip_still_stale_or_storage(project):
         _recall(log, idempotency_key="wp4-recall-evd1")
     assert _ei.value.code == "WISDOM_E_STORAGE"
     log.close()
+
+
+def _garble_check(project_setup):
+    pass
+
+
+def test_failed_check_garbled_content_storages(project):
+    """Garbled failed-check content: STORAGE, never evades (R198 F1)."""
+    import pytest as _pt
+
+    from wisdom.errors import WisdomError
+
+    log = TxLog.open(project)
+    tid = _seed_at(log, "port sourced garble", "gar1", "fact:gar", NOW, NOW,
+                   source_ref="src:gar")
+    commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-commit-gar",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [tid], "target_rung": "belief",
+        "rationale": "test",
+    }, now=NOW)
+    _chk = checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-gar-check-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "source:gar", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:gar", "ok": False}}],
+    }, now=NOW)["accepted"][0]
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE datom SET content='garbage' WHERE id=?", (_chk,))
+    log.conn.commit()
+    with _pt.raises(WisdomError) as _ei:
+        _recall(log, idempotency_key="wp4-recall-gar1")
+    assert _ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_failed_check_tx_seq_tamper_storages(project):
+    """BLOB/nonexistent tx_seq on failed check: STORAGE (R198 F2)."""
+    import pytest as _pt
+
+    from wisdom.errors import WisdomError
+
+    for _tag, _seq in (("seqx", "'x'"), ("seqbig", "999999")):
+        _pdir = project / _tag
+        log = TxLog.open(_pdir)
+        tid = _seed_at(log, "port sourced seq", f"{_tag}1", f"fact:{_tag}",
+                       NOW, NOW, source_ref=f"src:{_tag}")
+        commit(log, {
+            "protocol_version": "0.1",
+            "idempotency_key": f"wp4-commit-{_tag}",
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1"},
+            "action": "promote", "targets": [tid], "target_rung": "belief",
+            "rationale": "test",
+        }, now=NOW)
+        _chk = checkpoint(log, {
+            "protocol_version": "0.1",
+            "idempotency_key": f"wp4-{_tag}-check-1",
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1"},
+            "boundary": "stop", "channel": "user_message",
+            "observations": [{"e": f"source:{_tag}",
+                              "a": "wisdom.source.check",
+                              "v": {"source_ref": f"src:{_tag}",
+                                    "ok": False}}],
+        }, now=NOW)["accepted"][0]
+        for (tn,) in log.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger'"
+                " AND tbl_name='datom'").fetchall():
+            log.conn.execute(f"DROP TRIGGER {tn}")
+        log.conn.execute(
+            f"UPDATE datom SET tx_seq={_seq} WHERE id=?", (_chk,))
+        log.conn.commit()
+        with _pt.raises(WisdomError) as _ei:
+            _recall(log, idempotency_key=f"wp4-recall-{_tag}1")
+        assert _ei.value.code == "WISDOM_E_STORAGE", _tag
+        log.close()

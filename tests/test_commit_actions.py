@@ -453,3 +453,34 @@ def test_wisdom_gate_w7_column_flip_storages(project):
         _promote_wisdom(log, target, "w7flip-commit", NOW)
     assert ei.value.code == "WISDOM_E_STORAGE"
     log.close()
+
+
+def test_wisdom_gate_w7_garbled_check_storages(project):
+    """Garbled failed-check content: commit STORAGEs (R198 F1)."""
+    import pytest
+
+    from wisdom.errors import WisdomError
+    from wisdom.ops import checkpoint as _cp2
+
+    log = TxLog.open(project)
+    target = _wisdom_setup(log, "2099-01-01T00:00:00Z", "w7garb",
+                           source_ref="src:w7garb")
+    _chk = _cp2(log, {
+        "protocol_version": "0.1", "idempotency_key": "w7garb-check-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "source:w7garb", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:w7garb", "ok": False}}],
+    }, now=NOW)["accepted"][0]
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE datom SET content='garbage' WHERE id=?", (_chk,))
+    log.conn.commit()
+    with pytest.raises(WisdomError) as ei:
+        _promote_wisdom(log, target, "w7garb-commit", NOW)
+    assert ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
