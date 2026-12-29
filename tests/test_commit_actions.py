@@ -316,3 +316,14 @@ def test_wisdom_gate_w5_past_clock_allows_unexpired(project):
                               "2020-01-01T00:00:00Z")
     assert receipt["committed"] and receipt["committed"][0]["rung"] == "wisdom"
     log.close()
+
+
+def test_wisdom_gate_w5_equality_boundary_denies(project):
+    """valid_to == commit now is expired at W5 (R186 F1)."""
+    log = TxLog.open(project)
+    target = _wisdom_setup(log, "2020-01-01T00:00:00Z", "w5eqx",
+                           setup_now="2019-01-01T00:00:00Z")
+    receipt = _promote_wisdom(log, target, "w5eqx-commit",
+                              "2020-01-01T00:00:00Z")
+    assert receipt["denied"] and "W5" in receipt["denied"][0]["reason"]
+    log.close()

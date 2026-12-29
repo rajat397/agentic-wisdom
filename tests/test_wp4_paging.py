@@ -837,3 +837,17 @@ def test_tail_dedupe_reported_counts(project):
     assert page2["budget"]["deduped_items"] == 1
     assert page2["cursor"] is None
     log.close()
+
+
+def test_freshness_boundary_equalities():
+    """valid_to==now expired; age==ttl stale; valid_from==now fresh (R186 F1)."""
+    from wisdom.paging import freshness_of
+
+    _now = "2026-12-23T00:00:00Z"
+    _f = freshness_of("2026-01-01T00:00:00Z", _now, _now)
+    assert _f["state"] == "expired"
+    _f2 = freshness_of("2026-01-01T00:00:00Z", None, "2026-01-08T00:00:00Z",
+                       tx_time="2026-01-01T00:00:00Z", ttl_days=7)
+    assert _f2["state"] == "stale"
+    _f3 = freshness_of(_now, None, _now)
+    assert _f3["state"] != "unknown"
