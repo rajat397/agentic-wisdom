@@ -290,7 +290,8 @@ def main(argv=None):
                 return 0
             try:
                 if args.adapter_action == "install":
-                    _src = _adapter_source()
+                    # Dest-policy guards precede source load (R180 F1,
+                    # mirroring the remove branch ordering).
                     if _dest.is_symlink() and not args.force:
                         raise WisdomError(INVALID_REQUEST,
                                           "refusing to overwrite a symlink dest (pass --force)")
@@ -298,6 +299,7 @@ def main(argv=None):
                             and not _dest.is_file() and not args.force):
                         raise WisdomError(INVALID_REQUEST,
                                           "refusing non-regular dest (pass --force)")
+                    _src = _adapter_source()
                     if (_dest.exists() and not _dest.is_symlink() and not args.force
                             and _dest.read_bytes() != _src.read_bytes()):
                         raise WisdomError(INVALID_REQUEST,
