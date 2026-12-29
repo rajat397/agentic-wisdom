@@ -249,3 +249,70 @@ def test_correct_replay_blob_storage_class(project):
     replay = _commit(log, action="correct", rung=None, targets=_targets)
     assert replay["committed"] == [_new]
     log.close()
+
+
+def _wisdom_setup(log, valid_to, key, setup_now=None):
+    from wisdom.ops import checkpoint as _cp
+
+    def _seed_vt(text, skey, entity="fact:port", session="session:test"):
+        return _cp(log, {
+            "protocol_version": "0.1", "idempotency_key": skey,
+            "project_id": "project:test", "session_id": session,
+            "harness": {"id": "opencode", "version": "1"},
+            "boundary": "stop", "channel": "user_message",
+            "observations": [{"e": entity, "a": "wisdom.fact.claim",
+                              "v": text, "valid_to": valid_to}]},
+            now=NOW)["accepted"][0]
+
+    target = _seed_vt("the port is 8080", f"{key}-target")
+    for _si, sess in enumerate(("session:a", "session:b")):
+        recall(log, {
+            "protocol_version": "0.1", "idempotency_key": f"del-{key}-{_si}",
+            "project_id": "project:test", "session_id": sess,
+            "harness": {"id": "opencode", "version": "1"},
+            "query": {"text": "port"}, "tier": "on_demand",
+            "budget": {"max_tokens": 500, "max_items": 10},
+        }, now=setup_now or NOW)
+    corr_id = _seed_vt("the port is 8081", f"{key}-corr")
+    _seed_vt("the port is 8080", f"{key}-re", session="session:other")
+    from wisdom.ops import forget
+
+    forget(log, {
+        "protocol_version": "0.1", "idempotency_key": f"{key}-retire",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "mode": "expire", "selectors": {"datom_ids": [corr_id]},
+        "reason_code": "user_request",
+        "authorization": {"principal": "user:rajat", "role": "owner"},
+    }, now=NOW)
+    return target
+
+
+def _promote_wisdom(log, target, key, now):
+    return commit(log, {
+        "protocol_version": "0.1", "idempotency_key": key,
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [target], "target_rung": "wisdom",
+        "owner": "user:rajat", "rationale": "w5 pin"}, now=now)
+
+
+def test_wisdom_gate_w5_future_clock_denies_expired(project):
+    """Expired at request clock (future-pinned) denies W5 (R185 F1)."""
+    log = TxLog.open(project)
+    target = _wisdom_setup(log, "2098-01-01T00:00:00Z", "w5future")
+    receipt = _promote_wisdom(log, target, "w5future-commit",
+                              "2099-01-01T00:00:00Z")
+    assert receipt["denied"] and "W5" in receipt["denied"][0]["reason"]
+    log.close()
+
+
+def test_wisdom_gate_w5_past_clock_allows_unexpired(project):
+    """Unexpired at request clock (past-pinned) promotes (R185 F1)."""
+    log = TxLog.open(project)
+    target = _wisdom_setup(log, "2020-06-01T00:00:00Z", "w5pastx",
+                           setup_now="2020-01-01T00:00:00Z")
+    receipt = _promote_wisdom(log, target, "w5pastx-commit",
+                              "2020-01-01T00:00:00Z")
+    assert receipt["committed"] and receipt["committed"][0]["rung"] == "wisdom"
+    log.close()

@@ -1939,7 +1939,7 @@ def _live_conflict(log, content, exclude_id=None):
     return False
 
 
-def _wisdom_gates(log, tid, content, trust, eff):
+def _wisdom_gates(log, tid, content, trust, eff, now=None):
     """W1/W2/W3/W5/W6/W7 for a wisdom promotion. Returns (code, reason) or None."""
     from .channel import trust_rank
     from .paging import freshness_of
@@ -1989,7 +1989,10 @@ def _wisdom_gates(log, tid, content, trust, eff):
         return PROMOTION_DENIED, "wisdom requires surviving a correction (W2)"
     if _live_conflict(log, content, exclude_id=tid):  # W3
         return CONFLICT_UNRESOLVED, "unresolved conflict (W3)"
-    fresh = freshness_of(content.get("valid_from"), content.get("valid_to"), _utc_now())
+    # W5 is expiry-only (spec: "Not expired"); no ttl_days is passed,
+    # so the stale leg is unreachable here by design (R185 F1).
+    fresh = freshness_of(content.get("valid_from"), content.get("valid_to"),
+                         now or _utc_now())
     if fresh["state"] in ("stale", "expired"):  # W5
         return PROMOTION_DENIED, "wisdom requires unexpired content (W5)"
     return None  # W7: no offline source check in the slice; skipped when unavailable
@@ -2122,7 +2125,7 @@ def commit(log, req, now=None):
             elif rung == "wisdom" and not req.get("owner"):
                 code, reason = OWNER_REQUIRED, "wisdom entries need a named owner"
             if code is None and rung == "wisdom":
-                gate = _wisdom_gates(log, tid, content, trust, eff)
+                gate = _wisdom_gates(log, tid, content, trust, eff, now=now)
                 if gate:
                     code, reason = gate
             if code:
