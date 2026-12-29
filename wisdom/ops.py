@@ -65,7 +65,7 @@ _TTL_DAYS = {"observation": 7, "belief": 90}
 # Authority plumbing is never deliverable content (10.7 items are beliefs).
 _META_ATTRS = {"wisdom.rung", "wisdom.promotion.basis", "wisdom.owner",
                "wisdom.supersedes", "wisdom.trust.endorse", "wisdom.conflict.rule",
-               "wisdom.evidence", "wisdom.rationale"}
+               "wisdom.evidence", "wisdom.rationale", "wisdom.source.check"}
 # Spec 9.9 envelope reserve (tokens), spent before item budget.
 _RESERVE = {"always": 32, "on_demand": 64, "background": 64}
 

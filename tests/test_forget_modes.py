@@ -581,3 +581,73 @@ def test_forget_valid_time_point_range_includes_vf_at_end(project):
                              "2026-06-01T00:00:00Z"]}), now=NOW)
     assert out["affected_datoms"] == 1
     log.close()
+
+
+def _seed_sr(log, text, key, entity, when, source_ref=None, rung=None):
+    req = {
+        "protocol_version": "0.1", "idempotency_key": f"wp5-{key}",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": entity, "a": "wisdom.fact.claim", "v": text}],
+    }
+    if source_ref:
+        req["source_ref"] = source_ref
+    return checkpoint(log, req, now=when)["accepted"][0]
+
+
+def test_ttl_sweep_spares_source_check_anchor(project):
+    """Check datoms never swept; belief survives own+90 via check (R188 F1)."""
+    from wisdom.ops import commit
+
+    log = TxLog.open(project)
+    _tid = _seed_sr(log, "port belief fact", "swb1", "fact:swb",
+                    "2026-01-01T00:00:00Z", source_ref="src:x")
+    commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp5-swb-promote",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [_tid], "target_rung": "belief",
+        "rationale": "test"}, now="2026-01-01T00:00:00Z")
+    _chk = checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp5-swb-check",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "source:x", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:x", "ok": True}}],
+    }, now="2026-01-20T00:00:00Z")["accepted"][0]
+    _out1 = ttl_sweep(log, now="2026-01-27T00:00:00Z")
+    assert _chk not in _out1["ids"]
+    assert _tid not in _out1["ids"]
+    _out2 = ttl_sweep(log, now="2026-04-01T00:00:00Z")
+    assert _tid not in _out2["ids"]
+    log.close()
+
+
+def test_ttl_sweep_dup_and_excluded_corroborators(project):
+    """Same-value anchor holds; superseded/retracted corroborators don't (R188 F2)."""
+    log = TxLog.open(project)
+    _t1 = _seed_sr(log, "port dup fact", "swd1", "fact:swd",
+                   "2026-01-01T00:00:00Z", source_ref="src:a")
+    _seed_sr(log, "port dup fact", "swd2", "fact:swd",
+             "2026-01-05T00:00:00Z", source_ref="src:b")
+    _out = ttl_sweep(log, now="2026-01-09T00:00:00Z")
+    assert _t1 not in _out["ids"]
+    log.close()
+    log = TxLog.open(project / "b")
+    _t2 = _seed_sr(log, "port dup fact", "swd3", "fact:swd",
+                   "2026-01-01T00:00:00Z", source_ref="src:a")
+    _dup = _seed_sr(log, "port dup fact", "swd4", "fact:swd",
+                    "2026-01-05T00:00:00Z", source_ref="src:b")
+    forget(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp5-swd-retire",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "mode": "expire", "selectors": {"datom_ids": [_dup]},
+        "reason_code": "user_request",
+        "authorization": {"principal": "user:rajat", "role": "owner"},
+    }, now="2026-01-06T00:00:00Z")
+    _out2 = ttl_sweep(log, now="2026-01-09T00:00:00Z")
+    assert _t2 in _out2["ids"]
+    log.close()
