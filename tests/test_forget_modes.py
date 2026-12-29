@@ -674,3 +674,109 @@ def test_ttl_sweep_superseded_corroborator_excluded(project):
     _out = ttl_sweep(log, now="2026-01-09T00:00:00Z")
     assert _t1 in _out["ids"]
     log.close()
+
+
+def test_ttl_sweep_imported_unendorsed_dup_does_not_anchor(project, tmp_path):
+    """Imported unendorsed dup cannot anchor sweep survival (R190 F1)."""
+    from wisdom.portability import export_log, import_export
+
+    _pa = project / "pa"
+    _la = TxLog.open(_pa)
+    _seed_sr(_la, "port dup fact", "eff1", "fact:swd",
+             "2026-01-05T00:00:00Z", source_ref="src:b")
+    _out = tmp_path / "exp-eff"
+    export_log(_la, str(_out))
+    _la.close()
+    log = TxLog.open(project / "pb")
+    _t1 = _seed_sr(log, "port dup fact", "eff2", "fact:swd",
+                   "2026-01-01T00:00:00Z", source_ref="src:a")
+    import_export(log, str(_out), role="owner", principal="user:demo",
+                  session="session:import", now="2026-01-05T00:00:00Z")
+    _out_sweep = ttl_sweep(log, now="2026-01-09T00:00:00Z")
+    assert _t1 in _out_sweep["ids"]
+    log.close()
+
+
+def test_ttl_sweep_dup_survives_via_own_anchor(project):
+    """Jan5 dup survives Jan9 sweep via its own anchor (R190 F2)."""
+    log = TxLog.open(project)
+    _t1 = _seed_sr(log, "port dup fact", "txa1", "fact:swd",
+                   "2026-01-01T00:00:00Z", source_ref="src:a")
+    _dup = _seed_sr(log, "port dup fact", "txa2", "fact:swd",
+                    "2026-01-05T00:00:00Z", source_ref="src:b")
+    _out = ttl_sweep(log, now="2026-01-09T00:00:00Z")
+    assert _t1 not in _out["ids"]
+    assert _dup not in _out["ids"]
+    log.close()
+
+
+def test_ttl_sweep_rung_dead_falls_back_to_observation(project):
+    """Retracted belief rung: sweep uses observation TTL (R190 F2-note)."""
+    from wisdom.ops import commit
+
+    log = TxLog.open(project)
+    _tid = _seed_sr(log, "port rung fact", "rng1", "fact:rng",
+                    "2026-01-01T00:00:00Z")
+    _r = commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp5-rng-promote",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [_tid], "target_rung": "belief",
+        "rationale": "test"}, now="2026-01-01T00:00:00Z")
+    _rung_id = log.conn.execute(
+        "SELECT id FROM datom WHERE a='wisdom.rung'").fetchone()[0]
+    forget(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp5-rng-retire",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "mode": "expire", "selectors": {"datom_ids": [_rung_id]},
+        "reason_code": "user_request",
+        "authorization": {"principal": "user:rajat", "role": "owner"},
+    }, now="2026-01-05T00:00:00Z")
+    _out = ttl_sweep(log, now="2026-01-09T00:00:00Z")
+    assert _tid in _out["ids"]
+    log.close()
+
+
+def test_ttl_sweep_legal_hold_spares(project):
+    """Legal-held item is never swept (R190 F2-note)."""
+    log = TxLog.open(project)
+    _tid = _seed(log, text="port held fact", key="lhsw", entity="fact:lhsw",
+                 now="2026-01-01T00:00:00Z")
+    set_legal_hold(log, [_tid])
+    _out = ttl_sweep(log, now="2026-01-09T00:00:00Z")
+    assert _tid not in _out["ids"]
+    log.close()
+
+
+def test_ttl_sweep_retracted_supersedes_skip_ids(project):
+    """Retracted supersedes datom un-supersedes dup (anchor restored)."""
+    from wisdom.ops import commit
+
+    log = TxLog.open(project)
+    _t1 = _seed_sr(log, "port dup fact", "skp1", "fact:swd",
+                   "2026-01-01T00:00:00Z", source_ref="src:a")
+    _dup = _seed_sr(log, "port dup fact", "skp2", "fact:swd",
+                    "2026-01-05T00:00:00Z", source_ref="src:b")
+    _win = _seed_sr(log, "port dup winner", "skp3", "fact:swd",
+                    "2026-01-06T00:00:00Z", source_ref="src:c")
+    commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp5-skp-resolve",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "resolve_conflict", "targets": [_win],
+        "owner": "user:rajat", "supersedes": [_dup],
+        "rationale": "supersede dup"}, now="2026-01-06T00:00:00Z")
+    _sup_id = log.conn.execute(
+        "SELECT id FROM datom WHERE a='wisdom.supersedes'").fetchone()[0]
+    forget(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp5-skp-retire",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "mode": "expire", "selectors": {"datom_ids": [_sup_id]},
+        "reason_code": "user_request",
+        "authorization": {"principal": "user:rajat", "role": "owner"},
+    }, now="2026-01-07T00:00:00Z")
+    _out = ttl_sweep(log, now="2026-01-09T00:00:00Z")
+    assert _t1 not in _out["ids"]
+    log.close()
