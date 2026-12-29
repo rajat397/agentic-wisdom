@@ -867,3 +867,36 @@ def test_ttl_sweep_wisdom_rung_not_aged(project):
     _out = ttl_sweep(log, now="2026-06-01T00:00:00Z")
     assert _tid not in _out["ids"]
     log.close()
+
+
+def test_ttl_sweep_garbage_valid_to_not_swept(project):
+    """Garbage valid_to (keyless enc row): expired=False, no crash
+    (R208 F1). Deleting `vt_dt is not None and` -> TypeError.
+
+    Identity recompute is skipped for keyless enc rows
+    (_stored_checkable), so a both-consistent garbage valid_to
+    reaches the aged line without any envelope/digest forge."""
+    from wisdom.canonical import canonical_bytes as _cb
+
+    log = TxLog.open(project)
+    _tid = _seed(log, text="port garbage vt fact", key="gvt1",
+                 entity="fact:gvt", now=OLD)
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    _raw = log.conn.execute(
+        "SELECT CAST(content AS BLOB) FROM datom WHERE id=?", (_tid,)
+    ).fetchone()[0]
+    _stored = json.loads(bytes(_raw).decode("utf-8"))
+    _plain = log.plain_content(_raw, _tid)
+    _plain["valid_to"] = "garbage"
+    _new_stored = {**_plain, "v": _stored["v"]}
+    log.conn.execute(
+        "UPDATE datom SET content=?, valid_to='garbage' WHERE id=?",
+        (_cb(_new_stored).decode("utf-8"), _tid))
+    log.conn.commit()
+    log.destroy_key(_tid)
+    _out = ttl_sweep(log, now="2026-01-03T00:00:00Z")
+    assert _tid not in _out["ids"]
+    log.close()
