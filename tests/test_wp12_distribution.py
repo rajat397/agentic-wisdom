@@ -632,3 +632,52 @@ def test_adapter_install_identical_reinstall_ok(tmp_path):
     _before = dest.read_bytes()
     assert _cli_mod.main(_argv) == 0
     assert dest.read_bytes() == _before
+
+
+def test_adapter_bogus_harness_refused(tmp_path, capsys):
+    """Unknown harness refused before any dest action (R182 F1)."""
+    import json as _json
+
+    import wisdom.cli as _cli_mod
+
+    dest = tmp_path / "plug.ts"
+    rc = _cli_mod.main(["adapter", "install", "bogus",
+                        "--dest", str(dest)])
+    assert rc == 2
+    assert _json.loads(capsys.readouterr().out)["error"]["code"] == \
+        "WISDOM_E_INVALID_REQUEST"
+    assert not dest.exists()
+    rc2 = _cli_mod.main(["adapter", "remove", "bogus",
+                         "--dest", str(dest)])
+    assert rc2 == 2
+    assert not dest.exists()
+
+
+def test_adapter_surrogate_dest_refused(tmp_path, capsys):
+    """Lone-surrogate --dest refused typed, nothing created (R182 F2)."""
+    import json as _json
+
+    import wisdom.cli as _cli_mod
+
+    rc = _cli_mod.main(["adapter", "install", "opencode",
+                        "--dest", str(tmp_path / "plug\udcff.ts")])
+    assert rc == 2
+    assert _json.loads(capsys.readouterr().out)["error"]["code"] == \
+        "WISDOM_E_INVALID_REQUEST"
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_adapter_remove_absent_without_source(tmp_path, monkeypatch):
+    """Absent-dest remove is a noop even without plugin source (R182 F3)."""
+    import wisdom.cli as _cli_mod
+    from wisdom.errors import WisdomError
+
+    def _boom():
+        raise WisdomError("WISDOM_E_STORAGE", "adapter source missing")
+
+    monkeypatch.setattr(_cli_mod, "_adapter_source", _boom)
+    dest = tmp_path / "absent.ts"
+    rc = _cli_mod.main(["adapter", "remove", "opencode",
+                        "--dest", str(dest)])
+    assert rc == 0
+    assert not dest.exists()
