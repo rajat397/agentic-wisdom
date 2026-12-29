@@ -815,3 +815,55 @@ def test_ttl_sweep_imported_check_does_not_anchor(project, tmp_path):
     _swept = ttl_sweep(log, now="2026-04-01T00:00:00Z")
     assert _tid in _swept["ids"]
     log.close()
+
+
+def _garbage_tx_time(log, seq):
+    """Legacy craft: both-sides garbage tx_time, digest recomputed."""
+    from wisdom.canonical import canonical_bytes as _cb
+    from wisdom.txlog import tx_digest as _tdigest
+
+    log.conn.execute("DROP TRIGGER IF EXISTS tx_no_update")
+    _envd = json.loads(bytes(log.conn.execute(
+        "SELECT CAST(envelope AS BLOB) FROM tx WHERE tx_seq=?",
+        (seq,)).fetchone()[0]).decode("utf-8"))
+    _envd["tx_time"] = "garbage"
+    log.conn.execute(
+        "UPDATE tx SET tx_time='garbage', envelope=?, tx_digest=?"
+        " WHERE tx_seq=?",
+        (_cb(_envd).decode("utf-8"), _tdigest(_envd), seq))
+    log.conn.commit()
+
+
+def test_ttl_sweep_garbage_tx_time_not_swept(project):
+    """Both-garbage tx_time claim: aged=False, no crash (R207 F1).
+
+    Deleting `tx_dt is not None and` -> TypeError (datetime - None)."""
+    log = TxLog.open(project)
+    _tid = _seed(log, text="port garbage aged fact", key="gaged1",
+                 entity="fact:gaged", now=OLD)
+    _seq = log.conn.execute(
+        "SELECT tx_seq FROM datom WHERE id=?", (_tid,)).fetchone()[0]
+    _garbage_tx_time(log, _seq)
+    _out = ttl_sweep(log, now="2026-06-01T00:00:00Z")
+    assert _tid not in _out["ids"]
+    log.close()
+
+
+def test_ttl_sweep_wisdom_rung_not_aged(project):
+    """Wisdom-rung claim (ttl None): never aged, no crash (R207 F1).
+
+    Deleting `ttl is not None and` -> TypeError (None * 86400)."""
+    log = TxLog.open(project)
+    _tid = _seed(log, text="port wisdom rung fact", key="wrung1",
+                 entity="fact:wrung", now=OLD)
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp5-wrung-stamp-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:wrung", "a": "wisdom.rung",
+                          "v": "wisdom"}],
+    }, now=OLD)
+    _out = ttl_sweep(log, now="2026-06-01T00:00:00Z")
+    assert _tid not in _out["ids"]
+    log.close()
