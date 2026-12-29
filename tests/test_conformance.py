@@ -252,6 +252,34 @@ def test_mapped_integrity_detects_shadow_and_hollow(tmp_path):
         "                    pass\n")
     assert _mapped_integrity_problems(
         _td, {"test_chain_detects_tamper"}) == []
+    for _src4 in (
+            "def test_chain_detects_tamper():\n"
+            "    assert True\n"
+            "del test_chain_detects_tamper\n",
+            "def test_chain_detects_tamper():\n"
+            "    assert True\n"
+            "import test_chain_detects_tamper\n",
+            "def test_chain_detects_tamper():\n"
+            "    assert True\n"
+            "import test_chain_detects_tamper.sub\n",
+            "def test_chain_detects_tamper():\n"
+            "    assert True\n"
+            "[test_chain_detects_tamper, _x] = (lambda: None, 1)\n"):
+        (_td / "test_x.py").write_text(_src4)
+        _pp4 = _mapped_integrity_problems(
+            _td, {"test_chain_detects_tamper"})
+        assert any("shadowed" in p for p in _pp4), _src4
+    for _src5 in (
+            "def test_chain_detects_tamper():\n"
+            "    async def _h():\n"
+            "        assert True\n",
+            "def test_chain_detects_tamper():\n"
+            "    class _C:\n"
+            "        assert True\n"):
+        (_td / "test_x.py").write_text(_src5)
+        _pp5 = _mapped_integrity_problems(
+            _td, {"test_chain_detects_tamper"})
+        assert any("hollow" in p for p in _pp5), _src5
     import sys as _sys
 
     _hdr_cases = [
