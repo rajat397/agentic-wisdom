@@ -651,3 +651,26 @@ def test_ttl_sweep_dup_and_excluded_corroborators(project):
     _out2 = ttl_sweep(log, now="2026-01-09T00:00:00Z")
     assert _t2 in _out2["ids"]
     log.close()
+
+
+def test_ttl_sweep_superseded_corroborator_excluded(project):
+    """Superseded same-value dup does not anchor sweep survival (R189 F1)."""
+    from wisdom.ops import commit
+
+    log = TxLog.open(project)
+    _t1 = _seed_sr(log, "port dup fact", "sws1", "fact:swd",
+                   "2026-01-01T00:00:00Z", source_ref="src:a")
+    _dup = _seed_sr(log, "port dup fact", "sws2", "fact:swd",
+                    "2026-01-05T00:00:00Z", source_ref="src:b")
+    _win = _seed_sr(log, "port dup winner", "sws3", "fact:swd",
+                    "2026-01-06T00:00:00Z", source_ref="src:c")
+    commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp5-sws-resolve",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "resolve_conflict", "targets": [_win],
+        "owner": "user:rajat", "supersedes": [_dup],
+        "rationale": "supersede dup"}, now="2026-01-06T00:00:00Z")
+    _out = ttl_sweep(log, now="2026-01-09T00:00:00Z")
+    assert _t1 in _out["ids"]
+    log.close()

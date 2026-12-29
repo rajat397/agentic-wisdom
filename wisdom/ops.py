@@ -2608,7 +2608,8 @@ def ttl_sweep(log, now=None):
     # recall — not the candidate's own tx_time (R187 F1).
     _eff_sw = effective_trusts(log)
     _sup_sw = set()
-    for _targets in _load_supersedes(log, skip_ids=dead):
+    for _sdid_sw, _sseq_sw, _targets in _load_supersedes(
+            log, skip_ids=dead):
         _sup_sw.update(_targets)
     _cands_sw = [{"did": _did, "content": _cont,
                   "provenance": _cont.get("provenance"), "tx_seq": _seq}
