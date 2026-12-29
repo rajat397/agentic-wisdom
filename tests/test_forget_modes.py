@@ -508,3 +508,76 @@ def test_valid_time_range_boundaries(project):
         "valid_time_range": ["2026-04-01T00:00:00Z", "2026-06-01T00:00:00Z"]}),
         now=NOW)
     assert out["affected_datoms"] == 0  # valid_to == range_from: no half-open overlap
+
+
+def test_ttl_sweep_uses_last_corroboration_anchor(project):
+    """Source-checked fact survives sweep (age from check, not own tx)."""
+    log = TxLog.open(project)
+
+    def _seed_sr(text, key, entity, when, source_ref=None):
+        req = {
+            "protocol_version": "0.1", "idempotency_key": f"wp5-{key}",
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1"},
+            "boundary": "stop", "channel": "user_message",
+            "observations": [{"e": entity, "a": "wisdom.fact.claim",
+                              "v": text}],
+        }
+        if source_ref:
+            req["source_ref"] = source_ref
+        return checkpoint(log, req, now=when)["accepted"][0]
+
+    _tid = _seed_sr("port sourced fact", "sw-a1", "fact:sw1",
+                    "2026-01-01T00:00:00Z", source_ref="src:x")
+    _ctl = _seed_sr("port control fact", "sw-a2", "fact:sw2",
+                    "2026-01-01T00:00:00Z")
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp5-swcheck",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "source:x", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:x", "ok": True}}],
+    }, now="2026-01-05T00:00:00Z")
+    out = ttl_sweep(log, now="2026-01-09T00:00:00Z")
+    assert out["ids"] == [_ctl]
+    log.close()
+
+
+def test_ttl_sweep_boundary_equalities(project):
+    """vt==sweep-now and age==ttl both sweep (sole-leg) (R187 F2)."""
+    _la = TxLog.open(project / "a")
+    checkpoint(_la, {
+        "protocol_version": "0.1", "idempotency_key": "wp5-eq-a01",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:eqa", "a": "wisdom.fact.claim",
+                          "v": "port eq a", "valid_to": "2026-01-08T00:00:00Z"}],
+    }, now="2026-01-07T00:00:00Z")
+    assert ttl_sweep(_la, now="2026-01-08T00:00:00Z")["swept"] == 1
+    _la.close()
+    _lb = TxLog.open(project / "b")
+    _seed(_lb, text="port eq b", key="eqb", entity="fact:eqb",
+          now="2026-01-01T00:00:00Z")
+    assert ttl_sweep(_lb, now="2026-01-08T00:00:00Z")["swept"] == 1
+    _lb.close()
+
+
+def test_forget_valid_time_point_range_includes_vf_at_end(project):
+    """[T,T] point range includes vf==T item (R187 F4)."""
+    log = TxLog.open(project)
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp5-pr-001",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:pr", "a": "wisdom.fact.claim",
+                          "v": "port point range",
+                          "valid_from": "2026-06-01T00:00:00Z"}],
+    }, now=NOW)
+    out = forget(log, _forget_req(selectors={
+        "valid_time_range": ["2026-06-01T00:00:00Z",
+                             "2026-06-01T00:00:00Z"]}), now=NOW)
+    assert out["affected_datoms"] == 1
+    log.close()

@@ -851,3 +851,15 @@ def test_freshness_boundary_equalities():
     assert _f2["state"] == "stale"
     _f3 = freshness_of(_now, None, _now)
     assert _f3["state"] != "unknown"
+
+
+def test_as_of_valid_time_equality_included(project):
+    """vf == as_of.valid_time is valid (not excluded) (R187 F3)."""
+    log = TxLog.open(project)
+    _seed(log, text="port boundary fact", key="bnd1", entity="fact:bnd",
+          valid_from="2026-12-01T00:00:00Z")
+    page = _recall_raw(log, query={"text": "port"},
+                       as_of={"valid_time": "2026-12-01T00:00:00Z"})
+    assert [i["text"] for i in page["items"]] == ["port boundary fact"]
+    assert page["items"][0]["freshness"]["state"] != "unknown"
+    log.close()

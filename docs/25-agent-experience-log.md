@@ -2971,3 +2971,7 @@ Fresh-surface re-review of `d76e57c` (972 tests): one P1 live defect — wisdom-
 ## Round 186 (PARTIAL, 0 P0/P1/P2 — 1 P3)
 
 Re-review of `06c8fa3` (974 tests): R185 W5 fix verified (clock threaded through commit, sibling wall-clock census clean, legacy direct caller unaffected); one P3 remained — §8.10 freshness boundary equalities unpinned (all pins strict-inequality; <=/< mutant at paging:96 and >= flip at stale boundary stayed green). Fixed same round (pin-only): equality pins at freshness_of altitude (valid_to==now expired, age==ttl stale, valid_from==now not-unknown) + W5 equality through commit (valid_to==commit now → denied). Mutant parent-run: <=→< flip RED on both pins, restored GREEN. Full suite: 976 passed.
+
+## Round 187 (PARTIAL, 1 P2 + 3 P3)
+
+Re-review of `06c8fa3` (974 tests): R186 verified (boundary equalities discriminating, <= mutant RED + restored); temporal census found ttl_sweep aged leg anchored on the candidate's own tx_time instead of last_corroboration — falsely retracting source-checked corroborated items still fresh under §8.10/§11.1, inconsistent with lazy recall at the same t_eval (P2). Fixed same round (TDD RED first: swept both facts pre-fix): sweep computes _corroboration_map (eff/superseded/dead wired like recall) and ages from _corr_best or own tx_time fallback; equality sole-leg pins for both sweep legs (vt==now aged<ttl; age==ttl vt=None); recall as_of vf==valid_time inclusion pin; forget point-range [T,T] inclusion pin (closed range-end semantics confirmed in code). Full suite: 980 passed.

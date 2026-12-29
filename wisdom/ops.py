@@ -2584,6 +2584,7 @@ def ttl_sweep(log, now=None):
         if c["v"] in ("observation", "belief", "wisdom"):
             rungs[c["e"]] = c["v"]
     datoms, swept = [], []
+    _sweep_rows = []
     for did, e, a, vt, ttime, _tcont_b, _tseq, _tvj in log.conn.execute(
             "SELECT d.id, CAST(d.e AS BLOB), CAST(d.a AS BLOB), CAST(d.valid_to AS BLOB), CAST(t.tx_time AS BLOB), CAST(d.content AS BLOB), d.tx_seq, CAST(d.v_json AS BLOB) FROM datom d"
             " JOIN tx t ON t.tx_seq = d.tx_seq WHERE d.op='assert' ORDER BY d.tx_seq"):
@@ -2602,10 +2603,26 @@ def ttl_sweep(log, now=None):
             continue
         if log.get_meta(f"legal_hold:{did}") == "1":
             continue
+        _sweep_rows.append((did, e, a, vt, ttime, _tcont, _tseq))
+    # TTL age anchors on last corroboration (8.10/11.1), matching lazy
+    # recall — not the candidate's own tx_time (R187 F1).
+    _eff_sw = effective_trusts(log)
+    _sup_sw = set()
+    for _targets in _load_supersedes(log, skip_ids=dead):
+        _sup_sw.update(_targets)
+    _cands_sw = [{"did": _did, "content": _cont,
+                  "provenance": _cont.get("provenance"), "tx_seq": _seq}
+                 for _did, _e, _a, _vt, _tt, _cont, _seq in _sweep_rows]
+    _tx_times_sw = {_seq: _tt for _did, _e, _a, _vt, _tt, _cont, _seq
+                    in _sweep_rows}
+    _corr_best_sw, _ = _corroboration_map(
+        log, _cands_sw, _eff_sw, dead, _sup_sw, None, None, _tx_times_sw)
+    for did, e, a, vt, ttime, _tcont, _tseq in _sweep_rows:
         vt_dt = _parse_ts(vt)
         expired_validity = vt_dt is not None and now_dt is not None and vt_dt <= now_dt
         ttl = _TTL_DAYS.get(rungs.get(e, "observation"))
-        tx_dt = _parse_ts(ttime)
+        _lc = _corr_best_sw.get(did) or ttime
+        tx_dt = _parse_ts(_lc)
         aged = (ttl is not None and tx_dt is not None and now_dt is not None
                 and (now_dt - tx_dt).total_seconds() >= ttl * 86400)
         if expired_validity or aged:
