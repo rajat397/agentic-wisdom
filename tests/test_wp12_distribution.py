@@ -572,3 +572,63 @@ def test_adapter_remove_nonregular_dest_refused(project, tmp_path, monkeypatch):
                          "--dest", str(dest)])
     assert rc2 == 2
     assert dest.exists()
+
+
+def test_adapter_install_nonregular_dest_refused(tmp_path, monkeypatch, capsys):
+    """FIFO dest refuses install INVALID before source load (R181 F1)."""
+    import json as _json
+    import os as _os
+
+    import wisdom.cli as _cli_mod
+    from wisdom.errors import WisdomError
+
+    dest = tmp_path / "fifo.ts"
+    _os.mkfifo(dest)
+    rc = _cli_mod.main(["adapter", "install", "opencode",
+                        "--dest", str(dest)])
+    assert rc == 2
+    assert _json.loads(capsys.readouterr().out)["error"]["code"] == \
+        "WISDOM_E_INVALID_REQUEST"
+    assert dest.exists()
+
+    def _boom():
+        raise WisdomError("WISDOM_E_STORAGE", "adapter source missing")
+
+    monkeypatch.setattr(_cli_mod, "_adapter_source", _boom)
+    rc2 = _cli_mod.main(["adapter", "install", "opencode",
+                         "--dest", str(dest)])
+    assert rc2 == 2
+    assert dest.exists()
+
+
+def test_adapter_force_fifo_both_branches(tmp_path):
+    """--force replaces/removes FIFO dests (R181 F2)."""
+    import os as _os
+
+    import wisdom.cli as _cli_mod
+
+    dest = tmp_path / "fifo.ts"
+    _os.mkfifo(dest)
+    rc = _cli_mod.main(["adapter", "install", "opencode",
+                        "--dest", str(dest), "--force"])
+    assert rc == 0
+    assert dest.is_file() and not dest.is_symlink()
+    assert "wisdom" in dest.read_text()[:200].lower()
+    _os.unlink(dest)
+    _os.mkfifo(dest)
+    rc2 = _cli_mod.main(["adapter", "remove", "opencode",
+                         "--dest", str(dest), "--force"])
+    assert rc2 == 0
+    assert not dest.exists()
+
+
+def test_adapter_install_identical_reinstall_ok(tmp_path):
+    """Byte-identical reinstall non-force succeeds (R181 F3)."""
+    import wisdom.cli as _cli_mod
+
+    dest = tmp_path / "plug.ts"
+    _argv = ["adapter", "install", "opencode", "--dest", str(dest)]
+    assert _cli_mod.main(_argv) == 0
+    _before = dest.read_bytes()
+    assert _cli_mod.main(_argv) == 0
+    assert dest.read_bytes() == _before
