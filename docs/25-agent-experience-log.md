@@ -2959,3 +2959,7 @@ Re-review of `2748997` (968 tests): R181 verified (install FIFO guard + force-FI
 ## Round 183 (PARTIAL, 0 P0/P1/P2 — 1 P3)
 
 Re-review of `1792fef` (971 tests): R182 verified (harness guard, surrogate-dest encode leg, absent-noop ordering all discriminating); one P3 remained — empty `--dest` leg (cli:125 `not args.dest`) was sole-leg unpinned in its --force facet (existing pin non-force remove masked by downstream non-regular guards; deletion mutant degrades force install/remove to STORAGE rc4 via Path(".") unlink). Fixed same round (pin-only): empty-dest --force probes for install+remove (rc2 INVALID_REQUEST); sub-leg-deletion mutant RED parent-run, restored GREEN. Full suite: 972 passed.
+
+## Round 184 (PASS, 0 findings)
+
+Re-review of `8c06522` (972 tests): PASS, no P0/P1/P2/P3. R183 empty-dest force pin verified discriminating by trace (leg-deletion mutant → Path(".") unlink IsADirectoryError → STORAGE rc4 on both actions; non-force masking claim correct). Dest-validation census complete at leg altitude: home default + RuntimeError, empty (force facet R183), NUL (message-only masked, recorded), encode (R182), harness guard (R182), absent-remove ordering (R182); remaining message-only arms examined-not-filed (directory-force STORAGE fail-closed, shared-gate facets). No code change; docs-only record. Operator gates (rename/publication, WP11 first report, WP13 sends, WP7 live evidence) remain external.
