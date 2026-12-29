@@ -267,8 +267,9 @@ def _read_resource(log, uri):
         _pid_safe = re.sub(r"[\r\n\u2028\u2029\u0085]", "_", pid)
         identity = (f"[wisdom brief] {_pid_safe} head:{log.head()[:12]} "
                     f"unit:approx:chars/4")
-        body = "\n".join(_brief_demarcate(i["text"])
-                          for i in page["items"]) or "memory empty"
+        body = ("\n".join(_brief_demarcate(i["text"])
+                           for i in page["items"])
+                if page["items"] else "memory empty")
         return {"uri": uri, "mimeType": "text/plain", "text": f"{identity}\n{body}"}
     if rest.startswith("datom/"):
         did = rest[len("datom/"):]

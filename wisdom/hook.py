@@ -208,8 +208,9 @@ def handle(harness, event, doc, now=None):
                                       "\n" + QUOTE_PREFIX, _t)
                     return _t
 
-                body = "\n".join(_demarcate(item["text"])
-                                  for item in page["items"]) or "memory empty"
+                body = ("\n".join(_demarcate(item["text"])
+                                   for item in page["items"])
+                        if page["items"] else "memory empty")
                 text = f"{identity}\n{body}"
             # Refuse planted symlinks (R85 F3): replace the link itself,
             # never write through it (mirrors cli adapter posture).

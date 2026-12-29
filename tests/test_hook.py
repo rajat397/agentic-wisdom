@@ -185,3 +185,53 @@ def test_hook_exposure_failure_keeps_brief(project, monkeypatch):
                         {"cwd": str(project), "session_id": "s1",
                          "prompt": "memory"}, now=NOW)
     assert "memory paging keeps the context small" in _out
+
+
+def test_session_start_whitespace_prompt_injects_wisdom(project):
+    """Whitespace-only prompt still selector-injects (R179 F1a)."""
+    _seed(project)
+    r = _run("SessionStart", {"cwd": str(project), "session_id": "s9",
+                              "prompt": "   "})
+    assert r.returncode == 0
+    assert "memory paging keeps the context small" in r.stdout
+
+
+def test_subagent_promptless_injects_belief(project):
+    """Promptless SubagentStart delivers belief-rung items (R179 F1b)."""
+    log = TxLog.open(project)
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "hook-belief-seed",
+        "project_id": "project:test", "session_id": "seed",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:bel", "a": "wisdom.fact.claim",
+                          "v": "memory belief fact"},
+                         {"e": "fact:bel", "a": "wisdom.rung",
+                          "v": "belief"}],
+    }, now=NOW)
+    log.close()
+    r = _run("SubagentStart", {"cwd": str(project), "session_id": "s1",
+                               "agent_type": "worker"})
+    assert r.returncode == 0
+    assert "memory belief fact" in r.stdout
+    assert "memory empty" not in r.stdout
+
+
+def test_session_start_empty_text_item_not_false_empty(project):
+    """One delivered empty-text wisdom item is not 'memory empty' (R179 F3)."""
+    log = TxLog.open(project)
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "hook-empty-seed",
+        "project_id": "project:test", "session_id": "seed",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:empty", "a": "wisdom.fact.claim",
+                          "v": ""},
+                         {"e": "fact:empty", "a": "wisdom.rung",
+                          "v": "wisdom"}],
+    }, now=NOW)
+    log.close()
+    r = _run("SessionStart", {"cwd": str(project), "session_id": "s9"})
+    assert r.returncode == 0
+    assert "[wisdom brief]" in r.stdout
+    assert "memory empty" not in r.stdout

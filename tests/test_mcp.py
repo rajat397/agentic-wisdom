@@ -353,3 +353,19 @@ def test_mcp_partial_commit_is_error(client):
         "target_rung": "belief", "rationale": "parity pin"}})
     assert r2["result"]["structuredContent"]["status"] == "partial"
     assert r2["result"]["isError"] is True
+
+
+def test_mcp_brief_empty_text_item_not_false_empty(client):
+    """Empty-text wisdom item: brief does not claim memory empty (R179 F3)."""
+    r = client.call("tools/call", {"name": "wisdom_checkpoint", "arguments": {
+        **REQ, "idempotency_key": "mcp-empty-0001",
+        "observations": [{"e": "fact:empty", "a": "wisdom.fact.claim",
+                          "v": ""},
+                         {"e": "fact:empty", "a": "wisdom.rung",
+                          "v": "wisdom"}]}})
+    assert r["result"]["isError"] is False
+    brief = client.call("resources/read",
+                        {"uri": "wisdom://project:test/brief"})
+    text = brief["result"]["contents"][0]["text"]
+    assert "[wisdom brief]" in text
+    assert "memory empty" not in text

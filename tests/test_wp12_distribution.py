@@ -498,3 +498,27 @@ def test_adapter_remove_force_without_source(project, tmp_path, monkeypatch):
                          "--dest", str(dest)])
     assert rc2 != 0
     assert dest.exists()
+
+
+def test_adapter_remove_symlink_invalid_before_source(project, tmp_path,
+                                                      monkeypatch, capsys):
+    """Non-force symlink refusal precedes source load (R179 F2)."""
+    import json as _json
+
+    import wisdom.cli as _cli_mod
+    from wisdom.errors import WisdomError
+
+    def _boom():
+        raise WisdomError("WISDOM_E_STORAGE", "adapter source missing")
+
+    monkeypatch.setattr(_cli_mod, "_adapter_source", _boom)
+    _target = tmp_path / "victim.ts"
+    _target.write_text("victim")
+    dest = tmp_path / "plug.ts"
+    dest.symlink_to(_target)
+    rc = _cli_mod.main(["adapter", "remove", "opencode",
+                        "--dest", str(dest)])
+    assert rc == 2
+    assert _json.loads(capsys.readouterr().out)["error"]["code"] == \
+        "WISDOM_E_INVALID_REQUEST"
+    assert dest.is_symlink()
