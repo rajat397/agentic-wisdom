@@ -288,9 +288,9 @@ def main(argv=None):
                 _out({"status": "ok", "harness": "opencode",
                       "dest": str(_dest), "removed": False})
                 return 0
-            _src = _adapter_source()
             try:
                 if args.adapter_action == "install":
+                    _src = _adapter_source()
                     if _dest.is_symlink() and not args.force:
                         raise WisdomError(INVALID_REQUEST,
                                           "refusing to overwrite a symlink dest (pass --force)")
@@ -316,10 +316,9 @@ def main(argv=None):
                             and not _dest.is_file() and not args.force):
                         raise WisdomError(INVALID_REQUEST,
                                           "refusing to remove non-regular dest (pass --force)")
-                    elif (not _dest.is_symlink()
-                            and not ( _dest.exists() and not _dest.is_file())
-                            and not args.force
-                            and _dest.read_bytes() != _src.read_bytes()):
+                    elif (not args.force
+                            and _dest.read_bytes()
+                            != _adapter_source().read_bytes()):
                         raise WisdomError(INVALID_REQUEST,
                                           "refusing to remove differing file (pass --force)")
                     else:

@@ -476,3 +476,25 @@ def test_ts_adapter_argv_accepted_by_cli_parsers():
     _parser_obj.parse_args(
         ["record-exposure", "--project", "/tmp/proj",
          "--session", "session:t", "--datom", "datom:x"])
+
+
+def test_adapter_remove_force_without_source(project, tmp_path, monkeypatch):
+    """--force remove needs no adapter source (R178 F3)."""
+    import wisdom.cli as _cli_mod
+    from wisdom.errors import WisdomError
+
+    def _boom():
+        raise WisdomError("WISDOM_E_STORAGE", "adapter source missing")
+
+    monkeypatch.setattr(_cli_mod, "_adapter_source", _boom)
+    dest = tmp_path / "plug.ts"
+    dest.write_text("installed copy")
+    rc = _cli_mod.main(["adapter", "remove", "opencode",
+                        "--dest", str(dest), "--force"])
+    assert rc == 0
+    assert not dest.exists()
+    dest.write_text("differing copy")
+    rc2 = _cli_mod.main(["adapter", "remove", "opencode",
+                         "--dest", str(dest)])
+    assert rc2 != 0
+    assert dest.exists()

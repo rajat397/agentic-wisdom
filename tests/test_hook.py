@@ -153,4 +153,35 @@ def test_subagent_empty_prompt_says_empty(project):
     _seed(project)
     r = _run("SubagentStart", {"cwd": str(project), "session_id": "s1"})
     assert r.returncode == 0
+    assert "memory paging keeps the context small" in r.stdout
+    assert "memory empty" not in r.stdout
+
+
+def test_session_start_promptless_injects_wisdom(project):
+    _seed(project)
+    r = _run("SessionStart", {"cwd": str(project), "session_id": "s9"})
+    assert r.returncode == 0
+    assert "memory paging keeps the context small" in r.stdout
+
+
+def test_session_start_promptless_empty_log_says_empty(project):
+    TxLog.open(project).close()  # bound but empty log
+    r = _run("SessionStart", {"cwd": str(project), "session_id": "s9"})
+    assert r.returncode == 0
     assert "memory empty" in r.stdout
+
+
+def test_hook_exposure_failure_keeps_brief(project, monkeypatch):
+    """record_exposure failure never suppresses the brief (R178 F2)."""
+    import wisdom.hook as _hook
+
+    _seed(project)
+
+    def _boom(*a, **k):
+        raise RuntimeError("audit write failed")
+
+    monkeypatch.setattr(_hook, "record_exposure", _boom)
+    _out = _hook.handle("claude", "UserPromptSubmit",
+                        {"cwd": str(project), "session_id": "s1",
+                         "prompt": "memory"}, now=NOW)
+    assert "memory paging keeps the context small" in _out

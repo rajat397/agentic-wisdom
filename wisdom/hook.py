@@ -181,15 +181,19 @@ def handle(harness, event, doc, now=None):
             identity = (f"[wisdom brief] {_pid_safe} head:{log.head()[:12]} "
                         f"unit:approx:chars/4")
             _expose_ids = []
-            if is_sub and not prompt.strip():
-                text = f"{identity}\nmemory empty"
-            else:
-                if not prompt.strip():
-                    return ""
+            if True:
                 tier = "background" if is_sub else "always"
                 budget = ({"max_tokens": 1500, "max_items": 50} if is_sub
                           else {"max_tokens": 300, "max_items": 8})
-                query = {"text": prompt}
+                if prompt.strip():
+                    query = {"text": prompt}
+                else:
+                    # Promptless injection events (Claude SessionStart/
+                    # SubagentStart carry no prompt): recall by rung
+                    # selector instead of silence/false-empty, mirroring
+                    # the MCP brief resource (R178 F1).
+                    query = {"rungs": ["belief", "wisdom"] if is_sub
+                             else ["wisdom"]}
                 page = recall(log, _request(session, harness, project_id=pid,
                                             query=query, tier=tier,
                                             budget=budget), now=now)
@@ -223,7 +227,12 @@ def handle(harness, event, doc, now=None):
             except OSError:
                 pass
             if _expose_ids:
-                record_exposure(log, session, _expose_ids)
+                # Exposure marking is best-effort audit persistence:
+                # a write failure must never suppress the brief (R178 F2).
+                try:
+                    record_exposure(log, session, _expose_ids)
+                except Exception:
+                    pass
             return text
         boundary = _CHECKPOINT_BOUNDARY.get(event)
         if boundary:
