@@ -1386,3 +1386,135 @@ def test_future_source_check_legit_excluded_at_as_of(project):
     # Bound excludes the later check: source unverified, not stale.
     assert _item["freshness"]["state"] == "unverified"
     log.close()
+
+
+def _drop_tx_triggers(log):
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='tx'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+
+
+def test_failed_check_tx_time_tamper_storages(project):
+    """Fail-check tx tx_time column tamper: STORAGE (R200 F1 included).
+
+    The tamper backdates the fail key below the pass, so without the
+    _envelope_tx_time leg the pass would win and the item read fresh.
+    Check-only txs keep candidate tx_time probes from masking it."""
+    import pytest as _pt
+
+    from wisdom.errors import WisdomError
+
+    log = TxLog.open(project)
+    tid = _seed_at(log, "port sourced txtime", "txtime1", "fact:tt1", NOW,
+                   NOW, source_ref="src:tt")
+    commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-commit-tt1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [tid], "target_rung": "belief",
+        "rationale": "test",
+    }, now=NOW)
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-tt-pass-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "source:tt", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:tt", "ok": True}}],
+    }, now=NOW)
+    _fail = checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-tt-fail-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "source:tt", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:tt", "ok": False}}],
+    }, now=NOW)["accepted"][0]
+    _fail_seq = log.conn.execute(
+        "SELECT tx_seq FROM datom WHERE id=?", (_fail,)).fetchone()[0]
+    _drop_tx_triggers(log)
+    log.conn.execute(
+        "UPDATE tx SET tx_time='2025-01-01T00:00:00Z' WHERE tx_seq=?",
+        (_fail_seq,))
+    log.conn.commit()
+    with _pt.raises(WisdomError) as _ei:
+        _recall(log, idempotency_key="wp4-recall-tt1")
+    assert _ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_future_check_tx_time_tamper_storages_at_as_of(project):
+    """Future check-only tx tx_time tamper: STORAGE pre-guard (R200 F1)."""
+    import pytest as _pt
+
+    from wisdom.errors import WisdomError
+
+    log = TxLog.open(project)
+    _seed_at(log, "port sourced ttfuture", "ttfuture1", "fact:ttf", NOW,
+             NOW, source_ref="src:ttf")
+    _fact_seq = log.conn.execute(
+        "SELECT MAX(tx_seq) FROM datom").fetchone()[0]
+    _chk = checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-ttf-check-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "source:ttf", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:ttf", "ok": False}}],
+    }, now=NOW)["accepted"][0]
+    _chk_seq = log.conn.execute(
+        "SELECT tx_seq FROM datom WHERE id=?", (_chk,)).fetchone()[0]
+    assert _chk_seq > _fact_seq
+    _drop_tx_triggers(log)
+    log.conn.execute(
+        "UPDATE tx SET tx_time='2025-01-01T00:00:00Z' WHERE tx_seq=?",
+        (_chk_seq,))
+    log.conn.commit()
+    with _pt.raises(WisdomError) as _ei:
+        _recall(log, idempotency_key="wp4-recall-ttf1",
+                as_of={"tx_seq": _fact_seq})
+    assert _ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_failed_check_tx_seq_flip_storages_on_resume(project):
+    """Check tx_seq flipped past cursor watermark: STORAGE on resume,
+    membership before watermark guard (R200 F2)."""
+    import pytest as _pt
+
+    from wisdom.errors import WisdomError
+
+    log = TxLog.open(project)
+    _seed_at(log, "port alpha wmflip", "wmflip-a1", "fact:wm1", NOW, NOW,
+             source_ref="src:wm")
+    _seed_at(log, "port beta wmflip", "wmflip-a2", "fact:wm2", NOW, NOW,
+             source_ref="src:wm")
+    _chk = checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-wm-fail-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "source:wm", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:wm", "ok": False}}],
+    }, now=NOW)["accepted"][0]
+    _page1 = _recall(log, idempotency_key="wp4-recall-wm1",
+                     budget={"max_tokens": 2000, "max_items": 1})
+    assert _page1["cursor"]
+    _future = _seed_at(log, "port gamma future", "wmflip-a3", "fact:wm3",
+                       NOW, NOW)
+    _future_seq = log.conn.execute(
+        "SELECT tx_seq FROM datom WHERE id=?", (_future,)).fetchone()[0]
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE datom SET tx_seq=? WHERE id=?", (_future_seq, _chk))
+    log.conn.commit()
+    with _pt.raises(WisdomError) as _ei:
+        _recall(log, idempotency_key="wp4-recall-wm2",
+                cursor=_page1["cursor"],
+                budget={"max_tokens": 2000, "max_items": 1})
+    assert _ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
