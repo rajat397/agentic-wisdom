@@ -1919,3 +1919,159 @@ def test_same_source_corroborator_does_not_advance_corr_map(project):
                                  {cand_seq: cand_tt})
     assert corr[tid] == old
     log.close()
+
+
+def _garbage_tx_time(log, seq):
+    """Legacy craft: both-sides garbage tx_time, digest recomputed."""
+    from wisdom.canonical import canonical_bytes as _cb
+    from wisdom.txlog import tx_digest as _tdigest
+
+    log.conn.execute("DROP TRIGGER IF EXISTS tx_no_update")
+    _envd = json.loads(bytes(log.conn.execute(
+        "SELECT CAST(envelope AS BLOB) FROM tx WHERE tx_seq=?",
+        (seq,)).fetchone()[0]).decode("utf-8"))
+    _envd["tx_time"] = "garbage"
+    log.conn.execute(
+        "UPDATE tx SET tx_time='garbage', envelope=?, tx_digest=?"
+        " WHERE tx_seq=?",
+        (_cb(_envd).decode("utf-8"), _tdigest(_envd), seq))
+    log.conn.commit()
+
+
+def _cand_dict(tid, seq, entity, value, source_ref="src:candidate"):
+    return {"did": tid,
+            "content": {"e": entity, "a": "wisdom.fact.claim", "v": value},
+            "provenance": {"source_ref": source_ref,
+                           "harness_id": "opencode",
+                           "channel": "user_message",
+                           "session_id": "session:test",
+                           "actor": "agent:test"},
+            "tx_seq": seq}
+
+
+def test_garbage_corroborator_time_skipped_corr_map(project):
+    """Garbage-time corroborator: skipped, corr stays (R206 F1 :1175).
+
+    Deleting `_tt_dt is None or` -> TypeError (None <= datetime)."""
+    from wisdom.ops import _corroboration_map, effective_trusts
+
+    log = TxLog.open(project)
+    old = "2026-01-01T00:00:00.000000Z"
+    _new = "2026-01-05T00:00:00.000000Z"
+    tid = _seed_at(log, "port garbcand fact", "garbcand1", "fact:garbc",
+                   NOW, old)
+    _dup = checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-garbc-dup-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "source_ref": "src:other",
+        "observations": [{"e": "fact:garbc", "a": "wisdom.fact.claim",
+                          "v": "port garbcand fact"}],
+    }, now=_new)["accepted"][0]
+    _dup_seq = log.conn.execute(
+        "SELECT tx_seq FROM datom WHERE id=?", (_dup,)).fetchone()[0]
+    _garbage_tx_time(log, _dup_seq)
+    cand_seq, cand_tt = log.conn.execute(
+        "SELECT d.tx_seq, t.tx_time FROM datom d JOIN tx t"
+        " ON t.tx_seq = d.tx_seq WHERE d.id = ?", (tid,)).fetchone()
+    cand = _cand_dict(tid, cand_seq, "fact:garbc", "port garbcand fact")
+    corr, _ = _corroboration_map(log, [cand], effective_trusts(log),
+                                 set(), set(), None, None,
+                                 {cand_seq: cand_tt})
+    assert corr[tid] == old
+    log.close()
+
+
+def test_garbage_candidate_time_advances_corr_map(project):
+    """Garbage candidate time (_best_dt None): parseable corroborator
+    advances (R206 F1 :1175 second half)."""
+    from wisdom.ops import _corroboration_map, effective_trusts
+
+    log = TxLog.open(project)
+    old = "2026-01-01T00:00:00.000000Z"
+    _new = "2026-01-05T00:00:00.000000Z"
+    tid = _seed_at(log, "port garbcand2 fact", "garbcand2", "fact:garbd",
+                   NOW, old)
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-garbd-dup-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "source_ref": "src:other",
+        "observations": [{"e": "fact:garbd", "a": "wisdom.fact.claim",
+                          "v": "port garbcand2 fact"}],
+    }, now=_new)
+    cand_seq = log.conn.execute(
+        "SELECT tx_seq FROM datom WHERE id=?", (tid,)).fetchone()[0]
+    cand = _cand_dict(tid, cand_seq, "fact:garbd", "port garbcand2 fact")
+    corr, _ = _corroboration_map(log, [cand], effective_trusts(log),
+                                 set(), set(), None, None,
+                                 {cand_seq: "garbage"})
+    assert corr[tid] == _new
+    log.close()
+
+
+def test_garbage_pass_check_time_no_advance_corr_map(project):
+    """Sole garbage-time pass check: verified, no advance (R206 F1 :1191).
+
+    Deleting `_ct_dt is not None and` -> TypeError (None > datetime)."""
+    from wisdom.ops import _corroboration_map, effective_trusts
+
+    log = TxLog.open(project)
+    old = "2026-01-01T00:00:00.000000Z"
+    _new = "2026-01-05T00:00:00.000000Z"
+    tid = _seed_at(log, "port garbpass fact", "garbpass1", "fact:garbp",
+                   NOW, old)
+    _chk = checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-garbp-chk-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "source:legc", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:legc", "ok": True}}],
+    }, now=_new)["accepted"][0]
+    _chk_seq = log.conn.execute(
+        "SELECT tx_seq FROM datom WHERE id=?", (_chk,)).fetchone()[0]
+    _garbage_tx_time(log, _chk_seq)
+    cand_seq, cand_tt = log.conn.execute(
+        "SELECT d.tx_seq, t.tx_time FROM datom d JOIN tx t"
+        " ON t.tx_seq = d.tx_seq WHERE d.id = ?", (tid,)).fetchone()
+    cand = _cand_dict(tid, cand_seq, "fact:garbp", "port garbpass fact",
+                      source_ref="src:legc")
+    corr, _srcv = _corroboration_map(log, [cand], effective_trusts(log),
+                                     set(), set(), None, None,
+                                     {cand_seq: cand_tt})
+    assert corr[tid] == old
+    assert _srcv.get(tid) is True
+    log.close()
+
+
+def test_garbage_candidate_time_check_advances_corr_map(project):
+    """Garbage candidate time + parseable pass check: leg (c) advances
+    (R206 F1 :1191 second half)."""
+    from wisdom.ops import _corroboration_map, effective_trusts
+
+    log = TxLog.open(project)
+    old = "2026-01-01T00:00:00.000000Z"
+    _new = "2026-01-05T00:00:00.000000Z"
+    tid = _seed_at(log, "port garbchk fact", "garbchk1", "fact:garbe", NOW,
+                   old)
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-garbe-chk-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "source:legd", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:legd", "ok": True}}],
+    }, now=_new)
+    cand_seq = log.conn.execute(
+        "SELECT tx_seq FROM datom WHERE id=?", (tid,)).fetchone()[0]
+    cand = _cand_dict(tid, cand_seq, "fact:garbe", "port garbchk fact",
+                      source_ref="src:legd")
+    corr, _srcv = _corroboration_map(log, [cand], effective_trusts(log),
+                                     set(), set(), None, None,
+                                     {cand_seq: "garbage"})
+    assert corr[tid] == _new
+    assert _srcv.get(tid) is True
+    log.close()
