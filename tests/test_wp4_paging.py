@@ -1000,3 +1000,79 @@ def test_failed_source_check_marks_stale(project):
     item2 = _recall(log, idempotency_key="wp4-recall-srcpass")["items"][0]
     assert item2["freshness"]["state"] == "fresh"
     log.close()
+
+
+def _check_datoms(log, ref, seq):
+    def _mk(ok_val, when, tag):
+        checkpoint(log, {
+            "protocol_version": "0.1", "idempotency_key": f"wp4-{tag}-01",
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1"},
+            "boundary": "stop", "channel": "user_message",
+            "observations": [{"e": f"source:{ref}", "a": "wisdom.source.check",
+                              "v": {"source_ref": ref, "ok": ok_val,
+                                    "w": tag}}],
+        }, now=when)
+
+    for _okv, _when, _tag in seq:
+        _mk(_okv, _when, _tag)
+
+
+def test_failed_check_latest_wins_orderings(project):
+    """Latest-by-(time,seq) check outcome drives freshness (R194 F1)."""
+    log = TxLog.open(project)
+    _seed_at(log, "port sourced order", "ord1", "fact:ord", NOW, NOW,
+             source_ref="src:ord")
+    commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-commit-ord",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [
+            log.conn.execute(
+                "SELECT id FROM datom WHERE e='fact:ord'").fetchone()[0]],
+        "target_rung": "belief", "rationale": "test",
+    }, now=NOW)
+    # pass then fail (later time) -> stale
+    _check_datoms(log, "src:ord", [
+        (True, "2027-01-01T00:00:00Z", "ordpass"),
+        (False, "2027-01-02T00:00:00Z", "ordfail")])
+    _item = _recall(log, idempotency_key="wp4-recall-ord1")["items"][0]
+    assert _item["freshness"]["state"] == "stale"
+    # equal-time later-seq pass wins
+    _check_datoms(log, "src:ord", [
+        (False, "2027-01-03T00:00:00Z", "ordeqfail"),
+        (True, "2027-01-03T00:00:00Z", "ordeqpass")])
+    _item2 = _recall(log, idempotency_key="wp4-recall-ord2")["items"][0]
+    assert _item2["freshness"]["state"] == "fresh"
+    # later-seq but earlier-time fail does not override newer-time pass
+    _check_datoms(log, "src:ord", [
+        (False, "2027-01-02T12:00:00Z", "ordskewfail")])
+    _item3 = _recall(log, idempotency_key="wp4-recall-ord3")["items"][0]
+    assert _item3["freshness"]["state"] == "fresh"
+    log.close()
+
+
+def test_ok_nonbool_shapes_ignored_unverified(project):
+    """ok=1 / ok='yes' checks are ignored, not failures (R194 F2)."""
+    log = TxLog.open(project)
+    _seed_at(log, "port sourced int", "srcint", "fact:srcint", NOW, NOW,
+             source_ref="src:int")
+    _check_datoms(log, "src:int", [(1, NOW, "intok")])
+    _item = _recall(log, idempotency_key="wp4-recall-int1")["items"][0]
+    assert _item["freshness"]["state"] == "unverified"
+    _check_datoms(log, "src:int", [("yes", NOW, "yesok")])
+    _item2 = _recall(log, idempotency_key="wp4-recall-int2")["items"][0]
+    assert _item2["freshness"]["state"] == "unverified"
+    log.close()
+
+
+def test_freshness_failed_precedence_combos():
+    """expired > failed-stale > unknown precedence (R194 F4)."""
+    from wisdom.paging import freshness_of
+
+    _now = "2026-12-23T00:00:00Z"
+    _f = freshness_of("2026-01-01T00:00:00Z", "2026-06-01T00:00:00Z", _now,
+                      failed_check=True)
+    assert _f["state"] == "expired"
+    _f2 = freshness_of("2027-06-01T00:00:00Z", None, _now, failed_check=True)
+    assert _f2["state"] == "stale"

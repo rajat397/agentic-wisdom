@@ -352,3 +352,45 @@ def test_wisdom_gate_w7_failed_check_denies(project):
     receipt = _promote_wisdom(log, target, "w7chkx-commit", NOW)
     assert receipt["denied"] and "W7" in receipt["denied"][0]["reason"]
     log.close()
+
+
+def test_wisdom_gate_w7_pass_then_fail_denies(project):
+    """Pass-then-fail latest check still denies W7 (R194 F1)."""
+    from wisdom.ops import checkpoint as _cp2
+
+    log = TxLog.open(project)
+    target = _wisdom_setup(log, "2099-01-01T00:00:00Z", "w7pfx",
+                           source_ref="src:w7pf")
+    for _okv, _when, _tag in ((True, NOW, "w7pf-pass"),
+                              (False, "2027-01-01T00:00:00Z", "w7pf-fail")):
+        _cp2(log, {
+            "protocol_version": "0.1", "idempotency_key": _tag,
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1"},
+            "boundary": "stop", "channel": "user_message",
+            "observations": [{"e": "source:w7pf", "a": "wisdom.source.check",
+                              "v": {"source_ref": "src:w7pf", "ok": _okv}}],
+        }, now=_when)
+    receipt = _promote_wisdom(log, target, "w7pfx-commit", NOW)
+    assert receipt["denied"] and "W7" in receipt["denied"][0]["reason"]
+    log.close()
+
+
+def test_wisdom_gate_w7_ok_int_not_failed(project):
+    """ok=1 check is ignored, not a W7 failure (R194 F2)."""
+    from wisdom.ops import checkpoint as _cp2
+
+    log = TxLog.open(project)
+    target = _wisdom_setup(log, "2099-01-01T00:00:00Z", "w7int",
+                           source_ref="src:w7int")
+    _cp2(log, {
+        "protocol_version": "0.1", "idempotency_key": "w7int-check-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "source:w7int", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:w7int", "ok": 1}}],
+    }, now=NOW)
+    receipt = _promote_wisdom(log, target, "w7int-commit", NOW)
+    assert receipt["committed"] and receipt["committed"][0]["rung"] == "wisdom"
+    log.close()

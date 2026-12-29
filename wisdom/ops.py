@@ -1030,8 +1030,8 @@ def _source_checks(log, eff, retracted, superseded, as_of_seq, watermark):
         if trust_rank(eff.get(_cid, _ctrust)) < _sys_rank:
             continue  # below-system check datoms mint nothing (8.10 exclusions)
         if (isinstance(_cv, dict)
-                and isinstance(_cv.get("source_ref"), str)
-                and _cv.get("ok") in (True, False)):
+                and type(_cv.get("ok")) is bool
+                and isinstance(_cv.get("source_ref"), str)):
             _ref = _cv["source_ref"]
             _k = ((_parse_ts(_tt3) or _parse_ts("1970-01-01T00:00:00Z")),
                   _cseq)

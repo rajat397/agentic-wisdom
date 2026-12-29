@@ -3003,3 +3003,7 @@ Fresh-surface re-review of `0333e52` (988 tests): one P1 live defect — recorde
 ## Round 193b (F4 wiring pin, filed with R193)
 
 Recall eff→rank wiring mutant (ops:1599 eff→{}) stayed GREEN on the targeted recall/paging/portability subset, confirming the R193 F4 pin gap. Added recall-altitude score pin (imported candidate final_score at assistant weight); wiring mutant RED, restored GREEN. Suite count incl. this pin: 997 passed.
+
+## Round 194 (PARTIAL, 0 P0/P1/P2 — 4 P3)
+
+Re-review of `bfc2b00` (993 tests): R193 verified (latest-wins tracking, W7 placement after W5, freshness precedence, score pin math); four P3 residuals — latest-wins symmetry unpinned (fail-after-pass, equal-time seq tiebreak, earlier-time later-seq precedence), ok=1/1.0 counted as FAILED via tuple-membership equality (live class error, denial-direction; recorded decision was explicit-False-only), imported/retracted/post-watermark failed-check caller legs unpinned, freshness precedence combos (expired>failed, failed>unknown) unpinned at unit altitude. Fixed same round: `type(ok) is bool` gate in _source_checks (ok=1/"yes"/missing ignored → unverified, no W7 denial); pins — latest-wins orderings (pass→fail stale, equal-time pass wins, earlier-time fail loses to newer pass), ok-nonbool ignored ×2, W7 pass→fail denies, W7 ok=1 promotes, freshness precedence combos. Mutant parent-run: bool-gate revert RED on both ok-int pins, restored GREEN. Full suite: 1002 passed.
