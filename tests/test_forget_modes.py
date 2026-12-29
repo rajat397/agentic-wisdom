@@ -780,3 +780,38 @@ def test_ttl_sweep_retracted_supersedes_skip_ids(project):
     _out = ttl_sweep(log, now="2026-01-09T00:00:00Z")
     assert _t1 not in _out["ids"]
     log.close()
+
+
+def test_ttl_sweep_imported_check_does_not_anchor(project, tmp_path):
+    """Imported unendorsed check cannot anchor belief survival (R191 F1)."""
+    from wisdom.portability import export_log, import_export
+
+    _pa = project / "pa"
+    _la = TxLog.open(_pa)
+    checkpoint(_la, {
+        "protocol_version": "0.1", "idempotency_key": "wp5-impchk-src",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "source:x", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:x", "ok": True}}],
+    }, now="2026-01-20T00:00:00Z")
+    _out = tmp_path / "exp-chk"
+    export_log(_la, str(_out))
+    _la.close()
+    log = TxLog.open(project / "pb")
+    _tid = _seed_sr(log, "port belief fact", "impb1", "fact:impb",
+                    "2026-01-01T00:00:00Z", source_ref="src:x")
+    from wisdom.ops import commit
+
+    commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp5-impb-promote",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [_tid], "target_rung": "belief",
+        "rationale": "test"}, now="2026-01-01T00:00:00Z")
+    import_export(log, str(_out), role="owner", principal="user:demo",
+                  session="session:import", now="2026-01-20T00:00:00Z")
+    _swept = ttl_sweep(log, now="2026-04-01T00:00:00Z")
+    assert _tid in _swept["ids"]
+    log.close()

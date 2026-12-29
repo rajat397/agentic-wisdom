@@ -863,3 +863,49 @@ def test_as_of_valid_time_equality_included(project):
     assert [i["text"] for i in page["items"]] == ["port boundary fact"]
     assert page["items"][0]["freshness"]["state"] != "unknown"
     log.close()
+
+
+def test_imported_rung_does_not_corroborate(project, tmp_path):
+    """Imported rung eff assistant: leg-(b) does not anchor (R191 F2)."""
+    from wisdom.portability import export_log, import_export
+
+    _src = TxLog.open(tmp_path / "srcr")
+    checkpoint(_src, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-imprung-src",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:imp2", "a": "wisdom.rung",
+                          "v": "belief"}],
+    }, now="2026-01-05T00:00:00Z")
+    _out = tmp_path / "exp-rung"
+    export_log(_src, str(_out))
+    _src.close()
+    dst = TxLog.open(tmp_path / "dstr")
+    tid = checkpoint(dst, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-imprung-seed",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:imp2", "a": "wisdom.fact.claim",
+                          "v": "port rung fact"}],
+    }, now="2026-01-01T00:00:00Z")["accepted"][0]
+    import_export(dst, str(_out), role="owner", principal="user:demo",
+                  session="session:import", now="2026-01-05T00:00:00Z")
+    from wisdom.ops import _corroboration_map, effective_trusts
+
+    cand_seq, cand_tt = dst.conn.execute(
+        "SELECT d.tx_seq, t.tx_time FROM datom d JOIN tx t ON t.tx_seq = d.tx_seq"
+        " WHERE d.id = ?", (tid,)).fetchone()
+    cand = {"did": tid,
+            "content": {"e": "fact:imp2", "a": "wisdom.fact.claim",
+                        "v": "port rung fact"},
+            "provenance": {"source_ref": None, "harness_id": "opencode",
+                           "channel": "user_message",
+                           "session_id": "session:test",
+                           "actor": "agent:test"},
+            "tx_seq": cand_seq}
+    corr, _ = _corroboration_map(dst, [cand], effective_trusts(dst),
+                                 set(), set(), None, None, {cand_seq: cand_tt})
+    assert corr[tid] == cand_tt
+    dst.close()
