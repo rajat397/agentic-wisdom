@@ -1518,3 +1518,62 @@ def test_failed_check_tx_seq_flip_storages_on_resume(project):
                 budget={"max_tokens": 2000, "max_items": 1})
     assert _ei.value.code == "WISDOM_E_STORAGE"
     log.close()
+
+
+def test_failed_check_at_as_of_bound_included_stale(project):
+    """Genuine fail check at seq == as_of bound is included (R201 F1).
+
+    Guards are strict `>`: a `>=` mutant would exclude the check and
+    downgrade stale -> unverified."""
+    log = TxLog.open(project)
+    tid = _seed_at(log, "port sourced eqbound", "eqbound1", "fact:eq1", NOW,
+                   NOW, source_ref="src:eq")
+    commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-commit-eq1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [tid], "target_rung": "belief",
+        "rationale": "test",
+    }, now=NOW)
+    _chk = checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-eq-check-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "source:eq", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:eq", "ok": False}}],
+    }, now=NOW)["accepted"][0]
+    _chk_seq = log.conn.execute(
+        "SELECT tx_seq FROM datom WHERE id=?", (_chk,)).fetchone()[0]
+    item = _recall(log, idempotency_key="wp4-recall-eq1",
+                   as_of={"tx_seq": _chk_seq})["items"][0]
+    assert item["freshness"]["state"] == "stale"
+    log.close()
+
+
+def test_failed_check_at_watermark_bound_included_stale_on_resume(project):
+    """Fail check as last tx before page1 (seq == watermark) included
+    on resume: page2 stale (R201 F1). Either guard flipped to `>=`
+    excludes it -> unverified."""
+    log = TxLog.open(project)
+    _seed_at(log, "port alpha wmequal", "wmequal-a1", "fact:wmq1", NOW, NOW,
+             source_ref="src:wmq")
+    _seed_at(log, "port beta wmequal", "wmequal-a2", "fact:wmq2", NOW, NOW,
+             source_ref="src:wmq")
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-wmq-fail-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "source:wmq", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:wmq", "ok": False}}],
+    }, now=NOW)
+    _page1 = _recall(log, idempotency_key="wp4-recall-wmq1",
+                     budget={"max_tokens": 2000, "max_items": 1})
+    assert _page1["cursor"]
+    assert _page1["items"][0]["freshness"]["state"] == "stale"
+    _page2 = _recall(log, idempotency_key="wp4-recall-wmq2",
+                     cursor=_page1["cursor"],
+                     budget={"max_tokens": 2000, "max_items": 1})
+    assert _page2["items"][0]["freshness"]["state"] == "stale"
+    log.close()
