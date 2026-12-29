@@ -1698,3 +1698,30 @@ def test_malformed_source_check_shapes_ignored(project):
         item = _recall(log, idempotency_key=f"wp4-recall-{_tag}1")["items"][0]
         assert item["freshness"]["state"] == "unverified", _tag
         log.close()
+
+
+def test_system_channel_fail_check_mints_stale(project):
+    """System-class (rank == gate) fail check mints stale (R203 F1).
+
+    `<=` mutant at the below-system gate would skip it -> unverified."""
+    log = TxLog.open(project)
+    tid = _seed_at(log, "port sourced syseq", "syseq1", "fact:sys1", NOW,
+                   NOW, source_ref="src:sys")
+    commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-commit-sys1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [tid], "target_rung": "belief",
+        "rationale": "test",
+    }, now=NOW)
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-sys-check-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "system_prompt",
+        "observations": [{"e": "source:sys", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:sys", "ok": False}}],
+    }, now=NOW)
+    item = _recall(log, idempotency_key="wp4-recall-sys1")["items"][0]
+    assert item["freshness"]["state"] == "stale"
+    log.close()
