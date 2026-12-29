@@ -965,3 +965,38 @@ def test_leg_b_user_rung_and_owner_anchor():
             {_seq: _tt})
         assert _corr[_tid] == _jan5
     _log.close()
+
+
+def test_failed_source_check_marks_stale(project):
+    """Latest check failed -> freshness stale (R193 F1)."""
+    log = TxLog.open(project)
+    tid = _seed_at(log, "port sourced stale", "srcf1", "fact:srcf", NOW, NOW,
+                   source_ref="src:x")
+    commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-commit-srcf",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [tid], "target_rung": "belief",
+        "rationale": "test",
+    }, now=NOW)
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-srcfail-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "source:x", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:x", "ok": False}}],
+    }, now=NOW)
+    item = _recall(log)["items"][0]
+    assert item["freshness"]["state"] == "stale"
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-srcpass-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "source:x", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:x", "ok": True}}],
+    }, now="2026-12-26T00:00:00Z")
+    item2 = _recall(log, idempotency_key="wp4-recall-srcpass")["items"][0]
+    assert item2["freshness"]["state"] == "fresh"
+    log.close()

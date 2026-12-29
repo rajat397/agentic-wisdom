@@ -84,7 +84,7 @@ def jaccard(a, b):
 
 
 def freshness_of(valid_from, valid_to, now, *, tx_time=None, source_ref=None,
-                 ttl_days=None, last_corroboration=None):
+                 ttl_days=None, last_corroboration=None, failed_check=False):
     # Spec 8.10, first matching row wins. Callers pass last_corroboration
     # from the corroboration scan and source_ref=None when a recorded
     # offline source check exists; wisdom.expires_at has no storage yet.
@@ -95,6 +95,8 @@ def freshness_of(valid_from, valid_to, now, *, tx_time=None, source_ref=None,
     age_seconds = int((t_eval - lc).total_seconds() // 1) if lc else None
     if vt is not None and vt <= t_eval:
         state = "expired"
+    elif failed_check:
+        state = "stale"  # 8.10 row 2: latest offline check failed
     else:
         if (ttl_days is not None and lc is not None
                 and (t_eval - lc).total_seconds() >= ttl_days * 86400):

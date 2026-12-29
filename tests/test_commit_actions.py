@@ -251,20 +251,25 @@ def test_correct_replay_blob_storage_class(project):
     log.close()
 
 
-def _wisdom_setup(log, valid_to, key, setup_now=None):
+def _wisdom_setup(log, valid_to, key, setup_now=None, source_ref=None):
     from wisdom.ops import checkpoint as _cp
 
-    def _seed_vt(text, skey, entity="fact:port", session="session:test"):
-        return _cp(log, {
+    def _seed_vt(text, skey, entity="fact:port", session="session:test",
+                 source_ref=None):
+        _req = {
             "protocol_version": "0.1", "idempotency_key": skey,
             "project_id": "project:test", "session_id": session,
             "harness": {"id": "opencode", "version": "1"},
             "boundary": "stop", "channel": "user_message",
             "observations": [{"e": entity, "a": "wisdom.fact.claim",
-                              "v": text, "valid_to": valid_to}]},
-            now=NOW)["accepted"][0]
+                              "v": text, "valid_to": valid_to}],
+        }
+        if source_ref:
+            _req["source_ref"] = source_ref
+        return _cp(log, _req, now=NOW)["accepted"][0]
 
-    target = _seed_vt("the port is 8080", f"{key}-target")
+    target = _seed_vt("the port is 8080", f"{key}-target",
+                      source_ref=source_ref)
     for _si, sess in enumerate(("session:a", "session:b")):
         recall(log, {
             "protocol_version": "0.1", "idempotency_key": f"del-{key}-{_si}",
@@ -326,4 +331,24 @@ def test_wisdom_gate_w5_equality_boundary_denies(project):
     receipt = _promote_wisdom(log, target, "w5eqx-commit",
                               "2020-01-01T00:00:00Z")
     assert receipt["denied"] and "W5" in receipt["denied"][0]["reason"]
+    log.close()
+
+
+def test_wisdom_gate_w7_failed_check_denies(project):
+    """Recorded failed check denies wisdom promotion (R193 F1)."""
+    log = TxLog.open(project)
+    target = _wisdom_setup(log, "2099-01-01T00:00:00Z", "w7chkx",
+                           source_ref="src:w7")
+    from wisdom.ops import checkpoint as _cp2
+
+    _cp2(log, {
+        "protocol_version": "0.1", "idempotency_key": "w7-fail-check-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "source:w7", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:w7", "ok": False}}],
+    }, now=NOW)
+    receipt = _promote_wisdom(log, target, "w7chkx-commit", NOW)
+    assert receipt["denied"] and "W7" in receipt["denied"][0]["reason"]
     log.close()

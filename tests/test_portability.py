@@ -290,6 +290,7 @@ def test_w6_blocks_wisdom_for_unendorsed_imported(project):
         "owner": "user:rajat", "rationale": "test",
     }, now=NOW)
     assert receipt["denied"][0]["code"] == "WISDOM_E_PROMOTION_DENIED"
+    assert "W6" in receipt["denied"][0]["reason"]
 
 
 def test_c801_reexport_and_parent_tx(project):
@@ -468,3 +469,46 @@ def test_imported_unendorsed_promote_needs_corroboration(project, tmp_path):
         "rationale": "test"}, now=NOW)
     assert receipt["denied"][0]["code"] == "WISDOM_E_NEEDS_CORROBORATION"
     dst.close()
+
+
+def test_endorse_partial_class_ceiling(project, tmp_path):
+    """--class partial endorsements cap effective trust (R193 F3)."""
+    from wisdom.ops import endorse
+    from wisdom.portability import export_log, import_export
+    from wisdom.txlog import TxLog
+
+    def _fresh(tag):
+        _src = TxLog.open(tmp_path / f"src-{tag}")
+        _seed(_src, text="SQLite is embedded")
+        _out = tmp_path / f"exp-{tag}"
+        export_log(_src, str(_out))
+        _src.close()
+        _dst = TxLog.open(tmp_path / f"dst-{tag}")
+        import_export(_dst, str(_out), role="owner", principal="user:rajat",
+                      session="s2")
+        return _dst
+
+    def _endorse(log, key, cls="__absent__"):
+        _req = {"targets": [_recall_item(log)["datom_ids"][0]],
+                "role": "owner", "principal": "user:rajat",
+                "session_id": "s2", "protocol_version": "0.1",
+                "harness": {"id": "opencode", "version": "1.18.35"},
+                "idempotency_key": key, "project_id": "project:test"}
+        if cls != "__absent__":
+            _req["class"] = cls
+        return endorse(log, _req)
+
+    _d1 = _fresh("sys")
+    _endorse(_d1, "endorse-cls-sys", cls="system")
+    assert _recall_item(_d1)["effective_trust"] == "system"
+    _d1.close()
+    _d2 = _fresh("ast")
+    _endorse(_d2, "endorse-cls-ast", cls="assistant")
+    assert _recall_item(_d2)["effective_trust"] == "assistant"
+    _d2.close()
+    _d3 = _fresh("comp")
+    _endorse(_d3, "endorse-cls-c1", cls="system")
+    assert _recall_item(_d3)["effective_trust"] == "system"
+    _endorse(_d3, "endorse-cls-c2")
+    assert _recall_item(_d3)["effective_trust"] == "user"
+    _d3.close()

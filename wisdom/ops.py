@@ -986,6 +986,7 @@ def effective_trusts(log, as_of_seq=None):
 def _source_checks(log, eff, retracted, superseded, as_of_seq, watermark):
     _sys_rank = trust_rank("system")
     _checks = {}
+    _latest = {}
     for _cid, _vtext3, _ctrust, _tt3, _cseq, _ccont_b, _ce2, _ca2, _cop2, _cprov2 in log.conn.execute(
             "SELECT d.id, CAST(d.v_json AS BLOB), CAST(d.trust AS BLOB),"
             " CAST(t.tx_time AS BLOB), d.tx_seq, CAST(d.content AS BLOB),"
@@ -1028,13 +1029,19 @@ def _source_checks(log, eff, retracted, superseded, as_of_seq, watermark):
             continue  # verified above, then excluded (R73 F1)
         if trust_rank(eff.get(_cid, _ctrust)) < _sys_rank:
             continue  # below-system check datoms mint nothing (8.10 exclusions)
-        if (isinstance(_cv, dict) and _cv.get("ok") is True
-                and isinstance(_cv.get("source_ref"), str)):
+        if (isinstance(_cv, dict)
+                and isinstance(_cv.get("source_ref"), str)
+                and _cv.get("ok") in (True, False)):
             _ref = _cv["source_ref"]
-            if _ref not in _checks or ((_parse_ts(_tt3) or _parse_ts("1970-01-01T00:00:00Z"))
-                    > (_parse_ts(_checks[_ref]) or _parse_ts("1970-01-01T00:00:00Z"))):
-                _checks[_ref] = _tt3
-    return _checks
+            _k = ((_parse_ts(_tt3) or _parse_ts("1970-01-01T00:00:00Z")),
+                  _cseq)
+            if _ref not in _latest or _k > _latest[_ref][0]:
+                _latest[_ref] = (_k, _tt3, _cv.get("ok") is True)
+    for _ref, (_k, _tt3, _ok) in _latest.items():
+        if _ok:
+            _checks[_ref] = _tt3
+    _failed = {_ref for _ref, (_k, _tt3, _ok) in _latest.items() if not _ok}
+    return _checks, _failed
 
 
 def _corroboration_map(log, candidates, eff, retracted, superseded,
@@ -1080,7 +1087,7 @@ def _corroboration_map(log, candidates, eff, retracted, superseded,
             _by_ea.setdefault((_e2, _a2), []).append(
                 (_did2, _canon_bytes(log.plain_v(_loads_stored(_vtext2), _did2)).decode("utf-8"),
                  _trust2, _loads_obj(_prov2, "provenance"), _tt2, _seq2))
-        _checks = _source_checks(log, eff, retracted, superseded, as_of_seq, watermark)
+        _checks = _source_checks(log, eff, retracted, superseded, as_of_seq, watermark)[0]
         for _c in candidates:
             _best = tx_times.get(_c["tx_seq"])
             _best_dt = _parse_ts(_best)
@@ -1556,6 +1563,8 @@ def recall(log, req, now=None, record_delivery=True):
         and (tier != "always"
              or rungs.get(c["content"]["e"], "observation") == "wisdom")
         for c in candidates)
+    _failed_s = _source_checks(log, eff, retracted, superseded,
+                               _snap_seq, watermark)[1]
     if _needs_corr:
         _corr_best, _src_verified = _corroboration_map(
             log, candidates, eff, retracted, superseded, _snap_seq, watermark,
@@ -1563,7 +1572,8 @@ def recall(log, req, now=None, record_delivery=True):
     else:
         _corr_best = {}
         _checks_s = _source_checks(log, eff, retracted, superseded,
-                                   _snap_seq, watermark) if candidates else {}
+                                   _snap_seq, watermark)[0] \
+            if candidates else {}
         for _c in candidates:
             _prov_complete(_c["provenance"])
         _src_verified = {c["did"]: True for c in candidates
@@ -1581,7 +1591,8 @@ def recall(log, req, now=None, record_delivery=True):
             source_ref=(None if _src_verified.get(c["did"])
                         else c["provenance"].get("source_ref")),
             ttl_days=_TTL_DAYS.get(rung),
-            last_corroboration=_corr_best.get(c["did"]))
+            last_corroboration=_corr_best.get(c["did"]),
+            failed_check=(_prov_source_ref(c["provenance"]) in _failed_s))
         if _vt_active:
             _vf_dt = _parse_ts(c["content"].get("valid_from"))
             if _vf_dt is not None and _vf_dt > _parse_ts(t_eval):
@@ -1939,7 +1950,7 @@ def _live_conflict(log, content, exclude_id=None):
     return False
 
 
-def _wisdom_gates(log, tid, content, trust, eff, now=None):
+def _wisdom_gates(log, tid, content, trust, eff, now=None, failed_refs=None):
     """W1/W2/W3/W5/W6/W7 for a wisdom promotion. Returns (code, reason) or None."""
     from .channel import trust_rank
     from .paging import freshness_of
@@ -1995,7 +2006,10 @@ def _wisdom_gates(log, tid, content, trust, eff, now=None):
                          now or _utc_now())
     if fresh["state"] in ("stale", "expired"):  # W5
         return PROMOTION_DENIED, "wisdom requires unexpired content (W5)"
-    return None  # W7: no offline source check in the slice; skipped when unavailable
+    _sr_w7 = _prov_source_ref(content.get("provenance") or {})
+    if _sr_w7 and failed_refs and _sr_w7 in failed_refs:  # W7
+        return PROMOTION_DENIED, "W7: recorded failed source check"
+    return None
 
 
 def commit(log, req, now=None):
@@ -2097,6 +2111,9 @@ def commit(log, req, now=None):
         if rung not in ("belief", "wisdom"):
             raise WisdomError(INVALID_REQUEST, "target_rung must be belief or wisdom")
         _dead_p, _superseded_p = _dead_and_superseded(log)
+        _failed_p = (_source_checks(log, eff, _dead_p, _superseded_p,
+                                    None, None)[1]
+                     if rung == "wisdom" else frozenset())
         for tid in targets:
             try:
                 _, content, recorded, provenance = _load_one(log, tid)
@@ -2125,7 +2142,8 @@ def commit(log, req, now=None):
             elif rung == "wisdom" and not req.get("owner"):
                 code, reason = OWNER_REQUIRED, "wisdom entries need a named owner"
             if code is None and rung == "wisdom":
-                gate = _wisdom_gates(log, tid, content, trust, eff, now=now)
+                gate = _wisdom_gates(log, tid, content, trust, eff, now=now,
+                                     failed_refs=_failed_p)
                 if gate:
                     code, reason = gate
             if code:
