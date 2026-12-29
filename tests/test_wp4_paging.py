@@ -1158,3 +1158,42 @@ def test_post_watermark_failed_check_not_stale_on_resume(project):
     _fresh = _recall(log, idempotency_key="wp4-recall-pw3")
     assert any(i["freshness"]["state"] == "stale" for i in _fresh["items"])
     log.close()
+
+
+def test_failed_check_ordinal_tamper_still_stale(project):
+    """tx_datom ordinal tamper cannot flip intra-tx outcome (R196 F1)."""
+    log = TxLog.open(project)
+    tid = _seed_at(log, "port sourced tie", "tie2", "fact:tie2", NOW, NOW,
+                   source_ref="src:tie2")
+    commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-commit-tie2",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [tid], "target_rung": "belief",
+        "rationale": "test",
+    }, now=NOW)
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-tie2-check-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [
+            {"e": "source:tie2", "a": "wisdom.source.check",
+             "v": {"source_ref": "src:tie2", "ok": True, "w": "p1"}},
+            {"e": "source:tie2", "a": "wisdom.source.check",
+             "v": {"source_ref": "src:tie2", "ok": False, "w": "f1"}}],
+    }, now=NOW)
+    _rows = log.conn.execute(
+        "SELECT datom_id, ordinal FROM tx_datom"
+        " WHERE datom_id IN (SELECT id FROM datom"
+        " WHERE a='wisdom.source.check') ORDER BY ordinal").fetchall()
+    _pass_id, _fail_id = _rows[0][0], _rows[1][0]
+    log.conn.execute("DROP TRIGGER IF EXISTS txd_no_update")
+    log.conn.execute(
+        "UPDATE tx_datom SET ordinal=99 WHERE datom_id=?", (_pass_id,))
+    log.conn.execute(
+        "UPDATE tx_datom SET ordinal=-1 WHERE datom_id=?", (_fail_id,))
+    log.conn.commit()
+    item = _recall(log, idempotency_key="wp4-recall-tie2")["items"][0]
+    assert item["freshness"]["state"] == "stale"
+    log.close()

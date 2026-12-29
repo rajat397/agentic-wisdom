@@ -987,14 +987,23 @@ def _source_checks(log, eff, retracted, superseded, as_of_seq, watermark):
     _sys_rank = trust_rank("system")
     _checks = {}
     _latest = {}
-    for _cid, _vtext3, _ctrust, _tt3, _cseq, _ccont_b, _ce2, _ca2, _cop2, _cprov2, _ord in log.conn.execute(
+    _env_ord = {}
+
+    def _ordinal_of(_did, _seq):
+        # Ordinal from the digest-bound envelope order, never tx_datom
+        # (unbound side table; tamper there must not reorder outcomes).
+        _m = _env_ord.get(_seq)
+        if _m is None:
+            _m = {d: i for i, d in enumerate(log._envelope_datoms(_seq))}
+            _env_ord[_seq] = _m
+        return _m.get(_did, 0)
+
+    for _cid, _vtext3, _ctrust, _tt3, _cseq, _ccont_b, _ce2, _ca2, _cop2, _cprov2 in log.conn.execute(
             "SELECT d.id, CAST(d.v_json AS BLOB), CAST(d.trust AS BLOB),"
             " CAST(t.tx_time AS BLOB), d.tx_seq, CAST(d.content AS BLOB),"
             " CAST(d.e AS BLOB), CAST(d.a AS BLOB), CAST(d.op AS BLOB),"
-            " CAST(d.provenance AS BLOB), COALESCE(td.ordinal, 0) FROM datom d"
+            " CAST(d.provenance AS BLOB) FROM datom d"
             " JOIN tx t ON t.tx_seq = d.tx_seq"
-            " LEFT JOIN tx_datom td ON td.datom_id = d.id"
-            " AND td.tx_seq = d.tx_seq"
             " WHERE d.a='wisdom.source.check' AND d.op='assert'"):
         if as_of_seq is not None and _cseq > as_of_seq:
             continue
@@ -1036,7 +1045,7 @@ def _source_checks(log, eff, retracted, superseded, as_of_seq, watermark):
                 and isinstance(_cv.get("source_ref"), str)):
             _ref = _cv["source_ref"]
             _k = ((_parse_ts(_tt3) or _parse_ts("1970-01-01T00:00:00Z")),
-                  _cseq, _ord)
+                  _cseq, _ordinal_of(_cid, _cseq))
             if _ref not in _latest or _k > _latest[_ref][0]:
                 _latest[_ref] = (_k, _tt3, _cv.get("ok") is True)
     for _ref, (_k, _tt3, _ok) in _latest.items():
