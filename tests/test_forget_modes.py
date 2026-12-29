@@ -900,3 +900,14 @@ def test_ttl_sweep_garbage_valid_to_not_swept(project):
     _out = ttl_sweep(log, now="2026-01-03T00:00:00Z")
     assert _tid not in _out["ids"]
     log.close()
+
+
+def test_ttl_sweep_default_now_sweeps_epoch_old(project):
+    """Default wall-clock sweep (now=None -> utc_now) sweeps epoch-old
+    claim (R209 F1). Deleting `or utc_now()` -> silent no-op."""
+    log = TxLog.open(project)
+    _tid = _seed(log, text="port epoch old fact", key="epoch1",
+                 entity="fact:epoch", now="2020-01-01T00:00:00.000000Z")
+    _out = ttl_sweep(log)
+    assert _tid in _out["ids"]
+    log.close()
