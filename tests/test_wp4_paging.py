@@ -1236,10 +1236,6 @@ def test_failed_check_column_flip_still_stale_or_storage(project):
     log.close()
 
 
-def _garble_check(project_setup):
-    pass
-
-
 def test_failed_check_garbled_content_storages(project):
     """Garbled failed-check content: STORAGE, never evades (R198 F1)."""
     import pytest as _pt
@@ -1318,3 +1314,75 @@ def test_failed_check_tx_seq_tamper_storages(project):
             _recall(log, idempotency_key=f"wp4-recall-{_tag}1")
         assert _ei.value.code == "WISDOM_E_STORAGE", _tag
         log.close()
+
+
+def test_failed_check_future_tx_seq_flip_storages_at_as_of(project):
+    """Check tx_seq flipped to a future tx: STORAGE at as_of altitude,
+    never a silent stale->unverified downgrade (R199 F1)."""
+    import pytest as _pt
+
+    from wisdom.errors import WisdomError
+
+    log = TxLog.open(project)
+    tid = _seed_at(log, "port sourced futureflip", "ffuture1", "fact:ff", NOW,
+                   NOW, source_ref="src:ff")
+    commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-commit-ff1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [tid], "target_rung": "belief",
+        "rationale": "test",
+    }, now=NOW)
+    _chk = checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-ff-check-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "source:ff", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:ff", "ok": False}}],
+    }, now=NOW)["accepted"][0]
+    _chk_seq = log.conn.execute(
+        "SELECT tx_seq FROM datom WHERE id=?", (_chk,)).fetchone()[0]
+    # Legitimate tx after the check; the flip claims its tx_seq.
+    _future = _seed_at(log, "port unrelated future", "ffuture2", "fact:ff2",
+                       NOW, NOW)
+    _future_seq = log.conn.execute(
+        "SELECT tx_seq FROM datom WHERE id=?", (_future,)).fetchone()[0]
+    assert _future_seq > _chk_seq
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE datom SET tx_seq=? WHERE id=?", (_future_seq, _chk))
+    log.conn.commit()
+    with _pt.raises(WisdomError) as _ei:
+        _recall(log, idempotency_key="wp4-recall-ff1",
+                as_of={"tx_seq": _chk_seq})
+    assert _ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
+
+
+def test_future_source_check_legit_excluded_at_as_of(project):
+    """Negative control: a genuine post-as_of failed check is excluded
+    by the bound (membership passes, then guard skips) (R199 F1)."""
+    log = TxLog.open(project)
+    _seed_at(log, "port sourced legitfuture", "lfuture1", "fact:lf", NOW, NOW,
+             source_ref="src:lf")
+    _fact_seq = log.conn.execute(
+        "SELECT MAX(tx_seq) FROM datom").fetchone()[0]
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-lf-check-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "source:lf", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:lf", "ok": False}}],
+    }, now=NOW)
+    page = _recall(log, idempotency_key="wp4-recall-lf1",
+                   as_of={"tx_seq": _fact_seq})
+    _item = [i for i in page["items"]
+             if i["text"] == "port sourced legitfuture"][0]
+    # Bound excludes the later check: source unverified, not stale.
+    assert _item["freshness"]["state"] == "unverified"
+    log.close()

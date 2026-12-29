@@ -1026,14 +1026,18 @@ def _source_checks(log, eff, retracted, superseded, as_of_seq, watermark):
         if type(_cseq) is not int:
             raise WisdomError(
                 STORAGE, "source-check tx_seq storage class")
+        # Membership before bounds (R199 F1): a tx_seq flip to a future
+        # tx must STORAGE here, never hide behind the as_of/watermark
+        # guards as a silent stale->unverified downgrade. Legitimate
+        # future rows pass membership, then the guards exclude them.
+        log._envelope_tx_time(_cseq)
+        log.verify_datom_identity(_cid, _ccont, _vtext3, tx_seq=_cseq)
         if as_of_seq is not None and _cseq > as_of_seq:
             continue
         if watermark is not None and _cseq > watermark:
             continue
         _ctrust = _decode_text(_ctrust, "trust")
         _tt3 = _decode_text(_tt3, "tx_time")
-        log._envelope_tx_time(_cseq)
-        log.verify_datom_identity(_cid, _ccont, _vtext3)
         _cprov = _loads_obj(_cprov2, "provenance")
         if _ccont.get("e") != _decode_text(_ce2, "entity") \
                 or _ccont.get("a") != _decode_text(_ca2, "attribute") \
