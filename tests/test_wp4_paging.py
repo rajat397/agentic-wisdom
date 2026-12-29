@@ -909,3 +909,59 @@ def test_imported_rung_does_not_corroborate(project, tmp_path):
                                  set(), set(), None, None, {cand_seq: cand_tt})
     assert corr[tid] == cand_tt
     dst.close()
+
+
+def test_rank_trust_weight_uses_effective_trust():
+    """Imported candidate ranks at effective (assistant) weight (R192 F2)."""
+    from wisdom.paging import rank_candidates
+
+    _cand = [({"did": "sha256:imp", "score": 10.0, "trust": "user",
+               "delivered": "memory imported fact",
+               "fresh": {"state": "fresh"}}, "wisdom")]
+    _ranked, _ = rank_candidates(_cand, {"sha256:imp": "assistant"}, {})
+    assert _ranked[0][0]["final_score"] == 0.7
+
+
+def test_leg_b_user_rung_and_owner_anchor():
+    """Local user rung/owner datoms advance corroboration (R192 F3)."""
+    import tempfile as _tf
+    from pathlib import Path as _P
+
+    from wisdom.ops import _corroboration_map, checkpoint, effective_trusts
+    from wisdom.txlog import TxLog
+
+    _log = TxLog.open(_P(_tf.mkdtemp()))
+    _jan1 = "2026-01-01T00:00:00Z"
+    _jan5 = "2026-01-05T00:00:00Z"
+
+    def _seed(text, entity, when, attr="wisdom.fact.claim", key="x"):
+        return checkpoint(_log, {
+            "protocol_version": "0.1", "idempotency_key": f"legb-{key}-01",
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1"},
+            "boundary": "stop", "channel": "user_message",
+            "observations": [{"e": entity, "a": attr, "v": text}],
+        }, now=when)["accepted"][0]
+
+    for _ent, _attr, _val, _key in (
+            ("fact:lb1", "wisdom.rung", "belief", "rung"),
+            ("fact:lb2", "wisdom.owner", "user:rajat", "owner")):
+        _tid = _seed("port legb fact", _ent, _jan1, key=f"{_key}a")
+        _seed(_val, _ent, _jan5, attr=_attr, key=f"{_key}b")
+        _seq, _tt = _log.conn.execute(
+            "SELECT d.tx_seq, t.tx_time FROM datom d"
+            " JOIN tx t ON t.tx_seq = d.tx_seq WHERE d.id = ?",
+            (_tid,)).fetchone()
+        _cand = {"did": _tid,
+                 "content": {"e": _ent, "a": "wisdom.fact.claim",
+                             "v": "port legb fact"},
+                 "provenance": {"source_ref": None, "harness_id": "opencode",
+                                "channel": "user_message",
+                                "session_id": "session:test",
+                                "actor": "agent:test"},
+                 "tx_seq": _seq}
+        _corr, _ = _corroboration_map(
+            _log, [_cand], effective_trusts(_log), set(), set(), None, None,
+            {_seq: _tt})
+        assert _corr[_tid] == _jan5
+    _log.close()

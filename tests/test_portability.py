@@ -435,3 +435,36 @@ def test_effective_trusts_query_count_bounded(project):
     dst.conn.set_trace_callback(None)
     per_id = [s for s in statements if "WHERE id =" in s]
     assert per_id == []
+
+
+def test_imported_unendorsed_promote_needs_corroboration(project, tmp_path):
+    """Imported user-recorded target: eff assistant gates promotion (R192 F1)."""
+    from wisdom.ops import checkpoint, commit
+    from wisdom.portability import export_log, import_export
+    from wisdom.txlog import TxLog
+
+    _src = TxLog.open(tmp_path / "srcp")
+    checkpoint(_src, {
+        "protocol_version": "0.1", "idempotency_key": "imp-prom-src1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:imp", "a": "wisdom.fact.claim",
+                          "v": "port imported fact"}],
+    }, now=NOW)
+    _out = tmp_path / "exp-prom"
+    export_log(_src, str(_out))
+    _src.close()
+    dst = TxLog.open(tmp_path / "dstp")
+    import_export(dst, str(_out), role="owner", principal="user:demo",
+                  session="session:import", now=NOW)
+    _tid = dst.conn.execute(
+        "SELECT id FROM datom WHERE a='wisdom.fact.claim'").fetchone()[0]
+    receipt = commit(dst, {
+        "protocol_version": "0.1", "idempotency_key": "imp-prom-001",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [_tid], "target_rung": "belief",
+        "rationale": "test"}, now=NOW)
+    assert receipt["denied"][0]["code"] == "WISDOM_E_NEEDS_CORROBORATION"
+    dst.close()
