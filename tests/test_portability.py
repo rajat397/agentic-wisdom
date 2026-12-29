@@ -512,3 +512,25 @@ def test_endorse_partial_class_ceiling(project, tmp_path):
     _endorse(_d3, "endorse-cls-c2")
     assert _recall_item(_d3)["effective_trust"] == "user"
     _d3.close()
+
+
+def test_recall_imported_candidate_score_uses_effective_trust(project, tmp_path):
+    """Recall ranking consumes eff (assistant weight), not recorded (R193 F4)."""
+    from wisdom.paging import _W_FRESH, _W_RUNG, _W_TRUST
+    from wisdom.portability import export_log, import_export
+    from wisdom.txlog import TxLog
+
+    _src = TxLog.open(tmp_path / "srcw")
+    _seed(_src, text="SQLite is embedded")
+    _out = tmp_path / "exp-w"
+    export_log(_src, str(_out))
+    _src.close()
+    dst = TxLog.open(tmp_path / "dstw")
+    import_export(dst, str(_out), role="owner", principal="user:rajat",
+                  session="s2")
+    _item = _recall_item(dst)
+    assert _item["effective_trust"] == "assistant"
+    _expected = round(1.0 * _W_RUNG["observation"]
+                      * _W_TRUST["assistant"] * _W_FRESH["fresh"], 6)
+    assert _item["score"] == _expected
+    dst.close()

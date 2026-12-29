@@ -2999,3 +2999,7 @@ Re-review of `0333e52` (988 tests): R191 verified (leg-(b)/(c) imported pins dis
 ## Round 193 (PARTIAL, 1 P1 + 3 P3)
 
 Fresh-surface re-review of `0333e52` (988 tests): one P1 live defect — recorded FAILED source checks were invisible: _source_checks discarded ok=False refs, freshness never reached §8.10 row-2 stale (failed-check), and wisdom gate W7 was unimplemented, so a target with a recorded failed offline check still promoted to wisdom (false success; docs/24 W1-W7 claim contradicted code). Fixed same round (semantics decided R-2: latest check per source_ref wins by (tx_time, seq); failed only on explicit ok=False): _source_checks tracks latest outcome per ref and returns failed set; freshness_of gains failed_check leg (stale, after expired); _wisdom_gates W7 denial wired from commit's failed set. Pins: failed-check stale + pass-after-fail fresh (recall), W7 denial through full W1+W2 setup. Plus P3s: W6 reason-string assert strengthened (masked by W1 code), partial-endorse --class pins (system/assistant/compose-to-user), recall eff-wiring mutant assessed (ops:1599 eff->{} mutant to confirm in this cycle's evidence). Full suite: 996 passed.
+
+## Round 193b (F4 wiring pin, filed with R193)
+
+Recall eff→rank wiring mutant (ops:1599 eff→{}) stayed GREEN on the targeted recall/paging/portability subset, confirming the R193 F4 pin gap. Added recall-altitude score pin (imported candidate final_score at assistant weight); wiring mutant RED, restored GREEN. Suite count incl. this pin: 997 passed.
