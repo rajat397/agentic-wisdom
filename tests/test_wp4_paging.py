@@ -1076,3 +1076,85 @@ def test_freshness_failed_precedence_combos():
     assert _f["state"] == "expired"
     _f2 = freshness_of("2027-06-01T00:00:00Z", None, _now, failed_check=True)
     assert _f2["state"] == "stale"
+
+
+def test_failed_check_intra_tx_latest_ordinal_wins(project):
+    """Same-tx pass-then-fail: later ordinal wins -> stale (R195 F2)."""
+    log = TxLog.open(project)
+    tid = _seed_at(log, "port sourced tie", "tie1", "fact:tie", NOW, NOW,
+                   source_ref="src:tie")
+    commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-commit-tie",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [tid], "target_rung": "belief",
+        "rationale": "test",
+    }, now=NOW)
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-tie-check-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [
+            {"e": "source:tie", "a": "wisdom.source.check",
+             "v": {"source_ref": "src:tie", "ok": True, "w": "p1"}},
+            {"e": "source:tie", "a": "wisdom.source.check",
+             "v": {"source_ref": "src:tie", "ok": False, "w": "f1"}}],
+    }, now=NOW)
+    item = _recall(log, idempotency_key="wp4-recall-tie1")["items"][0]
+    assert item["freshness"]["state"] == "stale"
+    log.close()
+
+
+def test_imported_failed_check_not_stale(project, tmp_path):
+    """Imported unendorsed failed check does not stale recall (R195 F1a)."""
+    from wisdom.portability import export_log, import_export
+
+    _src = TxLog.open(tmp_path / "srcc")
+    checkpoint(_src, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-impchk-src",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "source:x", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:x", "ok": False}}],
+    }, now=NOW)
+    _out = tmp_path / "exp-impchk"
+    export_log(_src, str(_out))
+    _src.close()
+    log = TxLog.open(project)
+    _seed_at(log, "port sourced imp", "imp1", "fact:imp", NOW, NOW,
+             source_ref="src:x")
+    import_export(log, str(_out), role="owner", principal="user:demo",
+                  session="session:import", now=NOW)
+    item = _recall(log, idempotency_key="wp4-recall-imp1",
+                   query={"text": "port sourced imp"})["items"][0]
+    assert item["freshness"]["state"] != "stale"
+    log.close()
+
+
+def test_post_watermark_failed_check_not_stale_on_resume(project):
+    """Fail appended after cursor watermark does not stale resumed page (R195 F1c)."""
+    log = TxLog.open(project)
+    _seed_at(log, "port alpha fact", "pw-a1", "fact:pw1", NOW, NOW,
+             source_ref="src:pw")
+    _seed_at(log, "port beta fact", "pw-a2", "fact:pw2", NOW, NOW,
+             source_ref="src:pw")
+    _page1 = _recall(log, idempotency_key="wp4-recall-pw1",
+                     budget={"max_tokens": 2000, "max_items": 1})
+    assert _page1["cursor"]
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-pw-fail-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "source:pw", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:pw", "ok": False}}],
+    }, now=NOW)
+    _page2 = _recall(log, idempotency_key="wp4-recall-pw2",
+                     cursor=_page1["cursor"],
+                     budget={"max_tokens": 2000, "max_items": 1})
+    assert _page2["items"][0]["freshness"]["state"] != "stale"
+    _fresh = _recall(log, idempotency_key="wp4-recall-pw3")
+    assert any(i["freshness"]["state"] == "stale" for i in _fresh["items"])
+    log.close()

@@ -394,3 +394,31 @@ def test_wisdom_gate_w7_ok_int_not_failed(project):
     receipt = _promote_wisdom(log, target, "w7int-commit", NOW)
     assert receipt["committed"] and receipt["committed"][0]["rung"] == "wisdom"
     log.close()
+
+
+def test_wisdom_gate_w7_retracted_fail_check_promotes(project):
+    """Retracted failed check does not deny W7 (R195 F1b)."""
+    from wisdom.ops import checkpoint as _cp2, forget as _forget
+
+    log = TxLog.open(project)
+    target = _wisdom_setup(log, "2099-01-01T00:00:00Z", "w7retx",
+                           source_ref="src:w7ret")
+    _chk = _cp2(log, {
+        "protocol_version": "0.1", "idempotency_key": "w7ret-check-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "source:w7ret", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:w7ret", "ok": False}}],
+    }, now=NOW)["accepted"][0]
+    _forget(log, {
+        "protocol_version": "0.1", "idempotency_key": "w7ret-expire-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "mode": "expire", "selectors": {"datom_ids": [_chk]},
+        "reason_code": "user_request",
+        "authorization": {"principal": "user:rajat", "role": "owner"},
+    }, now=NOW)
+    receipt = _promote_wisdom(log, target, "w7retx-commit", NOW)
+    assert receipt["committed"] and receipt["committed"][0]["rung"] == "wisdom"
+    log.close()
