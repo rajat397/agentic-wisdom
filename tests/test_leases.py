@@ -222,3 +222,53 @@ def test_tokenless_single_append_ops_run_under_lease(project):
     }, now=NOW)
     assert out["accepted"]
     assert tid
+
+
+def _fixed_now(monkeypatch):
+    import wisdom.txlog as _tx
+
+    monkeypatch.setattr(_tx, "utc_now", lambda: NOW)
+
+
+def test_lease_acquire_at_expiry_instant_issues(project, monkeypatch):
+    """expires == now is dead for acquisition (R211 F4 acquire)."""
+    _fixed_now(monkeypatch)
+    log = TxLog.open(project)
+    a = log.acquire_lease("holder-a", ttl_seconds=0)
+    b = log.acquire_lease("holder-b", ttl_seconds=3600)
+    assert b["fencing_token"] > a["fencing_token"]
+    log.close()
+
+
+def test_lease_renew_at_expiry_instant_lost(project, monkeypatch):
+    """expires == now is dead for renewal (R211 F4 renew)."""
+    _fixed_now(monkeypatch)
+    log = TxLog.open(project)
+    a = log.acquire_lease("holder-a", ttl_seconds=0)
+    with pytest.raises(WisdomError) as err:
+        log.renew_lease(a, ttl_seconds=3600)
+    assert err.value.code == LEASE_LOST
+    log.close()
+
+
+def test_lease_append_at_expiry_instant_lost(project, monkeypatch):
+    """expires == now is dead for append fencing (R211 F4 append)."""
+    _fixed_now(monkeypatch)
+    log = TxLog.open(project)
+    a = log.acquire_lease("holder-a", ttl_seconds=0)
+    with pytest.raises(WisdomError) as err:
+        log.append(op="checkpoint", writer_session_id="session:a",
+                   datoms=[_datom()], lease_token=a)
+    assert err.value.code == LEASE_LOST
+    log.close()
+
+
+def test_lease_rebuild_at_expiry_instant_lost(project, monkeypatch):
+    """expires == now is dead for rebuild fencing (R211 F4 rebuild)."""
+    _fixed_now(monkeypatch)
+    log = TxLog.open(project)
+    a = log.acquire_lease("holder-a", ttl_seconds=0)
+    with pytest.raises(WisdomError) as err:
+        log.rebuild_views(lease_token=a)
+    assert err.value.code == LEASE_LOST
+    log.close()

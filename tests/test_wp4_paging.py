@@ -2075,3 +2075,98 @@ def test_garbage_candidate_time_check_advances_corr_map(project):
     assert corr[tid] == _new
     assert _srcv.get(tid) is True
     log.close()
+
+
+def test_dedupe_exact_jaccard_090_collapses(project):
+    """Shingle Jaccard exactly 0.9 collapses (`>=` boundary) (R211 F1).
+
+    14-token vs 13-token subset: 9/10 shingles == 0.9; `>` mutant
+    delivers both."""
+    log = TxLog.open(project)
+    _a = "port " + " ".join(f"a{i}" for i in range(13))
+    _b = "port " + " ".join(f"a{i}" for i in range(12))
+    _seed(log, text=_a, key="eqd1", entity="fact:eqd1")
+    _seed(log, text=_b, key="eqd2", entity="fact:eqd2")
+    page = _recall(log)
+    assert len(page["items"]) == 1
+    log.close()
+
+
+def test_budget_equalities(project):
+    """Budget boundary equalities (R211 F2): reserve ==, exact fit,
+    per-item cap ==, cap floor 16."""
+    import pytest as _pt
+
+    from wisdom.errors import WisdomError
+
+    # reserve == 64 (on_demand): max_tokens == reserve rejected
+    _pdir = project / "reseq"
+    log = TxLog.open(_pdir)
+    _seed(log)
+    with _pt.raises(WisdomError) as _ei:
+        _recall_raw(log, query={"text": "port"},
+                    budget={"max_tokens": 64, "max_items": 5})
+    assert _ei.value.code == "WISDOM_E_INVALID_BUDGET"
+    log.close()
+
+    # exact fit: item_tokens("port") == 33, eff == 33 at max_tokens 97
+    _pdir = project / "exactfit"
+    log = TxLog.open(_pdir)
+    _seed(log, text="port", key="fit1", entity="fact:fit1")
+    _page = _recall_raw(log, query={"text": "port"},
+                        budget={"max_tokens": 97, "max_items": 50})
+    assert len(_page["items"]) == 1
+    log.close()
+
+    # per-item cap == tokens (33): delivered
+    _pdir = project / "capeq"
+    log = TxLog.open(_pdir)
+    _seed(log, text="port", key="capeq1", entity="fact:capeq")
+    _page = _recall_raw(log, query={"text": "port"},
+                        budget={"max_tokens": 2000, "max_items": 50,
+                                "per_item_max_tokens": 33})
+    assert len(_page["items"]) == 1
+    log.close()
+
+    # cap floor 16: accepted (item dropped, no raise)
+    _pdir = project / "capfloor"
+    log = TxLog.open(_pdir)
+    _seed(log, text="port", key="capfloor1", entity="fact:capfloor")
+    _page = _recall_raw(log, query={"text": "port"},
+                        budget={"max_tokens": 2000, "max_items": 50,
+                                "per_item_max_tokens": 16})
+    assert _page["items"] == []
+    log.close()
+
+
+def test_cursor_expiry_equality_valid_then_expired(project):
+    """Cursor exp == epoch(now) still valid; exp-1 expired (R211 F3)."""
+    import pytest as _pt
+    from datetime import datetime, timezone
+
+    from wisdom.errors import WisdomError
+    from wisdom.paging import decode_cursor, encode_cursor
+
+    log = TxLog.open(project)
+    for _i in range(3):
+        _seed(log, text=f"port item {_i}", key=f"ce{_i}",
+              entity=f"fact:ce{_i}")
+    _page1 = _recall_raw(log, query={"text": "port"},
+                         budget={"max_tokens": 2000, "max_items": 1})
+    assert _page1["cursor"]
+    _secret = log.conn.execute(
+        "SELECT value FROM meta WHERE key='cursor_secret'").fetchone()[0]
+    _decoded = decode_cursor(_secret, _page1["cursor"])
+    _epoch = int(datetime(2026, 12, 25, tzinfo=timezone.utc).timestamp())
+    _eq = encode_cursor(_secret, {**_decoded, "exp": _epoch})
+    _page2 = _recall_raw(log, idempotency_key="wp4-recall-ce2",
+                         query={"text": "port"}, cursor=_eq,
+                         budget={"max_tokens": 2000, "max_items": 1})
+    assert len(_page2["items"]) == 1
+    _past = encode_cursor(_secret, {**_decoded, "exp": _epoch - 1})
+    with _pt.raises(WisdomError) as _ei:
+        _recall_raw(log, idempotency_key="wp4-recall-ce3",
+                    query={"text": "port"}, cursor=_past,
+                    budget={"max_tokens": 2000, "max_items": 1})
+    assert _ei.value.code == "WISDOM_E_CURSOR"
+    log.close()

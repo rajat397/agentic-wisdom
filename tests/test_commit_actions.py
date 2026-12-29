@@ -542,3 +542,88 @@ def test_wisdom_gate_w6_system_target_promotes(project):
     assert receipt["committed"] \
         and receipt["committed"][0]["rung"] == "wisdom", receipt
     log.close()
+
+
+def test_owner_empty_string_rejected(project):
+    """owner="" is no owner at promote and resolve legs (R211 F5a).
+
+    `is None` mutant would fall through to W1/resolve-load instead."""
+    log = TxLog.open(project)
+    target = _seed(log)
+    receipt = commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "ownempty-promote",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1.18.35"},
+        "action": "promote", "targets": [target], "target_rung": "wisdom",
+        "owner": "", "rationale": "test",
+    }, now=NOW)
+    assert receipt["denied"][0]["code"] == "WISDOM_E_OWNER_REQUIRED"
+    with pytest.raises(WisdomError) as ei:
+        commit(log, {
+            "protocol_version": "0.1", "idempotency_key": "ownempty-resolve",
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1.18.35"},
+            "action": "resolve_conflict", "targets": [target],
+            "supersedes": [target], "owner": "", "rationale": "test",
+        }, now=NOW)
+    assert ei.value.code == "WISDOM_E_OWNER_REQUIRED"
+    log.close()
+
+
+def test_always_tier_delivers_system_wisdom(project):
+    """System-eff wisdom item delivered on always tier (R211 F5b).
+
+    Rung is per-entity, so the user reassert copy also carries rung
+    wisdom; attribution is via effective_trust == system on the item."""
+    log = TxLog.open(project)
+    _valid_to = "2099-01-01T00:00:00Z"
+    target = _seed(log, channel="system_prompt", key="alwsys1",
+                   source_ref=None)
+    # _seed lacks valid_to; stamp via checkpoint is unnecessary: target
+    # carries no valid_to (never validity-expired). W1 deliveries:
+    for _si, _sess in enumerate(("session:a", "session:b")):
+        recall(log, {
+            "protocol_version": "0.1",
+            "idempotency_key": f"del-alwsys-{_si}",
+            "project_id": "project:test", "session_id": _sess,
+            "harness": {"id": "opencode", "version": "1.18.35"},
+            "query": {"text": "port"}, "tier": "on_demand",
+            "budget": {"max_tokens": 500, "max_items": 10},
+        }, now=NOW)
+    _corr = _seed(log, text="the port is 8081", key="alwsyscorr")
+    from wisdom.ops import forget as _forget2
+
+    _forget2(log, {
+        "protocol_version": "0.1", "idempotency_key": "alwsys-retire",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1.18.35"},
+        "mode": "expire", "selectors": {"datom_ids": [_corr]},
+        "reason_code": "user_request",
+        "authorization": {"principal": "user:rajat", "role": "owner"},
+    }, now=NOW)
+    _re = _seed(log, text="the port is 8080", key="alwsysre",
+                session="session:other")
+    receipt = _promote_wisdom(log, target, "alwsys-commit", NOW)
+    assert receipt["committed"] \
+        and receipt["committed"][0]["rung"] == "wisdom", receipt
+    # Retire the user reassert copy: identical text + higher trust weight
+    # would otherwise outrank and dedupe the system item at recall.
+    _forget2(log, {
+        "protocol_version": "0.1", "idempotency_key": "alwsys-retire-re",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1.18.35"},
+        "mode": "expire", "selectors": {"datom_ids": [_re]},
+        "reason_code": "user_request",
+        "authorization": {"principal": "user:rajat", "role": "owner"},
+    }, now=NOW)
+    page = recall(log, {
+        "protocol_version": "0.1", "idempotency_key": "alwsys-brief-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1.18.35"},
+        "query": {"text": "port"}, "tier": "always",
+        "budget": {"max_tokens": 500, "max_items": 10},
+    }, now=NOW)
+    assert any(i["text"] == "the port is 8080"
+               and i.get("effective_trust") == "system"
+               for i in page["items"])
+    log.close()
