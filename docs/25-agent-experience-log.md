@@ -2955,3 +2955,7 @@ Re-review of `acb7ef5` (965 tests): R180 verified (install guards precede source
 ## Round 182 (PARTIAL, 0 P0/P1/P2 — 3 P3 pin gaps)
 
 Re-review of `2748997` (968 tests): R181 verified (install FIFO guard + force-FIFO + identical reinstall all discriminating; guard-deletion mutant hangs on FIFO read by trace); three P3 adapter legs unpinned — harness guard (cli:269-271, sole mechanism with free positional; deletion installs the opencode plugin for any harness name rc0), UTF-8-encodable --dest sub-leg (surrogate dest proceeded to copy2/non-UTF8 filename under deletion mutant), absent-dest remove without source (hoisted-load mutant turns damaged-install noop into STORAGE). Fixed same round (pin-only): bogus-harness install/remove rc2 INVALID + dest untouched; surrogate --dest rc2 + nothing created; absent+boom-source remove rc0. Mutants parent-run: harness-guard deletion RED, source-hoist RED, restored GREEN. Full suite: 971 passed.
+
+## Round 183 (PARTIAL, 0 P0/P1/P2 — 1 P3)
+
+Re-review of `1792fef` (971 tests): R182 verified (harness guard, surrogate-dest encode leg, absent-noop ordering all discriminating); one P3 remained — empty `--dest` leg (cli:125 `not args.dest`) was sole-leg unpinned in its --force facet (existing pin non-force remove masked by downstream non-regular guards; deletion mutant degrades force install/remove to STORAGE rc4 via Path(".") unlink). Fixed same round (pin-only): empty-dest --force probes for install+remove (rc2 INVALID_REQUEST); sub-leg-deletion mutant RED parent-run, restored GREEN. Full suite: 972 passed.

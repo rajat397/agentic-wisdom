@@ -681,3 +681,17 @@ def test_adapter_remove_absent_without_source(tmp_path, monkeypatch):
                         "--dest", str(dest)])
     assert rc == 0
     assert not dest.exists()
+
+
+def test_adapter_empty_dest_force_refused(project, tmp_path, capsys):
+    """Empty --dest refused even with --force (R183 F1)."""
+    import json as _json
+
+    import wisdom.cli as _cli_mod
+
+    for _action in ("install", "remove"):
+        rc = _cli_mod.main(["adapter", _action, "opencode",
+                            "--dest", "", "--force"])
+        assert rc == 2
+        assert _json.loads(capsys.readouterr().out)["error"]["code"] == \
+            "WISDOM_E_INVALID_REQUEST"
