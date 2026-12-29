@@ -1577,3 +1577,124 @@ def test_failed_check_at_watermark_bound_included_stale_on_resume(project):
                      budget={"max_tokens": 2000, "max_items": 1})
     assert _page2["items"][0]["freshness"]["state"] == "stale"
     log.close()
+
+
+def test_superseded_fail_check_not_stale(project):
+    """Genuinely superseded fail check mints nothing (R202 F1).
+
+    Companion to the retracted-half pin: deleting the superseded
+    clause of the dead-row exclusion would leave stale."""
+    log = TxLog.open(project)
+    tid = _seed_at(log, "port sourced supchk", "supchk1", "fact:sup1", NOW,
+                   NOW, source_ref="src:sup")
+    commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-commit-sup1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [tid], "target_rung": "belief",
+        "rationale": "test",
+    }, now=NOW)
+    _chk = checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-sup-check-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "source:sup", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:sup", "ok": False}}],
+    }, now=NOW)["accepted"][0]
+    _before = _recall(log, idempotency_key="wp4-recall-sup1")
+    assert _before["items"][0]["freshness"]["state"] == "stale"
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-sup-supersede-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:sup1", "a": "wisdom.supersedes",
+                          "v": [_chk]}],
+    }, now=NOW)
+    _after = _recall(log, idempotency_key="wp4-recall-sup2")
+    assert _after["items"][0]["freshness"]["state"] != "stale"
+    log.close()
+
+
+def test_source_check_parity_single_field_tampers_storage(project):
+    """Single-field column tamper on a fail check: STORAGE (R202 F2).
+
+    Each subcase deletes exactly one parity clause's trigger: e,
+    trust, provenance."""
+    import pytest as _pt
+
+    from wisdom.errors import WisdomError
+
+    for _tag in ("pare", "partrust", "parprov"):
+        _pdir = project / _tag
+        log = TxLog.open(_pdir)
+        tid = _seed_at(log, "port sourced parity", f"parity{_tag}1",
+                       f"fact:{_tag}", NOW, NOW, source_ref=f"src:{_tag}")
+        commit(log, {
+            "protocol_version": "0.1",
+            "idempotency_key": f"wp4-commit-{_tag}",
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1"},
+            "action": "promote", "targets": [tid], "target_rung": "belief",
+            "rationale": "test",
+        }, now=NOW)
+        _chk = checkpoint(log, {
+            "protocol_version": "0.1",
+            "idempotency_key": f"wp4-{_tag}-check-1",
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1"},
+            "boundary": "stop", "channel": "user_message",
+            "observations": [{"e": f"source:{_tag}",
+                              "a": "wisdom.source.check",
+                              "v": {"source_ref": f"src:{_tag}",
+                                    "ok": False}}],
+        }, now=NOW)["accepted"][0]
+        for (tn,) in log.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger'"
+                " AND tbl_name='datom'").fetchall():
+            log.conn.execute(f"DROP TRIGGER {tn}")
+        if _tag == "pare":
+            log.conn.execute(
+                "UPDATE datom SET e='source:other' WHERE id=?", (_chk,))
+        elif _tag == "partrust":
+            log.conn.execute(
+                "UPDATE datom SET trust='assistant' WHERE id=?", (_chk,))
+        else:
+            _prov_text = bytes(log.conn.execute(
+                "SELECT CAST(provenance AS BLOB) FROM datom WHERE id=?",
+                (_chk,)).fetchone()[0]).decode("utf-8")
+            _prov = json.loads(_prov_text)
+            _prov["actor"] = "agent:tampered"
+            log.conn.execute(
+                "UPDATE datom SET provenance=? WHERE id=?",
+                (json.dumps(_prov, sort_keys=True), _chk))
+        log.conn.commit()
+        with _pt.raises(WisdomError) as _ei:
+            _recall(log, idempotency_key=f"wp4-recall-{_tag}1")
+        assert _ei.value.code == "WISDOM_E_STORAGE", _tag
+        log.close()
+
+
+def test_malformed_source_check_shapes_ignored(project):
+    """Non-dict v / non-str source_ref / missing ok: ignored, no crash
+    (R202 F3). Each shape is genuine checkpoint input."""
+    for _tag, _v in (("tgnondict", "x"),
+                     ("tglistref", {"source_ref": ["src:tg"], "ok": True}),
+                     ("tgnook", {"source_ref": "src:tg"})):
+        _pdir = project / _tag
+        log = TxLog.open(_pdir)
+        _seed_at(log, "port sourced malformed", f"mal{_tag}1", f"fact:{_tag}",
+                 NOW, NOW, source_ref="src:tg")
+        checkpoint(log, {
+            "protocol_version": "0.1",
+            "idempotency_key": f"wp4-{_tag}-check-1",
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1"},
+            "boundary": "stop", "channel": "user_message",
+            "observations": [{"e": "source:tg", "a": "wisdom.source.check",
+                              "v": _v}],
+        }, now=NOW)
+        item = _recall(log, idempotency_key=f"wp4-recall-{_tag}1")["items"][0]
+        assert item["freshness"]["state"] == "unverified", _tag
+        log.close()
