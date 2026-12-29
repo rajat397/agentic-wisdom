@@ -1880,3 +1880,42 @@ def test_legacy_fail_check_epoch_fallback_fresh(project):
     item = _recall(log, idempotency_key="wp4-recall-leg1")["items"][0]
     assert item["freshness"]["state"] == "fresh"
     log.close()
+
+
+def test_same_source_corroborator_does_not_advance_corr_map(project):
+    """Same-source/same-harness dup does not count in leg (a) (R205 F1).
+
+    Independence conjunct deletion would advance corr to Jan-5."""
+    from wisdom.ops import _corroboration_map, effective_trusts
+
+    log = TxLog.open(project)
+    old = "2026-01-01T00:00:00.000000Z"
+    _new = "2026-01-05T00:00:00.000000Z"
+    tid = _seed_at(log, "port samesrc fact", "samesrc1", "fact:samesrc",
+                   NOW, old)
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-samesrc-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "source_ref": "src:candidate",
+        "observations": [{"e": "fact:samesrc", "a": "wisdom.fact.claim",
+                          "v": "port samesrc fact"}],
+    }, now=_new)
+    cand_seq, cand_tt = log.conn.execute(
+        "SELECT d.tx_seq, t.tx_time FROM datom d JOIN tx t"
+        " ON t.tx_seq = d.tx_seq WHERE d.id = ?", (tid,)).fetchone()
+    cand = {"did": tid,
+            "content": {"e": "fact:samesrc", "a": "wisdom.fact.claim",
+                        "v": "port samesrc fact"},
+            "provenance": {"source_ref": "src:candidate",
+                           "harness_id": "opencode",
+                           "channel": "user_message",
+                           "session_id": "session:test",
+                           "actor": "agent:test"},
+            "tx_seq": cand_seq}
+    corr, _ = _corroboration_map(log, [cand], effective_trusts(log),
+                                 set(), set(), None, None,
+                                 {cand_seq: cand_tt})
+    assert corr[tid] == old
+    log.close()
