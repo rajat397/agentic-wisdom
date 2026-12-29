@@ -1003,8 +1003,26 @@ def _source_checks(log, eff, retracted, superseded, as_of_seq, watermark):
             " CAST(t.tx_time AS BLOB), d.tx_seq, CAST(d.content AS BLOB),"
             " CAST(d.e AS BLOB), CAST(d.a AS BLOB), CAST(d.op AS BLOB),"
             " CAST(d.provenance AS BLOB) FROM datom d"
-            " JOIN tx t ON t.tx_seq = d.tx_seq"
-            " WHERE d.a='wisdom.source.check' AND d.op='assert'"):
+            " LEFT JOIN tx t ON t.tx_seq = d.tx_seq"
+            " WHERE d.op='assert'"):
+        # Content-marker scan (R197 F1): a column-a flip must surface the
+        # row to parity STORAGE, never evade the failed-set downstream.
+        # Stored "a" is plaintext JSON (only v is enc-wrapped), so the
+        # marker filter is a shallow parse — no per-row decrypt.
+        try:
+            _raw_a = json.loads(
+                bytes(_ccont_b).decode("utf-8"),
+                parse_constant=reject_nonfinite_constant,
+                parse_float=strict_float).get("a")
+        except Exception:
+            continue
+        if _raw_a != "wisdom.source.check" \
+                and _decode_text(_ca2, "attribute") != "wisdom.source.check":
+            continue
+        _ccont = log.plain_content(_ccont_b, _cid, _vtext3)
+        if type(_cseq) is not int:
+            raise WisdomError(
+                STORAGE, "source-check tx_seq storage class")
         if as_of_seq is not None and _cseq > as_of_seq:
             continue
         if watermark is not None and _cseq > watermark:
@@ -1012,7 +1030,6 @@ def _source_checks(log, eff, retracted, superseded, as_of_seq, watermark):
         _ctrust = _decode_text(_ctrust, "trust")
         _tt3 = _decode_text(_tt3, "tx_time")
         log._envelope_tx_time(_cseq)
-        _ccont = log.plain_content(_ccont_b, _cid, _vtext3)
         log.verify_datom_identity(_cid, _ccont, _vtext3)
         _cprov = _loads_obj(_cprov2, "provenance")
         if _ccont.get("e") != _decode_text(_ce2, "entity") \

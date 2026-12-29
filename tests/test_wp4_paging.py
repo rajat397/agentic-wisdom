@@ -1197,3 +1197,40 @@ def test_failed_check_ordinal_tamper_still_stale(project):
     item = _recall(log, idempotency_key="wp4-recall-tie2")["items"][0]
     assert item["freshness"]["state"] == "stale"
     log.close()
+
+
+def test_failed_check_column_flip_still_stale_or_storage(project):
+    """Flipped check column a surfaces row -> STORAGE, never evades (R197 F1)."""
+    import pytest as _pt
+
+    from wisdom.errors import WisdomError
+
+    log = TxLog.open(project)
+    tid = _seed_at(log, "port sourced evade", "evd1", "fact:evd", NOW, NOW,
+                   source_ref="src:evd")
+    commit(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-commit-evd",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "action": "promote", "targets": [tid], "target_rung": "belief",
+        "rationale": "test",
+    }, now=NOW)
+    _chk = checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp4-evd-check-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "source:evd", "a": "wisdom.source.check",
+                          "v": {"source_ref": "src:evd", "ok": False}}],
+    }, now=NOW)["accepted"][0]
+    for (tn,) in log.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+            " AND tbl_name='datom'").fetchall():
+        log.conn.execute(f"DROP TRIGGER {tn}")
+    log.conn.execute(
+        "UPDATE datom SET a='wisdom.fact.claim' WHERE id=?", (_chk,))
+    log.conn.commit()
+    with _pt.raises(WisdomError) as _ei:
+        _recall(log, idempotency_key="wp4-recall-evd1")
+    assert _ei.value.code == "WISDOM_E_STORAGE"
+    log.close()
