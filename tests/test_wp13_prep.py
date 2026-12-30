@@ -13101,6 +13101,9 @@ def test_conformance_nul_byte_test_file(tmp_path):
     _ok, _problems = verify_registry(root)
     assert _ok is False
     assert any("unreadable test file" in _p for _p in _problems)
+    # Mixed spec-discrepancy + unreadable: suppression fires, no spam.
+    assert any("suppressed" in _p for _p in _problems)
+    assert not any("missing" in _p for _p in _problems)
 
 
 def test_conformance_ast_memoryerror_problems(tmp_path, monkeypatch):
