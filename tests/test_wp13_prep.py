@@ -14575,3 +14575,48 @@ def test_keys_dir_symlink_refused(project, tmp_path):
     _keys.symlink_to(_else, target_is_directory=True)
     with pytest.raises(ValueError):
         load_or_create_master(str(project))
+
+
+def test_keys_nonce15_forge_rejected():
+    """15-byte-nonce wrapper, correctly tagged: rejected (R231 F2)."""
+    import base64 as _b64
+    import hashlib as _hl
+    import hmac as _hmac
+
+    import pytest
+
+    from wisdom.keys import _stream, _subkeys, _xor, decrypt_value
+
+    _dek = bytes(range(32))
+    _master = bytes(range(32, 64))
+    _nonce = bytes(range(15))
+    _wrap = bytes(range(16))
+    _enc_key, _mac_key = _subkeys(_dek)
+    _pt = b"forged-plaintext"
+    _ct = _xor(_pt, _stream(_enc_key, _nonce, len(_pt)))
+    _tag = _hmac.new(_mac_key, b"ctx" + _nonce + _ct, _hl.sha256).digest()[:16]
+    _wrapper = {"n": _b64.b64encode(_nonce).decode("ascii"),
+                "c": _b64.b64encode(_ct).decode("ascii"),
+                "t": _b64.b64encode(_tag).decode("ascii")}
+    _wrapped = _b64.b64encode(
+        _wrap + _xor(_dek, _stream(_master, _wrap, 32))).decode("ascii")
+    with pytest.raises(ValueError):
+        decrypt_value(_master, _wrapped, _wrapper, context=b"ctx")
+
+
+def test_master_key_33_bytes_rejected(project):
+    """66-hex-char (33-byte) master file: ValueError (R231 F2)."""
+    import os as _os
+
+    import pytest
+
+    from wisdom.keys import load_or_create_master
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+    _mk = project / ".wisdom" / "keys" / "master.key"
+    _mk.write_text("ab" * 33 + "\n")
+    _os.chmod(_mk, 0o600)
+    with pytest.raises(ValueError):
+        load_or_create_master(str(project))

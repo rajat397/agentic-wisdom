@@ -235,3 +235,27 @@ def test_session_start_empty_text_item_not_false_empty(project):
     assert r.returncode == 0
     assert "[wisdom brief]" in r.stdout
     assert "memory empty" not in r.stdout
+
+
+def test_post_tool_use_falsy_values_checkpointed(project):
+    """Falsy-but-present tool_response values checkpoint; "" placeholder
+    still falls through (R231 F8)."""
+    for _tag, _doc_extra, _expect in (
+            ("zero", {"tool_response": 0}, "0"),
+            ("false", {"tool_response": False}, "false"),
+            ("empty_then_real", {"tool_response": "",
+                                  "tool_output": "real output"},
+             "real output"),
+            ("zero_precedence", {"tool_response": 0,
+                                  "tool_output": "other output"}, "0")):
+        _pdir = project / _tag
+        log = _seed(_pdir)
+        r = _run("PostToolUse", {"cwd": str(_pdir), "session_id": "s1",
+                                 **_doc_extra})
+        assert r.returncode == 0 and r.stdout == "", _tag
+        _row = log.conn.execute(
+            "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB)"
+            " FROM datom WHERE a='wisdom.tool.output'").fetchone()
+        assert _row is not None, _tag
+        assert log.plain_content(_row[1], _row[0], _row[2])["v"] == _expect, _tag
+        log.close()

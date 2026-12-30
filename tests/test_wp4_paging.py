@@ -2215,3 +2215,22 @@ def test_freshness_age_seconds_negative_floor():
                      tx_time="2026-01-01T00:00:00.500000Z", ttl_days=7,
                      last_corroboration="2026-01-01T00:00:00.500000Z")
     assert f["age_seconds"] == -1
+
+
+def test_authority_precedence_joints():
+    """conflicted>untrusted and revoked>conflicted (R231 F3)."""
+    assert authority_for("untrusted", "fresh", rung="belief",
+                         conflicted=True) == {
+        "verdict": "deny", "reason_codes": ["conflicted"],
+        "may_rely": False}
+    assert authority_for("user", "fresh", rung="belief", conflicted=True,
+                         revoked=True) == {
+        "verdict": "deny", "reason_codes": ["revoked"], "may_rely": False}
+
+
+def test_freshness_unverified_outranks_unknown():
+    """Sourced item is unverified even when unknown leg applies (R231 F4)."""
+    _f1 = freshness_of("2027-01-01T00:00:00Z", None, NOW, source_ref="src:x")
+    assert _f1["state"] == "unverified"
+    _f2 = freshness_of(None, None, NOW, source_ref="src:x", ttl_days=None)
+    assert _f2["state"] == "unverified"

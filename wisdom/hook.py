@@ -128,7 +128,11 @@ def handle(harness, event, doc, now=None):
     pid = log.get_meta("project_id") or f"project:{root.name or 'local'}"
     try:
         if event == "PostToolUse":
-            raw = doc.get("tool_response") or doc.get("tool_output") or doc.get("response")
+            raw = None
+            for _k in ("tool_response", "tool_output", "response"):
+                if doc.get(_k) not in (None, ""):
+                    raw = doc.get(_k)
+                    break
             try:
                 if isinstance(raw, str):
                     text = raw.strip()

@@ -207,3 +207,22 @@ def test_plain_v_cache_revalidation_blob_key(project):
     log.conn.commit()
     assert log.plain_content(_row[0], _did, _row[1])["v"] == "one"
     log.close()
+
+
+def test_verify_chain_detects_prev_tx_column_tamper(project):
+    """prev_tx column-only tamper (envelope/digest intact): chain
+    verification fails at tx 2 (R231 F5)."""
+    import sqlite3
+
+    log = TxLog.open(project)
+    log.append(op="checkpoint", writer_session_id="s1", datoms=[_datom("one")], now=FIXED_NOW)
+    log.append(op="checkpoint", writer_session_id="s1", datoms=[_datom("two")], now=FIXED_NOW)
+    db_path = log.db_path
+    log.close()
+    raw = sqlite3.connect(db_path)
+    raw.execute("DROP TRIGGER tx_no_update")
+    raw.execute("UPDATE tx SET prev_tx = ? WHERE tx_seq = 2",
+                ("sha256:" + "0" * 64,))
+    raw.commit()
+    raw.close()
+    assert TxLog.open(project).verify_chain() == 2

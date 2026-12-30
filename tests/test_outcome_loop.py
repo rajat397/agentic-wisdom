@@ -370,3 +370,24 @@ def test_record_outcome_blob_session_datom_counts(project):
     out = record_outcome(log, "session:test", [tid], decision_id, "changed")
     assert out["updated"] == 1
     log.close()
+
+
+def test_measure_verdicts_by_reason_exact(project):
+    """verdicts_by_reason exact counter incl. split + empty-skip (R231 F6)."""
+    log = TxLog.open(project)
+    _cols = ("datom_id", "session_id", "tier", "tokens", "tx_head",
+             "delivered_at", "exposed", "decision_id", "outcome",
+             "page_id", "verdict", "reason_codes", "freshness_state")
+    for _did, _verdict, _codes in (
+            ("d-rely", "rely", ""),
+            ("d-stale", "caution", "stale"),
+            ("d-multi", "caution", "stale,expired")):
+        log.conn.execute(
+            f"INSERT INTO delivery_audit ({', '.join(_cols)})"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (_did, "s1", "on_demand", 10, "h", "2026-01-01T00:00:00Z",
+             1, None, None, None, _verdict, _codes, "fresh"))
+    log.conn.commit()
+    m = measure(log)
+    assert dict(m["verdicts_by_reason"]) == {"stale": 2, "expired": 1}
+    log.close()

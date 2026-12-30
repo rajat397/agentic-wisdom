@@ -65,6 +65,13 @@ def test_mcp_lists_exact_tools_and_resources(client):
     assert by_name["wisdom_recall"]["annotations"]["readOnlyHint"] is True
     assert by_name["wisdom_forget"]["annotations"]["destructiveHint"] is True
     assert by_name["wisdom_checkpoint"]["annotations"]["idempotentHint"] is True
+    # Exact annotation matrix + template shapes (R231 F7).
+    assert by_name["wisdom_checkpoint"]["annotations"] == {"idempotentHint": True}
+    assert by_name["wisdom_recall"]["annotations"] == {"readOnlyHint": True}
+    assert by_name["wisdom_handoff"]["annotations"] == {"idempotentHint": True}
+    assert by_name["wisdom_commit"]["annotations"] == {"idempotentHint": True}
+    assert by_name["wisdom_forget"]["annotations"] == {
+        "destructiveHint": True, "idempotentHint": True}
     for t in tools:
         assert t["inputSchema"]["required"], t["name"]
     templates = client.call("resources/templates/list")["result"]["resourceTemplates"]
@@ -72,6 +79,15 @@ def test_mcp_lists_exact_tools_and_resources(client):
     assert uris == ["wisdom://{project}/brief", "wisdom://{project}/datom/{id}",
                     "wisdom://{project}/blob/{sha256}",
                     "wisdom://{project}/export/{snapshot_id}"]
+    assert [(t["uriTemplate"], t["name"], t["mimeType"]) for t in templates] == [
+        ("wisdom://{project}/brief", "the current always-loaded brief",
+         "text/plain"),
+        ("wisdom://{project}/datom/{id}", "one datom rendered with metadata",
+         "application/json"),
+        ("wisdom://{project}/blob/{sha256}", "exact blob content",
+         "application/octet-stream"),
+        ("wisdom://{project}/export/{snapshot_id}",
+         "a portable export manifest", "application/json")]
 
 
 def test_mcp_error_carries_wisdom_code(client):

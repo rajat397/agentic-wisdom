@@ -363,3 +363,12 @@ def test_portability_fidelity_blob_present_counted(project, tmp_path):
     dst.close()
     env = portability_fidelity(project / "a", project / "b")
     assert env["blob_availability"] == {"present": 1, "missing": 0}, env
+
+
+def test_wilson_interval_exact_values():
+    """Wilson CI exact values at 6dp (R231 F1)."""
+    from wisdom.bench.metrics import wilson_interval
+
+    assert [round(x, 6) for x in wilson_interval(0, 10)] == [0.0, 0.277533]
+    assert [round(x, 6) for x in wilson_interval(1, 4)] == [0.045587, 0.699358]
+    assert [round(x, 6) for x in wilson_interval(1, 1)] == [0.206549, 1.0]
