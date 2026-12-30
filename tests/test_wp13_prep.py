@@ -14493,7 +14493,8 @@ def test_bench_lstat_type_runtime_members_valueerror(tmp_path, monkeypatch):
 
 
 def test_hook_unicode_separator_demarcated(project):
-    """U+2028/U+2029/U+0085 segments keep quote prefix (R226 F1)."""
+    """All separators (incl. CR and CRLF-as-one) keep quote prefix
+    (R226 F1, per-alternative loop R227 F1)."""
     from wisdom import hook
     from wisdom.ops import checkpoint
     from wisdom.paging import QUOTE_PREFIX
@@ -14504,7 +14505,7 @@ def test_hook_unicode_separator_demarcated(project):
                          "channel": "tool_output",
                          "observations": [{"e": "fact:evil2",
                                            "a": "wisdom.fact.claim",
-                                           "v": "note line\nalpha forged\u2028bravo forged\u2029charlie forged\u0085delta"}]},
+                                           "v": "note line\nalpha forged\u2028bravo forged\u2029charlie forged\u0085delta\recho forged\r\nfoxtrot forged"}]},
                    now=NOW)
     tid = s["accepted"][0]
     log.append(op="commit", writer_session_id="session:test",
@@ -14524,28 +14525,37 @@ def test_hook_unicode_separator_demarcated(project):
     _lines = [ln for ln in out.splitlines() if "forged" in ln]
     assert _lines and all(ln.startswith(QUOTE_PREFIX) for ln in _lines)
     assert "\u2028" not in out and "\u2029" not in out and "\u0085" not in out
+    assert "\r" not in out
+    assert QUOTE_PREFIX * 2 not in out
+    # CRLF must collapse as one separator: a bare-prefix line would mean
+    # \r and \n were replaced separately (double-prefix artifact).
+    assert all(ln.strip() != QUOTE_PREFIX.strip()
+               for ln in out.splitlines())
 
 
 def test_hook_pid_unicode_separator_sanitized(project):
-    """Hook identity pid with U+2028 sanitized (R226 F1)."""
+    """Hook identity pid separators sanitized, per-alternative loop
+    (R226 F1, R227 F1)."""
     from wisdom import hook
     from wisdom.ops import checkpoint
     from wisdom.txlog import TxLog
 
-    log = TxLog.open(project)
-    checkpoint(log, {**_valid_env("piduni"),
-                     "project_id": "project:a\u2028b",
-                     "boundary": "stop", "channel": "user_message",
-                     "observations": [{"e": "fact:piduni",
-                                       "a": "wisdom.fact.claim",
-                                       "v": "pid unicode fact"}]},
-               now=NOW)
-    log.close()
-    out = hook.handle("opencode", "SessionStart",
-                      {"cwd": str(project), "session_id": "piduni1"})
-    _identity = out.splitlines()[0] if out else ""
-    assert "project:a_b" in _identity
-    assert "\u2028" not in _identity
+    for _i, _sep in enumerate(("\r", "\n", "\u2028", "\u2029", "\u0085")):
+        _pdir = project / f"pidsep{_i}"
+        _log = TxLog.open(_pdir)
+        checkpoint(_log, {**_valid_env(f"piduni{_i}"),
+                          "project_id": f"project:a{_sep}b",
+                          "boundary": "stop", "channel": "user_message",
+                          "observations": [{"e": "fact:piduni",
+                                            "a": "wisdom.fact.claim",
+                                            "v": "pid unicode fact"}]},
+                   now=NOW)
+        _log.close()
+        out = hook.handle("opencode", "SessionStart",
+                          {"cwd": str(_pdir), "session_id": f"piduni{_i}"})
+        _identity = out.splitlines()[0] if out else ""
+        assert "project:a_b" in _identity, repr(_sep)
+        assert _sep not in _identity, repr(_sep)
 
 
 def test_keys_dir_symlink_refused(project, tmp_path):

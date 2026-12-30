@@ -409,19 +409,21 @@ def test_mcp_demarcate_all_separators_unit():
 
 
 def test_mcp_brief_pid_unicode_separator_sanitized(project):
-    """Pid with U+2028 sanitized in brief identity line (R226 F1)."""
+    """Pid separators sanitized in brief identity line (R226 F1,
+    per-alternative loop R227 F1)."""
     from urllib.parse import quote
 
     from wisdom.mcp_server import _read_resource
     from wisdom.ops import checkpoint
 
-    log = TxLog.open(project)
-    checkpoint(log, {**REQ, "idempotency_key": "mcp-piduni-1",
-                     "project_id": "project:a\u2028b"}, now=NOW)
-    _pid = "project:a\u2028b"
-    _uri = f"wisdom://{quote(_pid, safe=':')}/brief"
-    _out = _read_resource(log, _uri)
-    _identity = _out["text"].splitlines()[0]
-    assert "project:a_b" in _identity
-    assert "\u2028" not in _identity
-    log.close()
+    for _i, _sep in enumerate(("\r", "\n", "\u2028", "\u2029", "\u0085")):
+        _log = TxLog.open(project / f"pidsep{_i}")
+        _pid = f"project:a{_sep}b"
+        checkpoint(_log, {**REQ, "idempotency_key": f"mcp-piduni-{_i}",
+                          "project_id": _pid}, now=NOW)
+        _uri = f"wisdom://{quote(_pid, safe=':')}/brief"
+        _out = _read_resource(_log, _uri)
+        _identity = _out["text"].splitlines()[0]
+        assert "project:a_b" in _identity, repr(_sep)
+        assert _sep not in _identity, repr(_sep)
+        _log.close()
