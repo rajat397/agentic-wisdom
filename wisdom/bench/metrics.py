@@ -320,8 +320,12 @@ def portability_fidelity(dir_a, dir_b):
             refs |= _blob_refs(_pcont)
         blob_dir = Path(dir_b) / ".wisdom" / "blobs" / "sha256"
         def _blob_exists(_h):
+            import stat as _stat
+
             try:
-                return (blob_dir / _h).exists()
+                return _stat.S_ISREG((blob_dir / _h).lstat().st_mode)
+            except FileNotFoundError:
+                return False
             except OSError as _err:
                 raise ValueError(f"blob stat failed: {_err}") from _err
 

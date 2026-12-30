@@ -198,3 +198,102 @@ def test_portability_fidelity_blob_availability_positions(project, tmp_path):
         (project / "b" / ".wisdom" / "blobs" / "sha256" / _h).unlink()
     env = portability_fidelity(project / "a", project / "b")
     assert env["blob_availability"] == {"present": 0, "missing": 2}, env
+
+
+def test_portability_fidelity_blob_availability_sub_legs(project, tmp_path):
+    """Availability counts bare/dict-key/list/e-position refs (R222 F1)."""
+    import hashlib
+
+    from wisdom.portability import export_log, import_export
+
+    src = TxLog.open(project / "a")
+    _hs = {tag: hashlib.sha256(f"{tag}-blob".encode()).hexdigest()
+           for tag in ("bare", "key", "list", "ent")}
+    _base = {
+        "protocol_version": "0.1", "project_id": "project:test",
+        "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+    }
+    checkpoint(src, {
+        **_base, "idempotency_key": "wp10-pfsub-001",
+        "observations": [{"e": "fact:pfbare", "a": "wisdom.fact.claim",
+                          "v": _hs["bare"]}],
+    }, now=NOW)
+    checkpoint(src, {
+        **_base, "idempotency_key": "wp10-pfsub-002",
+        "observations": [{"e": "fact:pfkey", "a": "wisdom.fact.claim",
+                          "v": {f"blob:sha256:{_hs['key']}": "x"}}],
+    }, now=NOW)
+    checkpoint(src, {
+        **_base, "idempotency_key": "wp10-pfsub-003",
+        "observations": [{"e": "fact:pflist", "a": "wisdom.fact.claim",
+                          "v": [f"blob:sha256:{_hs['list']}"]}],
+    }, now=NOW)
+    checkpoint(src, {
+        **_base, "idempotency_key": "wp10-pfsub-004",
+        "observations": [{"e": f"blob:sha256:{_hs['ent']}",
+                          "a": "wisdom.fact.claim", "v": "e position fact"}],
+    }, now=NOW)
+    _bdir = project / "a" / ".wisdom" / "blobs" / "sha256"
+    _bdir.mkdir(parents=True, exist_ok=True)
+    for _tag, _h in _hs.items():
+        (_bdir / _h).write_bytes(f"{_tag}-blob".encode())
+    out = tmp_path / "exp"
+    export_log(src, str(out))
+    src.close()
+    dst = TxLog.open(project / "b")
+    import_export(dst, str(out), role="owner", principal="user:rajat",
+                  session="session:imp")
+    dst.close()
+    for _h in _hs.values():
+        (project / "b" / ".wisdom" / "blobs" / "sha256" / _h).unlink()
+    env = portability_fidelity(project / "a", project / "b")
+    assert env["blob_availability"] == {"present": 0, "missing": 4}, env
+
+
+def test_portability_fidelity_blob_availability_nonregular(project, tmp_path):
+    """Non-regular B blob entries (dir/FIFO/symlink) count missing
+    (R222 F2)."""
+    import hashlib
+    import os as _os
+
+    from wisdom.portability import export_log, import_export
+
+    for _tag in ("dir", "fifo", "symlink"):
+        _a = project / _tag / "a"
+        _b = project / _tag / "b"
+        src = TxLog.open(_a)
+        _h = hashlib.sha256(f"nr-{_tag}".encode()).hexdigest()
+        checkpoint(src, {
+            "protocol_version": "0.1",
+            "idempotency_key": f"wp10-pfnr-{_tag}",
+            "project_id": "project:test", "session_id": "session:test",
+            "harness": {"id": "opencode", "version": "1"},
+            "boundary": "stop", "channel": "user_message",
+            "observations": [{"e": "fact:pfnr", "a": "wisdom.fact.claim",
+                              "v": f"blob:sha256:{_h}"}],
+        }, now=NOW)
+        _bdir = _a / ".wisdom" / "blobs" / "sha256"
+        _bdir.mkdir(parents=True, exist_ok=True)
+        (_bdir / _h).write_bytes(f"nr-{_tag}".encode())
+        _out = tmp_path / f"exp-{_tag}"
+        export_log(src, str(_out))
+        src.close()
+        dst = TxLog.open(_b)
+        import_export(dst, str(_out), role="owner", principal="user:rajat",
+                      session="session:imp")
+        dst.close()
+        _bp = _b / ".wisdom" / "blobs" / "sha256" / _h
+        _bp.unlink()
+        if _tag == "dir":
+            _bp.mkdir()
+        elif _tag == "fifo":
+            _os.mkfifo(_bp)
+        else:
+            _target = tmp_path / f"elsewhere-{_tag}"
+            _target.write_bytes(f"nr-{_tag}".encode())
+            _bp.symlink_to(_target)
+        env = portability_fidelity(_a, _b)
+        assert env["blob_availability"] == {"present": 0, "missing": 1}, \
+            (_tag, env)
