@@ -26,7 +26,7 @@ import { createHash } from "node:crypto"
 
 const CLI = process.env.WISDOM_CLI || "wisdom"
 const _timeoutEnv = Number(process.env.WISDOM_TIMEOUT_MS)
-const TIMEOUT_MS = Number.isFinite(_timeoutEnv) && _timeoutEnv > 0 ? _timeoutEnv : 2000
+const TIMEOUT_MS = Number.isInteger(_timeoutEnv) && _timeoutEnv > 0 && _timeoutEnv <= 2147483647 ? _timeoutEnv : 2000
 function logPath(): string | null {
   try {
     const home = os.homedir()

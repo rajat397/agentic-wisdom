@@ -652,3 +652,50 @@ def test_brief_cache_filename_collisions_prime_both(project):
                         (_pdir / ".wisdom" / "briefs").iterdir())
         assert len(_files) == 2, (_tag, _files)
         log.close()
+
+
+def test_brief_cache_filename_branch_and_mode_collisions(project):
+    """Hashed-branch overlap + inject/subagent pairs prime distinctly
+    (R241 F1)."""
+    import hashlib
+
+    from wisdom.hook import handle
+    from wisdom.txlog import TxLog
+
+    def _prime(_pdir, _sess, _agent=None):
+        _doc = {"cwd": str(_pdir), "session_id": _sess}
+        _ev = "UserPromptSubmit"
+        if _agent is not None:
+            _ev = "SubagentStart"
+            _doc["agent_type"] = _agent
+        return handle("claude", _ev, _doc)
+
+    def _files(_pdir):
+        return sorted(p.name for p in
+                      (_pdir / ".wisdom" / "briefs").iterdir())
+
+    # Branch overlap: raw2 is literally _safe("a/b") hashed output.
+    _pdir = project / "branch"
+    log = _seed(_pdir)
+    _h = hashlib.sha256(b"a/b").hexdigest()[:12]
+    _raw2 = f"a_b-{_h}"
+    assert _prime(_pdir, "a/b")
+    assert _prime(_pdir, _raw2)
+    assert len(_files(_pdir)) == 2
+    log.close()
+
+    # Inject vs subagent mode pair.
+    _pdir = project / "modepair"
+    log = _seed(_pdir)
+    assert _prime(_pdir, "a-b")
+    assert _prime(_pdir, "a", "b")
+    assert len(_files(_pdir)) == 2
+    log.close()
+
+    # Subagent partition pair.
+    _pdir = project / "subpart"
+    log = _seed(_pdir)
+    assert _prime(_pdir, "a-b", "c")
+    assert _prime(_pdir, "a", "b-c")
+    assert len(_files(_pdir)) == 2
+    log.close()

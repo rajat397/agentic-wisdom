@@ -342,16 +342,17 @@ def test_verify_registry_mapping_and_overlap_legs(monkeypatch):
     import wisdom.conformance as _conf
 
     _root = Path(__file__).resolve().parents[1]
+    _orig_spec_ids = _conf.spec_ids
     monkeypatch.setattr(_conf, "spec_ids", lambda root: ["C-999999"])
     _ok, _problems = _conf.verify_registry(_root)
     assert not _ok and any("unmapped C-IDs" in _p for _p in _problems)
     monkeypatch.setattr(_conf, "spec_ids", lambda root: [])
     _ok, _problems = _conf.verify_registry(_root)
     assert not _ok and any("unknown C-IDs" in _p for _p in _problems)
-    monkeypatch.setattr(_conf, "spec_ids", _conf.spec_ids.__wrapped__
-                        if hasattr(_conf.spec_ids, "__wrapped__")
-                        else _conf.spec_ids)
+    monkeypatch.setattr(_conf, "spec_ids", _orig_spec_ids)
     _k = next(iter(_conf.PARTIAL))
     monkeypatch.setitem(_conf.SHIPPED, _k, "test_whatever")
     _ok, _problems = _conf.verify_registry(_root)
     assert any("mapped more than once" in _p for _p in _problems)
+    assert not any("unmapped C-IDs" in _p or "unknown C-IDs" in _p
+                   for _p in _problems)

@@ -14649,7 +14649,7 @@ def test_keys_v1_frozen_vector_decrypts():
     _mac_key = _hmac.new(_dek, b"wisdom-mac-v1", _hl.sha256).digest()
     _nonce = bytes(range(16))
     _wrap = bytes(range(16, 32))
-    _pt = b"frozen vector plaintext spanning multiple stream blocks!"
+    _pt = b"frozen vector plaintext spanning multiple stream blocks, counters zero one two!"
     _ct = _xor(_pt, _stream(_enc_key, _nonce, len(_pt)))
     _tag = _hmac.new(_mac_key, b"ctx" + _nonce + _ct,
                      _hl.sha256).digest()[:16]

@@ -181,20 +181,24 @@ def handle(harness, event, doc, now=None):
             is_sub = event == "SubagentStart"
             prompt = doc.get("prompt") or doc.get("description") or ""
 
-            def _safe(_v):
-                _s = str(_v)
-                _enc = re.sub(r"[^A-Za-z0-9._-]", "_", _s)
-                if _enc == _s and len(_enc) <= 64:
-                    return _enc or "unknown"
+            def _brief_name(_parts):
+                _src = "\x00".join(f"{len(p)}:{p}" for p in _parts)
+                if len(_parts) == 1:
+                    _enc0 = re.sub(r"[^A-Za-z0-9._-]", "_", _parts[0])
+                    if _enc0 == _parts[0] and len(_enc0) <= 64 \
+                            and not re.fullmatch(
+                                r".{1,40}-[0-9a-f]{12}", _enc0):
+                        return (_enc0 or "unknown") + ".txt"
+                _enc = re.sub(r"[^A-Za-z0-9._-]", "_", _src)
                 _suffix = hashlib.sha256(
-                    _s.encode("utf-8", "surrogatepass")).hexdigest()[:12]
-                return f"{_enc[:40] or 'unknown'}-{_suffix}"
+                    _src.encode("utf-8", "surrogatepass")).hexdigest()[:12]
+                return f"{_enc[:40] or 'unknown'}-{_suffix}.txt"
 
             if is_sub:
                 _agent = doc.get("agent_id") or doc.get("agent_type") or "sub"
-                _brief_name = f"{_safe(session)}-{_safe(_agent)}.txt"
+                _brief_name = _brief_name(("subagent", session, _agent))
             else:
-                _brief_name = f"{_safe(session)}.txt"
+                _brief_name = _brief_name((session,))
             brief = root / ".wisdom" / "briefs" / _brief_name
             _first = []
             try:
