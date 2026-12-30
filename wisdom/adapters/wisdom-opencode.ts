@@ -108,7 +108,7 @@ function resolvePid(directory: string, sessionID: string): string {
   }
   // Unbound/measure failed: fall back for this call only, never cache it
   // (a later bind must be picked up by the next prime).
-  return `project:${path.basename(directory)}`
+  return `project:${path.basename(directory) || "local"}`
 }
 
 function harness() {
