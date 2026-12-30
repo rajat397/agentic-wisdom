@@ -418,10 +418,81 @@ def test_verify_registry_hollow_swallowed_and_dead(tmp_path, monkeypatch):
         "    try:\n"
         "        assert 1 == 2\n"
         "    except AssertionError:\n"
+        "        assert 1 == 1\n"
+        "\n"
+        "def test_builtins_exception():\n"
+        "    try:\n"
+        "        assert 1 == 2\n"
+        "    except builtins.Exception:\n"
+        "        pass\n"
+        "\n"
+        "def test_tuple_handler():\n"
+        "    try:\n"
+        "        assert 1 == 2\n"
+        "    except (ValueError, AssertionError):\n"
+        "        pass\n"
+        "\n"
+        "def test_base_exception():\n"
+        "    try:\n"
+        "        assert 1 == 2\n"
+        "    except BaseException:\n"
+        "        pass\n"
+        "\n"
+        "def test_bare_except():\n"
+        "    try:\n"
+        "        assert 1 == 2\n"
+        "    except:\n"
+        "        pass\n"
+        "\n"
+        "def test_if_zero():\n"
+        "    if 0:\n"
+        "        assert 1 == 2\n"
+        "\n"
+        "def test_while_empty():\n"
+        "    while \"\":\n"
+        "        assert 1 == 2\n"
+        "\n"
+        "def test_orelse_after_catch():\n"
+        "    try:\n"
+        "        pass\n"
+        "    except AssertionError:\n"
+        "        pass\n"
+        "    else:\n"
+        "        assert 1 == 1\n"
+        "\n"
+        "def test_finally_after_catch():\n"
+        "    try:\n"
+        "        pass\n"
+        "    except AssertionError:\n"
+        "        pass\n"
+        "    finally:\n"
+        "        assert 1 == 1\n"
+        "\n"
+        "def test_if_true_else():\n"
+        "    if True:\n"
+        "        pass\n"
+        "    else:\n"
+        "        assert 1 == 1\n"
+        "\n"
+        "def test_while_true_else():\n"
+        "    while True:\n"
+        "        pass\n"
+        "    else:\n"
+        "        assert 1 == 1\n"
+        "\n"
+        "def test_if_true_body():\n"
+        "    if True:\n"
+        "        assert 1 == 1\n"
+        "\n"
+        "def test_while_true_body():\n"
+        "    while True:\n"
         "        assert 1 == 1\n")
     _orig_spec_ids = _conf.spec_ids
     _spec = ["C-990001", "C-990002", "C-990003", "C-990004", "C-990005",
-             "C-990006", "C-990007", "C-990008", "C-990009", "C-990010"]
+             "C-990006", "C-990007", "C-990008", "C-990009", "C-990010",
+             "C-990011", "C-990012", "C-990013", "C-990014", "C-990015",
+             "C-990016", "C-990017", "C-990018", "C-990019", "C-990021",
+             "C-990022", "C-990023"]
     monkeypatch.setattr(_conf, "spec_ids", lambda root: _spec)
     monkeypatch.setitem(_conf.SHIPPED, "C-990001", "test_swallowed")
     monkeypatch.setitem(_conf.SHIPPED, "C-990002", "test_dead")
@@ -433,6 +504,18 @@ def test_verify_registry_hollow_swallowed_and_dead(tmp_path, monkeypatch):
     monkeypatch.setitem(_conf.SHIPPED, "C-990008", "test_finally_assert")
     monkeypatch.setitem(_conf.SHIPPED, "C-990009", "test_if_false_else")
     monkeypatch.setitem(_conf.SHIPPED, "C-990010", "test_handler_after_swallow")
+    monkeypatch.setitem(_conf.SHIPPED, "C-990011", "test_builtins_exception")
+    monkeypatch.setitem(_conf.SHIPPED, "C-990012", "test_tuple_handler")
+    monkeypatch.setitem(_conf.SHIPPED, "C-990013", "test_base_exception")
+    monkeypatch.setitem(_conf.SHIPPED, "C-990014", "test_bare_except")
+    monkeypatch.setitem(_conf.SHIPPED, "C-990015", "test_if_zero")
+    monkeypatch.setitem(_conf.SHIPPED, "C-990016", "test_while_empty")
+    monkeypatch.setitem(_conf.SHIPPED, "C-990017", "test_orelse_after_catch")
+    monkeypatch.setitem(_conf.SHIPPED, "C-990018", "test_finally_after_catch")
+    monkeypatch.setitem(_conf.SHIPPED, "C-990019", "test_if_true_else")
+    monkeypatch.setitem(_conf.SHIPPED, "C-990021", "test_while_true_else")
+    monkeypatch.setitem(_conf.SHIPPED, "C-990022", "test_if_true_body")
+    monkeypatch.setitem(_conf.SHIPPED, "C-990023", "test_while_true_body")
     _ok, _problems = _conf.verify_registry(tmp_path)
     assert any("hollow test test_swallowed" in _p for _p in _problems)
     assert any("hollow test test_dead" in _p for _p in _problems)
@@ -444,6 +527,21 @@ def test_verify_registry_hollow_swallowed_and_dead(tmp_path, monkeypatch):
     assert not any("hollow test test_finally_assert" in _p for _p in _problems)
     assert not any("hollow test test_if_false_else" in _p for _p in _problems)
     assert not any("hollow test test_handler_after_swallow" in _p
+                   for _p in _problems)
+    assert any("hollow test test_builtins_exception" in _p for _p in _problems)
+    assert any("hollow test test_tuple_handler" in _p for _p in _problems)
+    assert any("hollow test test_base_exception" in _p for _p in _problems)
+    assert any("hollow test test_bare_except" in _p for _p in _problems)
+    assert any("hollow test test_if_zero" in _p for _p in _problems)
+    assert any("hollow test test_while_empty" in _p for _p in _problems)
+    assert not any("hollow test test_orelse_after_catch" in _p
+                   for _p in _problems)
+    assert not any("hollow test test_finally_after_catch" in _p
+                   for _p in _problems)
+    assert any("hollow test test_if_true_else" in _p for _p in _problems)
+    assert any("hollow test test_while_true_else" in _p for _p in _problems)
+    assert not any("hollow test test_if_true_body" in _p for _p in _problems)
+    assert not any("hollow test test_while_true_body" in _p
                    for _p in _problems)
     assert _orig_spec_ids is not None
 

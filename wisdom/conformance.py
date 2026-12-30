@@ -238,9 +238,9 @@ def _mapped_integrity_problems(tests_dir, mapped_names):
                     _stack.extend((_c, _swallowed) for _c in _n.finalbody)
                     continue
                 if isinstance(_n, (_ast.If, _ast.While)) \
-                        and isinstance(_n.test, _ast.Constant) \
-                        and not _n.test.value:
-                    _stack.extend((_c, _swallowed) for _c in _n.orelse)
+                        and isinstance(_n.test, _ast.Constant):
+                    _live = _n.orelse if not _n.test.value else _n.body
+                    _stack.extend((_c, _swallowed) for _c in _live)
                     continue
                 _stack.extend((_c, _swallowed)
                               for _c in _ast.iter_child_nodes(_n))

@@ -445,6 +445,10 @@ def test_legacy_shaped_value_vhash_backfilled_on_open(project):
     (vh,) = log2.conn.execute(
         "SELECT v_hash FROM datom WHERE id = ?", (_shaped,)).fetchone()
     assert vh
+    import hashlib as _hl3
+
+    assert vh == _hl3.sha256(
+        canonical_bytes({"shredded": True, "doc": "x"})).hexdigest()
     (vh2,) = log2.conn.execute(
         "SELECT v_hash FROM datom WHERE id = ?", (_dead,)).fetchone()
     assert vh2 is None
