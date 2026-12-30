@@ -195,6 +195,11 @@ def handle(harness, event, doc, now=None):
                 return f"{_enc[:40] or 'unknown'}-{_suffix}.txt"
 
             if is_sub:
+                for _ak in ("agent_id", "agent_type"):
+                    if doc.get(_ak) is not None \
+                            and not isinstance(doc.get(_ak), str):
+                        raise WisdomError(
+                            INVALID_REQUEST, f"{_ak} must be a string")
                 _agent = doc.get("agent_id") or doc.get("agent_type") or "sub"
                 _brief_name = _brief_name(("subagent", session, _agent))
             else:

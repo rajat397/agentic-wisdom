@@ -692,10 +692,42 @@ def test_brief_cache_filename_branch_and_mode_collisions(project):
     assert len(_files(_pdir)) == 2
     log.close()
 
+    # Current-codomain overlap: raw2 is literally the current hashed
+    # stem for "a/b" (src "3:a/b" -> enc "3_a_b-<hash12>") (R242 F2).
+    _pdir = project / "codomain"
+    log = _seed(_pdir)
+    _h2 = hashlib.sha256(b"3:a/b").hexdigest()[:12]
+    _raw2 = f"3_a_b-{_h2}"
+    assert _prime(_pdir, "a/b")
+    assert _prime(_pdir, _raw2)
+    assert len(_files(_pdir)) == 2
+    log.close()
+
     # Subagent partition pair.
     _pdir = project / "subpart"
     log = _seed(_pdir)
     assert _prime(_pdir, "a-b", "c")
     assert _prime(_pdir, "a", "b-c")
     assert len(_files(_pdir)) == 2
+    log.close()
+
+
+def test_subagent_nonstr_agent_typed_reject(project):
+    """Non-string agent_id/agent_type: typed INVALID (R242 F1)."""
+    import pytest
+
+    from wisdom import hook
+    from wisdom.errors import WisdomError
+
+    log = _seed(project)
+    for _extra in ({"agent_id": 123}, {"agent_type": True},
+                   {"agent_id": 1.5}):
+        with pytest.raises(WisdomError) as _ei:
+            hook.handle("claude", "SubagentStart",
+                        {"cwd": str(project), "session_id": "s1", **_extra})
+        assert _ei.value.code == "WISDOM_E_INVALID_REQUEST", _extra
+    _out = hook.handle("claude", "SubagentStart",
+                       {"cwd": str(project), "session_id": "s1",
+                        "agent_id": "worker"})
+    assert _out.startswith("[wisdom brief]")
     log.close()
