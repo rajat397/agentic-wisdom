@@ -442,14 +442,14 @@ def test_ts_adapter_argv_accepted_by_cli_parsers():
         "whole": _hl.sha256(_norm(_src).encode()).hexdigest(),
     } == {
         "demarcate": "be30f9ecdf111c1c633830a28ae253a8a129032bf71ce34efc88f62b30e08eda",
-        "call": "24e8756e42efcacc58e1e189fd02a5b00fdfa6b00af43c9602bd37037555b845",
+        "call": "20c4f1d7f881a68a217c123a5845902ba1fc1ff198524c2ff4f2289c27a46039",
         "recordExposure": "b94201c93d56a2129f21967a7968e676df672f4fb5b3729850753f6e367cd07e",
-        "primeBrief": "d5040086470530d60958e1c9a234d65d11452ca5f0bb98ef3fa03545f28cf874",
+        "primeBrief": "58aea49e5bfe32769abdd5a77f93dad8d8eb22621c2e8158d8ed16a7ab165a36",
         "checkpoint": "a4150206ddcae7bdecc83a3611a9054244fb5da3e7a9ae310b4ebce8e08adf81",
         "compacting": "1c465f6635dbc47ce04d8691c1b6148757d87b74a3b924a2b13ceaecacfd46ae",
-        "tool_before": "a578241cda18cd3478dba04c83930f04b048f64a6095330819ddc41ab11f7ac4",
+        "tool_before": "83e683c3451f7046452e23e0da9bf21bb232266f2cc5011e59657075c9b23ab6",
         "tool_after": "a93cd261e79d239537684fb30f7dcba7546aee77478075a8ee2d85a607aa21ef",
-        "whole": "0f6c039b5d8b61c47c6cc75394a2837a4ded53c93e63aa8ca4eb1dcb187f1df5",
+        "whole": "7e1abce333ecf945b33eb4021857c68252b71ffc43a1fa75d693f8eed0340685",
     }
     # Anchored lines + parity + handler wiring (R138 F1-F4).
     assert 'return _res?.status === "ok"\n' in _ck_seg

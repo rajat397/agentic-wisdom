@@ -92,20 +92,23 @@ const briefs = new Map<string, { text: string; ids: string[] }>()
 const lastPrompt = new Map<string, string>()
 const pidCache = new Map<string, string>()
 
+function cleanPid(v: string): string {
+  // Display-only separator sanitize for identity lines (R88 F3);
+  // the wire pid stays raw (Python sanitizes display only, R228 F1).
+  return v.replace(/[\r\n\u2028\u2029\u0085]/g, "_")
+}
+
 function resolvePid(directory: string, sessionID: string): string {
-  // Sanitize line separators: pid lands in the brief identity line (R88 F3)
-  const clean = (v: string) => v.replace(/[\r\n\u2028\u2029\u0085]/g, "_")
   const cached = pidCache.get(directory)
   if (cached) return cached
   const m = call(directory, "measure", sessionID, {})
   if (typeof m?.project_id === "string" && m.project_id) {
-    const pid = clean(m.project_id)
-    pidCache.set(directory, pid)
-    return pid
+    pidCache.set(directory, m.project_id)
+    return m.project_id
   }
   // Unbound/measure failed: fall back for this call only, never cache it
   // (a later bind must be picked up by the next prime).
-  return `project:${clean(path.basename(directory))}`
+  return `project:${path.basename(directory)}`
 }
 
 function harness() {
@@ -146,7 +149,7 @@ function primeBrief(directory: string, sessionID: string, query: string, allowEm
     const items = page?.items ?? []
     if (!items.length && !allowEmpty) return  // e.g. session-title prime: don't cache emptiness
     const head = typeof page?.log_head === "string" ? page.log_head.slice(0, 12) : "?"
-    const identity = `${BRIEF_MARK} ${resolvePid(directory, sessionID)} head:${head} unit:approx:chars/4`
+    const identity = `${BRIEF_MARK} ${cleanPid(resolvePid(directory, sessionID))} head:${head} unit:approx:chars/4`
     const body = items.length ? items.map((i: any) => demarcate(i.text)).join("\n") : "memory empty"
     briefs.set(sessionID, { text: `${identity}\n${body}`,
       ids: items.map((i: any) => i.datom_ids?.[0]).filter(Boolean) })
@@ -268,7 +271,7 @@ export const WisdomOpencode: Plugin = async ({ directory }) => {
         const items = page?.items ?? []
         if (items.length && args) {
           const head = typeof page?.log_head === "string" ? page.log_head.slice(0, 12) : "?"
-          const identity = `${BRIEF_MARK} ${resolvePid(directory, input.sessionID)} head:${head} unit:approx:chars/4`
+          const identity = `${BRIEF_MARK} ${cleanPid(resolvePid(directory, input.sessionID))} head:${head} unit:approx:chars/4`
           args.prompt = `${identity}\n${items.map((i: any) => demarcate(i.text)).join("\n")}\n\n${args.prompt}`
         }
       } catch (e: any) {
