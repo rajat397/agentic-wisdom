@@ -2170,3 +2170,21 @@ def test_cursor_expiry_equality_valid_then_expired(project):
                     budget={"max_tokens": 2000, "max_items": 1})
     assert _ei.value.code == "WISDOM_E_CURSOR"
     log.close()
+
+
+def test_per_item_cap_reject_side(project):
+    """per_item_max_tokens reject side: <16 / str / float (R213 F2)."""
+    import pytest as _pt
+
+    from wisdom.errors import WisdomError
+
+    for _tag, _cap in (("floor15", 15), ("capstr", "x"), ("capfloat", 40.0)):
+        _pdir = project / _tag
+        log = TxLog.open(_pdir)
+        _seed(log, text="port", key=f"rej{_tag}1", entity=f"fact:{_tag}")
+        with _pt.raises(WisdomError) as _ei:
+            _recall_raw(log, query={"text": "port"},
+                        budget={"max_tokens": 2000, "max_items": 50,
+                                "per_item_max_tokens": _cap})
+        assert _ei.value.code == "WISDOM_E_INVALID_BUDGET", _tag
+        log.close()

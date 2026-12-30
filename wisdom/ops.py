@@ -178,7 +178,9 @@ def _validate_budget(budget, default_max=None):
         return default_max
     if not isinstance(budget, dict):
         raise WisdomError(INVALID_BUDGET, "budget must be an object")
-    max_tokens = budget.get("max_tokens", default_max)
+    if "max_tokens" not in budget:
+        raise WisdomError(INVALID_BUDGET, "budget.max_tokens is required")
+    max_tokens = budget["max_tokens"]
     if not isinstance(max_tokens, int) or isinstance(max_tokens, bool) or max_tokens < 32:
         raise WisdomError(INVALID_BUDGET, "budget.max_tokens must be an integer >= 32")
     max_items = budget.get("max_items", 50)

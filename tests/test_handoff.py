@@ -72,3 +72,24 @@ def test_handoff_budget_max_items_zero(project):
                 now=NOW)
     assert err.value.code == "WISDOM_E_INVALID_BUDGET"
     log.close()
+
+
+def test_handoff_budget_type_legs(project):
+    """Mistyped/missing budget legs reject INVALID_BUDGET (R213 F1).
+
+    Non-dict, str/float/bool max_tokens/max_items, and present-but-
+    missing max_tokens (schema-required key; default applies only
+    when budget is absent entirely)."""
+    for _tag, _budget in (
+            ("nondict", 123),
+            ("tokstr", {"max_tokens": "x"}),
+            ("tokfloat", {"max_tokens": 2000.0}),
+            ("itemsstr", {"max_tokens": 2000, "max_items": "x"}),
+            ("itemsfloat", {"max_tokens": 2000, "max_items": 2.0}),
+            ("itemsbool", {"max_tokens": 2000, "max_items": True}),
+            ("missingtok", {})):
+        _log = TxLog.open(project / _tag)
+        with pytest.raises(WisdomError) as err:
+            handoff(_log, _request(budget=_budget), now=NOW)
+        assert err.value.code == "WISDOM_E_INVALID_BUDGET", _tag
+        _log.close()
