@@ -1364,3 +1364,16 @@ def test_prereg_corpus_hash_mismatch_rejected(tmp_path):
     report = json.loads(r.stdout)
     assert report["corpus"]["sha256"] != "0" * 64
     assert any(f["severity"] == "P0" for f in report["findings"])
+
+
+def test_auditor_rejects_whitespace_version_pin(tmp_path):
+    """Whitespace-only version string is a hollow pin (R216 F3)."""
+    env = metric_envelope("M1-SRR", value=0.25, k=1, n=4,
+                          denominator="d", weighting="uniform")
+    env["versions"] = {**env["versions"], "system": " "}
+    r = _run_audit({"metrics": [env]}, tmp_path)
+    assert r.returncode == 1, r.stdout + r.stderr
+    report = json.loads(r.stdout)
+    assert report["verdict"] == "invalid"
+    assert any(f["severity"] == "P0" and "versions" in f["claim"]
+               for f in report["findings"])

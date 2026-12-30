@@ -369,3 +369,29 @@ def test_mcp_brief_empty_text_item_not_false_empty(client):
     text = brief["result"]["contents"][0]["text"]
     assert "[wisdom brief]" in text
     assert "memory empty" not in text
+
+
+def test_mcp_resources_read_slash_project_id(project):
+    """Slash-containing project_id: advertised brief URI reads (R216 F6).
+
+    List emits the pid segment raw today, so the advertised URI can
+    never re-parse to the bound pid."""
+    TxLog.open(project).close()
+    c = _Client(project)
+    try:
+        c.call("initialize", {"protocolVersion": "2024-11-05",
+                              "capabilities": {},
+                              "clientInfo": {"name": "t", "version": "0"}})
+        c.notify("notifications/initialized")
+        _req = {**REQ, "idempotency_key": "mcp-slash-bind-1",
+                "project_id": "project:a/b"}
+        _r = c.call("tools/call", {"name": "wisdom_checkpoint",
+                                   "arguments": _req})
+        assert "result" in _r, _r
+        _listed = c.call("resources/list")["result"]["resources"]
+        _uri = _listed[0]["uri"]
+        _read = c.call("resources/read", {"uri": _uri})
+        assert "result" in _read, _read
+        assert _read["result"]["contents"]
+    finally:
+        c.close()

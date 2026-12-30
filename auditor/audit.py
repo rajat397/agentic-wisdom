@@ -127,7 +127,7 @@ def _validate_envelope(env, repro):
     versions = env.get("versions")
     if "versions" in env and not (isinstance(versions, dict)
                                   and all(isinstance(versions.get(k), str)
-                                          and versions.get(k)
+                                          and versions.get(k).strip()
                                           for k in ("system", "harness", "model"))):
         out.append(_finding("P0", name,
                             "versions must pin system/harness/model strings",

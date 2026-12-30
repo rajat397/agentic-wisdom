@@ -534,3 +534,37 @@ def test_recall_imported_candidate_score_uses_effective_trust(project, tmp_path)
                       * _W_TRUST["assistant"] * _W_FRESH["fresh"], 6)
     assert _item["score"] == _expected
     dst.close()
+
+
+def _seed_blob_ref(project, sub="a"):
+    import hashlib
+
+    src = TxLog.open(project / sub)
+    digest = hashlib.sha256(b"exact payload").hexdigest()
+    _seed(src, text=f"blob:sha256:{digest}")
+    blob_dir = project / sub / ".wisdom" / "blobs" / "sha256"
+    blob_dir.mkdir(parents=True)
+    (blob_dir / digest).write_bytes(b"exact payload")
+    return src, digest
+
+
+def test_verify_rejects_live_blob_deleted_from_manifest(project):
+    """Live-referenced blob deleted file+manifest: verify fails (R216 F1)."""
+    src, digest = _seed_blob_ref(project)
+    out = project / "exp"
+    export_log(src, out)
+    assert verify_export(out)["ok"] is True
+    (out / "blobs" / "sha256" / digest).unlink()
+    _man = json.loads((out / "manifest.json").read_text())
+    _man["blobs"] = [b for b in _man["blobs"] if b != digest]
+    (out / "manifest.json").write_text(json.dumps(_man, indent=2) + "\n")
+    assert verify_export(out)["ok"] is False
+
+
+def test_export_refuses_missing_live_blob_source(project):
+    """Live-referenced blob missing at source: export refuses (R216 F1)."""
+    src, digest = _seed_blob_ref(project, sub="b")
+    (project / "b" / ".wisdom" / "blobs" / "sha256" / digest).unlink()
+    with pytest.raises(WisdomError) as err:
+        export_log(src, project / "exp2")
+    assert err.value.code == "WISDOM_E_STORAGE"

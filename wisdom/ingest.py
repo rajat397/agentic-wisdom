@@ -117,6 +117,7 @@ def ingest(log, db_path, *, project_dir, limit=None, now=None):
                     part_data = json.loads(
                         bytes(p["part_data_b"]).decode("utf-8"))
                 except (ValueError, TypeError, RecursionError, MemoryError):
+                    skipped_bad_id += 1
                     continue
                 if not isinstance(part_data, dict) \
                         or part_data.get("type") != "text":
@@ -145,6 +146,7 @@ def ingest(log, db_path, *, project_dir, limit=None, now=None):
                 try:
                     _msg = json.loads(bytes(p["message_data_b"]).decode("utf-8"))
                 except (ValueError, TypeError, RecursionError, MemoryError):
+                    skipped_bad_id += 1
                     continue
                 role = _msg.get("role") if isinstance(_msg, dict) else None
                 if not isinstance(role, str):
@@ -162,6 +164,7 @@ def ingest(log, db_path, *, project_dir, limit=None, now=None):
                 try:
                     _valid_from = _iso(_ts)
                 except (TypeError, ValueError, OverflowError, OSError):
+                    skipped_bad_id += 1
                     continue
                 parts += 1
                 datoms.append({

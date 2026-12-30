@@ -20,6 +20,7 @@ projection; they are covered by the C-801 re-export tests elsewhere.
 import argparse
 import json
 import shutil
+import stat as _stat
 import sys
 import tempfile
 from pathlib import Path
@@ -97,10 +98,15 @@ def projections(project_dir):
         # TxLog/keys.py — not beside a symlinked db target (R14 F3).
         master = db.parent / "keys" / "master.key"
         try:
-            _master_isfile = master.is_file()
+            _mst = master.lstat()
+        except FileNotFoundError:
+            _mst = None
         except (OSError, MemoryError) as _err:
             raise ValueError(f"master stat failed: {_err}") from _err
-        if _master_isfile:
+        if _mst is not None:
+            if _stat.S_ISLNK(_mst.st_mode) or not _stat.S_ISREG(_mst.st_mode):
+                raise ValueError(
+                    f"symlinked or non-regular master key refused: {master}")
             try:
                 (dest_dir / "keys").mkdir(parents=True, exist_ok=True)
                 shutil.copy2(master, dest_dir / "keys" / "master.key")

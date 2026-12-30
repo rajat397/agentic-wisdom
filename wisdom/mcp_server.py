@@ -15,6 +15,7 @@ import re
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import quote, unquote
 
 from . import ops as _ops
 from .canonical import reject_nonfinite_constant, strict_float
@@ -194,7 +195,7 @@ def serve_stdio(project_dir):
                         for u, n, m in _TEMPLATES]})
                 elif method == "resources/list":
                     pid = log.get_meta("project_id")
-                    _res = ([{"uri": f"wisdom://{pid}/brief",
+                    _res = ([{"uri": f"wisdom://{quote(pid, safe=':')}/brief",
                              "name": "the current always-loaded brief",
                              "mimeType": "text/plain"}] if pid else [])
                     _reply(mid, {"resources": _res})
@@ -250,10 +251,11 @@ def _read_resource(log, uri):
     if not m:
         raise WisdomError(TARGET_NOT_FOUND, f"bad resource uri {uri!r}")
     _bound = log.get_meta("project_id")
-    if not _bound or m.group(1) != _bound:
+    _seg = unquote(m.group(1))
+    if not _bound or _seg != _bound:
         # The URI project segment must name this log (C-905 on the new surface).
         raise WisdomError(PROJECT_NOT_FOUND,
-                          f"project {m.group(1)!r} is not this log's project")
+                          f"project {_seg!r} is not this log's project")
     rest = m.group(2)
     if rest == "brief":
         pid = _bound or "project:local"

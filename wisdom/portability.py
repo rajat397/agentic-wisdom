@@ -735,6 +735,14 @@ def export_log(log, out_dir):
                     f"corrupt tx envelope in export: {err}") from err
             _prev_expected = digest
             _expected_seq += 1
+        # Live refs must exist at source (R216 F1): a referenced blob
+        # missing from the snapshot would silently drop from the export.
+        _missing_live = _keep_blobs_all - set(_snap_blobs)
+        if _missing_live:
+            raise WisdomError(
+                STORAGE,
+                f"live blob refs missing from source: "
+                f"{sorted(_missing_live)}")
         # Dest preflight (R94 F1): dir/digest refusals BEFORE log write so
         # a refused re-export never destroys the prior good artifact.
         _keep_blobs_pf = _keep_blobs_all
@@ -948,6 +956,7 @@ def verify_export(out_dir):
                 if isinstance(_oid, str) and _oid:
                     _redact_refs.add(_oid)
     _all_ids = set()
+    _live_refs = set()
     prev = GENESIS
     for index, raw in enumerate(lines, start=1):
         try:
@@ -1066,6 +1075,29 @@ def verify_export(out_dir):
                 return {"ok": False, "bad_tx": index, "reason": "inline datom id mismatch", "txs": index}
             ids.append(recomputed)
             _all_ids.add(recomputed)
+            # Live blob refs (R216 F1): mirror export keep semantics —
+            # scrubbed originals walk only their marker v, redact/retract
+            # tombstones contribute nothing, live datoms walk whole content.
+            if _scrubbed:
+                _roots = [d.get("v")]
+            elif d.get("op") in ("redact", "retract"):
+                _roots = []
+            else:
+                _roots = [d]
+            _wstack = list(_roots)
+            while _wstack:
+                _wo = _wstack.pop()
+                if isinstance(_wo, str):
+                    _wm = re.fullmatch(r"blob:sha256:([0-9a-f]{64})", _wo)
+                    if _wm:
+                        _live_refs.add(_wm.group(1))
+                    elif re.fullmatch(r"[0-9a-f]{64}", _wo):
+                        _live_refs.add(_wo)
+                elif isinstance(_wo, dict):
+                    _wstack.extend(_wo.keys())
+                    _wstack.extend(_wo.values())
+                elif isinstance(_wo, list):
+                    _wstack.extend(_wo)
         if len(ids) != len(set(ids)):
             return {"ok": False, "bad_tx": index,
                     "reason": "duplicate datom id in tx", "txs": index}
@@ -1096,6 +1128,10 @@ def verify_export(out_dir):
         return {"ok": False, "bad_tx": None, "reason": "manifest blobs malformed", "txs": len(lines)}
     if sorted(_blobs) != on_disk:
         return {"ok": False, "bad_tx": None, "reason": "blob list mismatch", "txs": len(lines)}
+    if not _live_refs <= set(_blobs):
+        return {"ok": False, "bad_tx": None,
+                "reason": "live blob refs missing from manifest",
+                "txs": len(lines)}
     for name in on_disk:
         try:
             actual = hashlib.sha256(
