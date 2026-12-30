@@ -244,3 +244,22 @@ def test_verify_chain_detects_tx_seq_tamper(project):
     raw.commit()
     raw.close()
     assert TxLog.open(project).verify_chain() == 3
+
+
+def test_schema_triggers_exist_and_enforce(project):
+    """All append-only triggers exist; tx_no_delete enforces (R240 F3)."""
+    import sqlite3
+
+    import pytest
+
+    log = TxLog.open(project)
+    _names = {r[0] for r in log.conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='trigger'")}
+    assert {"tx_no_update", "tx_no_delete", "datom_no_update",
+            "datom_no_delete", "txd_no_update", "txd_no_delete",
+            "tx_seq_contiguous", "tx_prev_links"} <= _names
+    log.append(op="checkpoint", writer_session_id="s1",
+               datoms=[_datom("one")], now=FIXED_NOW)
+    with pytest.raises(sqlite3.Error):
+        log.conn.execute("DELETE FROM tx WHERE tx_seq = 1")
+    log.close()

@@ -449,7 +449,7 @@ def test_ts_adapter_argv_accepted_by_cli_parsers():
         "compacting": "1c465f6635dbc47ce04d8691c1b6148757d87b74a3b924a2b13ceaecacfd46ae",
         "tool_before": "ec3dd307f55a4715a5e295e676e68465a48ba38c10e6bca8948af39af7af2c1b",
         "tool_after": "c9946d8b3fe7c4a6b252a12b21d5a9cb21772e0c0731729db1eeb4b32bc8fb5b",
-        "whole": "ad70d799acaafff0f3f5aed3abfe5848567ceab3dce5ef7d8e1648257c114f35",
+        "whole": "4eb866c5f78fa5a37cc5cde41b697409411ec340a1ad21bd5e9a7429a3adbad2",
     }
     # Anchored lines + parity + handler wiring (R138 F1-F4).
     assert 'return _res?.status === "ok"\n' in _ck_seg

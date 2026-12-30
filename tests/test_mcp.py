@@ -443,3 +443,29 @@ def test_mcp_brief_pid_unicode_separator_sanitized(project):
         assert "project:a_b" in _identity, repr(_sep)
         assert _sep not in _identity, repr(_sep)
         _log.close()
+
+
+def test_mcp_blob_resource_binary_and_text_mime(project, client):
+    """Binary blob -> octet-stream+base64; text blob -> text/plain (R240 F4)."""
+    import base64
+    import hashlib
+
+    client.call("tools/call", {"name": "wisdom_checkpoint",
+                               "arguments": REQ})
+    _bdir = project / ".wisdom" / "blobs" / "sha256"
+    _bdir.mkdir(parents=True, exist_ok=True)
+    _raw = b"\xff\xfe\x00binary"
+    _h = hashlib.sha256(_raw).hexdigest()
+    (_bdir / _h).write_bytes(_raw)
+    _r = client.call("resources/read",
+                     {"uri": f"wisdom://project:test/blob/{_h}"})
+    _c = _r["result"]["contents"][0]
+    assert _c["mimeType"] == "application/octet-stream"
+    assert _c["blob"] == base64.b64encode(_raw).decode("ascii")
+    _ht = hashlib.sha256(b"hello blob").hexdigest()
+    (_bdir / _ht).write_bytes(b"hello blob")
+    _r2 = client.call("resources/read",
+                      {"uri": f"wisdom://project:test/blob/{_ht}"})
+    _c2 = _r2["result"]["contents"][0]
+    assert _c2["mimeType"] == "text/plain"
+    assert _c2["text"] == "hello blob"

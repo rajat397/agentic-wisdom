@@ -14620,3 +14620,84 @@ def test_master_key_33_bytes_rejected(project):
     _os.chmod(_mk, 0o600)
     with pytest.raises(ValueError):
         load_or_create_master(str(project))
+
+
+def test_keys_v1_frozen_vector_decrypts():
+    """Frozen v1 format vector decrypts independent of module helpers
+    (R240 F6)."""
+    import base64 as _b64
+    import hashlib as _hl
+    import hmac as _hmac
+
+    from wisdom.keys import decrypt_value
+
+    def _stream(key, nonce, nbytes):
+        out = b""
+        counter = 0
+        while len(out) < nbytes:
+            out += _hmac.new(key, nonce + counter.to_bytes(8, "big"),
+                             _hl.sha256).digest()
+            counter += 1
+        return out[:nbytes]
+
+    def _xor(aa, bb):
+        return bytes(x ^ y for x, y in zip(aa, bb))
+
+    _master = bytes(range(32))
+    _dek = bytes(range(32, 64))
+    _enc_key = _hmac.new(_dek, b"wisdom-enc-v1", _hl.sha256).digest()
+    _mac_key = _hmac.new(_dek, b"wisdom-mac-v1", _hl.sha256).digest()
+    _nonce = bytes(range(16))
+    _wrap = bytes(range(16, 32))
+    _pt = b"frozen vector plaintext spanning multiple stream blocks!"
+    _ct = _xor(_pt, _stream(_enc_key, _nonce, len(_pt)))
+    _tag = _hmac.new(_mac_key, b"ctx" + _nonce + _ct,
+                     _hl.sha256).digest()[:16]
+    _wrapper = {"n": _b64.b64encode(_nonce).decode("ascii"),
+                "c": _b64.b64encode(_ct).decode("ascii"),
+                "t": _b64.b64encode(_tag).decode("ascii")}
+    _wrapped = _b64.b64encode(
+        _wrap + _xor(_dek, _stream(_master, _wrap, 32))).decode("ascii")
+    assert decrypt_value(_master, _wrapped, _wrapper,
+                         context=b"ctx") == _pt
+
+
+def test_ingest_conjoint_defect_counters(tmp_path):
+    """Conjoint defects count by first leg hit (R240 F7)."""
+    import json
+    import sqlite3
+
+    from wisdom.ingest import ingest
+    from wisdom.txlog import TxLog
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    dbp = tmp_path / "src4.db"
+    c = sqlite3.connect(dbp)
+    c.executescript(
+        "CREATE TABLE session(id TEXT, directory TEXT, time_updated INT);"
+        "CREATE TABLE message(id TEXT, session_id TEXT, time_created INT,"
+        " data TEXT);"
+        "CREATE TABLE part(id TEXT, session_id TEXT, message_id TEXT,"
+        " time_created, data TEXT);")
+    c.execute("INSERT INTO session VALUES ('s1', ?, 1)", (str(proj),))
+    c.execute("INSERT INTO message VALUES ('mgood','s1',1,?)",
+              (json.dumps({"role": "user"}),))
+    c.execute("INSERT INTO message VALUES ('mbad','s1',1,?)",
+              ("{not json",))
+    c.execute("INSERT INTO part VALUES ('pgood','s1','mgood',1000,?)",
+              (json.dumps({"type": "text", "text": "good zebra fact"}),))
+    c.execute("INSERT INTO part VALUES ('psecret','s1','mbad',2000,?)",
+              (json.dumps({"type": "text",
+                           "text": "sk-ant-" + "x" * 40}),))
+    c.execute("INSERT INTO part VALUES ('poversize','s1','mbad',3000,?)",
+              (json.dumps({"type": "text", "text": "y" * 17000}),))
+    c.commit()
+    c.close()
+    log = TxLog.open(proj)
+    result = ingest(log, dbp, project_dir=proj)
+    assert result["parts"] == 1, result
+    assert result["skipped_secrets"] == 1, result
+    assert result["skipped_oversize"] == 1, result
+    assert result["skipped_bad_id"] == 0, result
+    log.close()

@@ -333,3 +333,25 @@ def test_mapped_integrity_detects_shadow_and_hollow(tmp_path):
         _pp3 = _mapped_integrity_problems(
             _td, {"test_chain_detects_tamper"})
         assert any("shadowed" in p or "hollow" in p for p in _pp3), _src3
+
+
+def test_verify_registry_mapping_and_overlap_legs(monkeypatch):
+    """Unmapped/unknown/overlap registry problems reported (R240 F2)."""
+    from pathlib import Path
+
+    import wisdom.conformance as _conf
+
+    _root = Path(__file__).resolve().parents[1]
+    monkeypatch.setattr(_conf, "spec_ids", lambda root: ["C-999999"])
+    _ok, _problems = _conf.verify_registry(_root)
+    assert not _ok and any("unmapped C-IDs" in _p for _p in _problems)
+    monkeypatch.setattr(_conf, "spec_ids", lambda root: [])
+    _ok, _problems = _conf.verify_registry(_root)
+    assert not _ok and any("unknown C-IDs" in _p for _p in _problems)
+    monkeypatch.setattr(_conf, "spec_ids", _conf.spec_ids.__wrapped__
+                        if hasattr(_conf.spec_ids, "__wrapped__")
+                        else _conf.spec_ids)
+    _k = next(iter(_conf.PARTIAL))
+    monkeypatch.setitem(_conf.SHIPPED, _k, "test_whatever")
+    _ok, _problems = _conf.verify_registry(_root)
+    assert any("mapped more than once" in _p for _p in _problems)

@@ -182,7 +182,13 @@ def handle(harness, event, doc, now=None):
             prompt = doc.get("prompt") or doc.get("description") or ""
 
             def _safe(_v):
-                return re.sub(r"[^A-Za-z0-9._-]", "_", str(_v))[:64] or "unknown"
+                _s = str(_v)
+                _enc = re.sub(r"[^A-Za-z0-9._-]", "_", _s)
+                if _enc == _s and len(_enc) <= 64:
+                    return _enc or "unknown"
+                _suffix = hashlib.sha256(
+                    _s.encode("utf-8", "surrogatepass")).hexdigest()[:12]
+                return f"{_enc[:40] or 'unknown'}-{_suffix}"
 
             if is_sub:
                 _agent = doc.get("agent_id") or doc.get("agent_type") or "sub"

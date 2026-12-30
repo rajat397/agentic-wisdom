@@ -631,3 +631,24 @@ def test_post_tool_use_entity_session_encoding(project):
         _cont = _log.plain_content(_rows[0][1], _rows[0][0], _rows[0][2])
         assert _cont["e"] == f"task:{_enc(_sess)}", _tag
         _log.close()
+
+
+def test_brief_cache_filename_collisions_prime_both(project):
+    """Colliding sanitized session names prime distinct briefs (R240 F1)."""
+    from wisdom.hook import handle
+
+    for _tag, _pair in (
+            ("slash", ("a/b", "a_b")),
+            ("longprefix", ("x" * 70 + "a", "x" * 70 + "b"))):
+        _pdir = project / _tag
+        log = _seed(_pdir)
+        _outs = []
+        for _sess in _pair:
+            _outs.append(handle("claude", "SessionStart",
+                                {"cwd": str(_pdir), "session_id": _sess}))
+        assert all(_outs), (_tag, _outs)
+        assert all("memory paging" in _o for _o in _outs), (_tag, _outs)
+        _files = sorted(p.name for p in
+                        (_pdir / ".wisdom" / "briefs").iterdir())
+        assert len(_files) == 2, (_tag, _files)
+        log.close()

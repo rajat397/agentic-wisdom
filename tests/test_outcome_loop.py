@@ -392,3 +392,19 @@ def test_measure_verdicts_by_reason_exact(project):
     m = measure(log)
     assert dict(m["verdicts_by_reason"]) == {"stale": 2, "expired": 1}
     log.close()
+
+
+def test_measure_stale_returns_expired_member(project):
+    """stale_returns counts expired-exposed rows too (R240 F8)."""
+    log = TxLog.open(project)
+    for _did, _fresh in (("d-exp", "expired"), ("d-stale2", "stale")):
+        log.conn.execute(
+            "INSERT INTO delivery_audit (datom_id, session_id, tier,"
+            " tokens, tx_head, delivered_at, exposed, verdict,"
+            " reason_codes, freshness_state)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (_did, "s1", "on_demand", 10, "h", "2026-01-01T00:00:00Z",
+             1, "caution", "x", _fresh))
+    log.conn.commit()
+    assert measure(log)["stale_returns"] == 2
+    log.close()
