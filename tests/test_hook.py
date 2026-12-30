@@ -321,3 +321,51 @@ def test_post_tool_use_truncation_12000(project):
     assert _row is not None
     assert log.plain_content(_row[1], _row[0], _row[2])["v"] == "x" * 11999
     log.close()
+
+    _pdir = project / "strip138"
+    log = _seed(_pdir)
+    r = _run("PostToolUse", {"cwd": str(_pdir), "session_id": "s1",
+                             "tool_response": "   " + "x" * 13000})
+    assert r.returncode == 0 and r.stdout == ""
+    _row = log.conn.execute(
+        "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB)"
+        " FROM datom WHERE a='wisdom.tool.output'").fetchone()
+    assert _row is not None
+    assert log.plain_content(_row[1], _row[0], _row[2])["v"] == "x" * 12000
+    log.close()
+
+    _pdir = project / "strip143"
+    log = _seed(_pdir)
+    r = _run("PostToolUse", {"cwd": str(_pdir), "session_id": "s1",
+                             "tool_response": "x" * 11999 + " " + "y" * 100})
+    assert r.returncode == 0 and r.stdout == ""
+    _row = log.conn.execute(
+        "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB)"
+        " FROM datom WHERE a='wisdom.tool.output'").fetchone()
+    assert _row is not None
+    assert log.plain_content(_row[1], _row[0], _row[2])["v"] == "x" * 11999
+    log.close()
+
+
+def test_post_tool_use_sequential_distinct_and_redelivery(project):
+    """Distinct outputs retained, redelivery dedupes (R234 F2)."""
+    import hashlib
+
+    log = _seed(project)
+    for _text in ("first zebra output", "second zebra output",
+                  "first zebra output"):
+        r = _run("PostToolUse", {"cwd": str(project), "session_id": "s1",
+                                 "tool_response": _text})
+        assert r.returncode == 0 and r.stdout == "", _text
+    _rows = log.conn.execute(
+        "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB)"
+        " FROM datom WHERE a='wisdom.tool.output' ORDER BY rowid").fetchall()
+    assert len(_rows) == 2
+    _conts = [log.plain_content(r[1], r[0], r[2]) for r in _rows]
+    assert [c["v"] for c in _conts] == ["first zebra output",
+                                        "second zebra output"]
+    _dg = hashlib.sha256(b"first zebra output").hexdigest()[:12]
+    assert _conts[0]["e"] == f"tool:s1:{_dg}"
+    assert _conts[0]["provenance"]["channel"] == "tool_output"
+    assert _conts[0]["provenance"]["session_id"] == "s1"
+    log.close()
