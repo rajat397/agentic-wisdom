@@ -257,7 +257,11 @@ def test_post_tool_use_falsy_values_checkpointed(project):
              "response output"),
             ("response_zero", {"response": 0}, "0"),
             ("empty_dict", {"tool_response": {}}, "{}"),
-            ("empty_list", {"tool_response": []}, "[]")):
+            ("empty_list", {"tool_response": []}, "[]"),
+            ("tr_over_response", {"tool_response": "TR", "response": "R"},
+             "TR"),
+            ("to_over_response", {"tool_output": "TO", "response": "R"},
+             "TO")):
         _pdir = project / _tag
         log = _seed(_pdir)
         r = _run("PostToolUse", {"cwd": str(_pdir), "session_id": "s1",
@@ -269,3 +273,51 @@ def test_post_tool_use_falsy_values_checkpointed(project):
         assert _row is not None, _tag
         assert log.plain_content(_row[1], _row[0], _row[2])["v"] == _expect, _tag
         log.close()
+
+
+def test_post_tool_use_empty_final_text_silence(project):
+    """Empty final text checkpoints nothing (R233 F1 silence guard)."""
+    for _tag, _extra in (
+            ("absent", {}),
+            ("all_none", {"tool_response": None, "tool_output": None,
+                          "response": None}),
+            ("all_empty", {"tool_response": "", "tool_output": "",
+                           "response": ""}),
+            ("whitespace", {"tool_response": "   "})):
+        _pdir = project / _tag
+        log = _seed(_pdir)
+        r = _run("PostToolUse", {"cwd": str(_pdir), "session_id": "s1",
+                                 **_extra})
+        assert r.returncode == 0 and r.stdout == "", _tag
+        (n,) = log.conn.execute(
+            "SELECT count(*) FROM datom WHERE a='wisdom.tool.output'"
+        ).fetchone()
+        assert n == 0, _tag
+        log.close()
+
+
+def test_post_tool_use_truncation_12000(project):
+    """Tool text truncated to 12000 bytes, straddle-safe (R233 F3)."""
+    log = _seed(project)
+    r = _run("PostToolUse", {"cwd": str(project), "session_id": "s1",
+                             "tool_response": "x" * 13000})
+    assert r.returncode == 0 and r.stdout == ""
+    _row = log.conn.execute(
+        "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB)"
+        " FROM datom WHERE a='wisdom.tool.output'").fetchone()
+    assert _row is not None
+    assert log.plain_content(_row[1], _row[0], _row[2])["v"] == "x" * 12000
+    log.close()
+
+    _pdir = project / "straddle"
+    log = _seed(_pdir)
+    r = _run("PostToolUse", {"cwd": str(_pdir), "session_id": "s1",
+                             "tool_response": "x" * 11999 + "\u00e9"
+                             + "y" * 100})
+    assert r.returncode == 0 and r.stdout == ""
+    _row = log.conn.execute(
+        "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB)"
+        " FROM datom WHERE a='wisdom.tool.output'").fetchone()
+    assert _row is not None
+    assert log.plain_content(_row[1], _row[0], _row[2])["v"] == "x" * 11999
+    log.close()
