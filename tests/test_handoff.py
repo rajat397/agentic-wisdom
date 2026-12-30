@@ -54,7 +54,7 @@ def test_handoff_budget_too_small(project):
 
 def test_handoff_budget_below_schema_floor(project):
     """max_tokens=31 rejected at schema floor, not BUDGET_TOO_SMALL
-    (R212 F1). Deleting ops.py:182 floor -> WISDOM_E_BUDGET_TOO_SMALL."""
+    (R212 F1). Deleting ops.py:184 floor -> WISDOM_E_BUDGET_TOO_SMALL."""
     log = TxLog.open(project)
     with pytest.raises(WisdomError) as err:
         handoff(log, _request(budget={"max_tokens": 31}), now=NOW)
@@ -65,7 +65,7 @@ def test_handoff_budget_below_schema_floor(project):
 def test_handoff_budget_max_items_zero(project):
     """max_items=0 rejected at schema floor (R212 F1).
 
-    Deleting ops.py:185-186 floor -> handoff succeeds silently."""
+    Deleting ops.py:187-188 floor -> handoff succeeds silently."""
     log = TxLog.open(project)
     with pytest.raises(WisdomError) as err:
         handoff(log, _request(budget={"max_tokens": 2000, "max_items": 0}),
