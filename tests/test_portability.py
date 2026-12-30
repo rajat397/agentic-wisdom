@@ -711,3 +711,57 @@ def test_verify_ok_redact_tombstone_ref_not_required(project):
     _man = json.loads((out / "manifest.json").read_text())
     assert digest not in _man["blobs"]
     assert verify_export(out)["ok"] is True
+
+
+def _craft_redact_no_refs(log, dead_id, redaction_id="redaction:craft1"):
+    """Direct-appended redact tombstone WITHOUT blob_refs (R218 F1):
+    the _ref_all whole-content walk is the sole exclusion source."""
+    log.append(op="forget", writer_session_id="session:test",
+               datoms=[{"e": "fact:demo", "a": "wisdom.fact.claim",
+                        "v": {"redacted": True,
+                              "redaction_id": redaction_id,
+                              "original_id": dead_id,
+                              "reason_class": "user_request"},
+                        "valid_from": NOW, "valid_to": None, "op": "redact",
+                        "trust": "user",
+                        "provenance": {"channel": "user_message",
+                                       "harness_id": "opencode",
+                                       "session_id": "session:test",
+                                       "actor": "user:o",
+                                       "source_ref": None}}], now=NOW)
+
+
+def test_export_excludes_bare_ref_via_ref_all_walk(project):
+    """Bare-ref dead datom, tombstone without blob_refs: export omits
+    the blob via the _ref_all bare leg (R218 F1)."""
+    import hashlib
+
+    src = TxLog.open(project / "a")
+    digest = hashlib.sha256(b"exact payload").hexdigest()
+    _did = _seed_custom(src, digest)
+    _plant(project, "a", digest)
+    _craft_redact_no_refs(src, _did)
+    out = project / "exp"
+    export_log(src, out)
+    _man = json.loads((out / "manifest.json").read_text())
+    assert digest not in _man["blobs"]
+    assert not (out / "blobs" / "sha256" / digest).exists()
+    assert verify_export(out)["ok"] is True
+
+
+def test_export_excludes_dict_key_ref_via_ref_all_walk(project):
+    """Dict-key dead ref, tombstone without blob_refs: export omits
+    the blob via the _ref_all dict-keys walk (R218 F1)."""
+    import hashlib
+
+    src = TxLog.open(project / "a")
+    digest = hashlib.sha256(b"exact payload").hexdigest()
+    _did = _seed_custom(src, {f"blob:sha256:{digest}": "x"})
+    _plant(project, "a", digest)
+    _craft_redact_no_refs(src, _did)
+    out = project / "exp"
+    export_log(src, out)
+    _man = json.loads((out / "manifest.json").read_text())
+    assert digest not in _man["blobs"]
+    assert not (out / "blobs" / "sha256" / digest).exists()
+    assert verify_export(out)["ok"] is True
