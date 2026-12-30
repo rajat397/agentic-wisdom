@@ -155,3 +155,46 @@ def test_promotion_rates_denominator_blob_storage_class(project):
     rates = promotion_rates(log)
     assert rates["prom_r"]["n"] == 2
     log.close()
+
+
+def test_portability_fidelity_blob_availability_positions(project, tmp_path):
+    """Blob availability counts v- and provenance-position refs (R221 F1)."""
+    import hashlib
+
+    from wisdom.portability import export_log, import_export
+
+    src = TxLog.open(project / "a")
+    _hv = hashlib.sha256(b"v-position-blob").hexdigest()
+    _hp = hashlib.sha256(b"prov-position-blob").hexdigest()
+    checkpoint(src, {
+        "protocol_version": "0.1", "idempotency_key": "wp10-pfpos-001",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:pfv", "a": "wisdom.fact.claim",
+                          "v": f"blob:sha256:{_hv}"}],
+    }, now=NOW)
+    checkpoint(src, {
+        "protocol_version": "0.1", "idempotency_key": "wp10-pfpos-002",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "source_ref": f"blob:sha256:{_hp}",
+        "observations": [{"e": "fact:pfp", "a": "wisdom.fact.claim",
+                          "v": "prov position fact"}],
+    }, now=NOW)
+    _bdir = project / "a" / ".wisdom" / "blobs" / "sha256"
+    _bdir.mkdir(parents=True, exist_ok=True)
+    (_bdir / _hv).write_bytes(b"v-position-blob")
+    (_bdir / _hp).write_bytes(b"prov-position-blob")
+    out = tmp_path / "exp"
+    export_log(src, str(out))
+    src.close()
+    dst = TxLog.open(project / "b")
+    import_export(dst, str(out), role="owner", principal="user:rajat",
+                  session="session:imp")
+    dst.close()
+    for _h in (_hv, _hp):
+        (project / "b" / ".wisdom" / "blobs" / "sha256" / _h).unlink()
+    env = portability_fidelity(project / "a", project / "b")
+    assert env["blob_availability"] == {"present": 0, "missing": 2}, env

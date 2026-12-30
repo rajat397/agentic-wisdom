@@ -303,9 +303,21 @@ def portability_fidelity(dir_a, dir_b):
                 diffs["provenance_digest"] += 1
             if (pa[i]["valid_from"], pa[i]["valid_to"]) != (pb[i]["valid_from"], pb[i]["valid_to"]):
                 diffs["freshness"] += 1
+        # Whole-content ref scan (R221 F1): v-only counting missed
+        # provenance/e-position refs; projection rows carry no raw
+        # provenance (digest only), so scan A's live plain contents.
         refs = set()
-        for r in pa.values():
-            refs |= _blob_refs(r["v"])
+        for _did in pa:
+            _crow = log_a.conn.execute(
+                "SELECT CAST(content AS BLOB), CAST(v_json AS BLOB)"
+                " FROM datom WHERE id = ?", (_did,)).fetchone()
+            if _crow is None:
+                raise ValueError("corrupt datom row missing in fidelity scan")
+            try:
+                _pcont = log_a.plain_content(_crow[0], _did, _crow[1])
+            except WisdomError as err:
+                raise ValueError(str(err)) from err
+            refs |= _blob_refs(_pcont)
         blob_dir = Path(dir_b) / ".wisdom" / "blobs" / "sha256"
         def _blob_exists(_h):
             try:
