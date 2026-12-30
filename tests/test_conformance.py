@@ -544,6 +544,33 @@ def test_verify_registry_hollow_swallowed_and_dead(tmp_path, monkeypatch):
         "        for _x in [1]:\n"
         "            assert 1 == 2\n"
         "    except AssertionError:\n"
+        "        pass\n"
+        "\n"
+        "def test_builtins_value_error():\n"
+        "    try:\n"
+        "        assert 1 == 1\n"
+        "    except builtins.ValueError:\n"
+        "        pass\n"
+        "\n"
+        "def test_tuple_negative():\n"
+        "    try:\n"
+        "        assert 1 == 1\n"
+        "    except (ValueError, TypeError):\n"
+        "        pass\n"
+        "\n"
+        "def test_multi_handler():\n"
+        "    try:\n"
+        "        assert 1 == 2\n"
+        "    except ValueError:\n"
+        "        pass\n"
+        "    except AssertionError:\n"
+        "        pass\n"
+        "\n"
+        "def test_live_then_swallowed():\n"
+        "    assert 1 == 1\n"
+        "    try:\n"
+        "        assert 1 == 2\n"
+        "    except AssertionError:\n"
         "        pass\n")
     _orig_spec_ids = _conf.spec_ids
     _spec = ["C-990001", "C-990002", "C-990003", "C-990004", "C-990005",
@@ -551,7 +578,8 @@ def test_verify_registry_hollow_swallowed_and_dead(tmp_path, monkeypatch):
              "C-990011", "C-990012", "C-990013", "C-990014", "C-990015",
              "C-990016", "C-990017", "C-990018", "C-990019", "C-990021",
              "C-990022", "C-990023", "C-990024", "C-990025", "C-990026",
-             "C-990027", "C-990028", "C-990029", "C-990030"]
+             "C-990027", "C-990028", "C-990029", "C-990030", "C-990031",
+             "C-990032", "C-990033", "C-990034"]
     monkeypatch.setattr(_conf, "spec_ids", lambda root: _spec)
     monkeypatch.setitem(_conf.SHIPPED, "C-990001", "test_swallowed")
     monkeypatch.setitem(_conf.SHIPPED, "C-990002", "test_dead")
@@ -582,6 +610,10 @@ def test_verify_registry_hollow_swallowed_and_dead(tmp_path, monkeypatch):
     monkeypatch.setitem(_conf.SHIPPED, "C-990028", "test_nested_finally")
     monkeypatch.setitem(_conf.SHIPPED, "C-990029", "test_nested_constant")
     monkeypatch.setitem(_conf.SHIPPED, "C-990030", "test_nested_generic")
+    monkeypatch.setitem(_conf.SHIPPED, "C-990031", "test_builtins_value_error")
+    monkeypatch.setitem(_conf.SHIPPED, "C-990032", "test_tuple_negative")
+    monkeypatch.setitem(_conf.SHIPPED, "C-990033", "test_multi_handler")
+    monkeypatch.setitem(_conf.SHIPPED, "C-990034", "test_live_then_swallowed")
     _ok, _problems = _conf.verify_registry(tmp_path)
     assert any("hollow test test_swallowed" in _p for _p in _problems)
     assert any("hollow test test_dead" in _p for _p in _problems)
@@ -616,6 +648,13 @@ def test_verify_registry_hollow_swallowed_and_dead(tmp_path, monkeypatch):
     assert any("hollow test test_nested_finally" in _p for _p in _problems)
     assert any("hollow test test_nested_constant" in _p for _p in _problems)
     assert any("hollow test test_nested_generic" in _p for _p in _problems)
+    assert not any("hollow test test_builtins_value_error" in _p
+                   for _p in _problems)
+    assert not any("hollow test test_tuple_negative" in _p
+                   for _p in _problems)
+    assert any("hollow test test_multi_handler" in _p for _p in _problems)
+    assert not any("hollow test test_live_then_swallowed" in _p
+                   for _p in _problems)
     assert _orig_spec_ids is not None
 
 
