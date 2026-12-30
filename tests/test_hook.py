@@ -729,6 +729,23 @@ def test_brief_cache_filename_branch_and_mode_collisions(project):
     assert _prime(_pdir, _sess300) == ""
     _log.close()
 
+    _pdir = project / "long252"
+    _log = _seed(_pdir)
+    _sess252 = "s" * 252
+    assert _prime(_pdir, _sess252)
+    assert _prime(_pdir, _sess252) == ""
+    _log.close()
+
+    # Prefix-3 codomain pair: B is literal hashed stem of "/" (R245 F1).
+    _pdir = project / "codomain3"
+    _log = _seed(_pdir)
+    _h3 = hashlib.sha256(b"1:/").hexdigest()[:12]
+    _raw3 = f"1__-{_h3}"
+    assert _prime(_pdir, "/")
+    assert _prime(_pdir, _raw3)
+    assert len(_files(_pdir)) == 2
+    _log.close()
+
     # Subagent partition pair.
     _pdir = project / "subpart"
     log = _seed(_pdir)
@@ -748,7 +765,9 @@ def test_subagent_nonstr_agent_typed_reject(project):
     log = _seed(project)
     for _extra in ({"agent_id": 123}, {"agent_type": True},
                    {"agent_id": 1.5},
-                   {"agent_id": "worker", "agent_type": True}):
+                   {"agent_id": "worker", "agent_type": True},
+                   {"agent_id": 0},
+                   {"agent_id": "worker", "agent_type": 0}):
         with pytest.raises(WisdomError) as _ei:
             hook.handle("claude", "SubagentStart",
                         {"cwd": str(project), "session_id": "s1", **_extra})
