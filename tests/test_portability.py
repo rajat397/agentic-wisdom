@@ -765,3 +765,21 @@ def test_export_excludes_dict_key_ref_via_ref_all_walk(project):
     assert digest not in _man["blobs"]
     assert not (out / "blobs" / "sha256" / digest).exists()
     assert verify_export(out)["ok"] is True
+
+
+def test_export_excludes_list_ref_via_ref_all_walk(project):
+    """List-position dead ref, tombstone without blob_refs: export
+    omits the blob via the _ref_all list walk (R219 F1)."""
+    import hashlib
+
+    src = TxLog.open(project / "a")
+    digest = hashlib.sha256(b"exact payload").hexdigest()
+    _did = _seed_custom(src, [f"blob:sha256:{digest}"])
+    _plant(project, "a", digest)
+    _craft_redact_no_refs(src, _did)
+    out = project / "exp"
+    export_log(src, out)
+    _man = json.loads((out / "manifest.json").read_text())
+    assert digest not in _man["blobs"]
+    assert not (out / "blobs" / "sha256" / digest).exists()
+    assert verify_export(out)["ok"] is True
