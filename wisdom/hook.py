@@ -148,9 +148,13 @@ def handle(harness, event, doc, now=None):
                     "tool_response must be JSON-encodable") from err
             if text:
                 digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+                _idem_src = (
+                    f"{len(harness)}:{harness}\x00{len(session)}:{session}"
+                    f"\x00{digest}").encode("utf-8", "surrogatepass")
+                _idem = hashlib.sha256(_idem_src).hexdigest()[:32]
                 checkpoint(log, _request(
                     session, harness, project_id=pid,
-                    idempotency_key=f"hook:{harness}:{session}:tool:{digest}",
+                    idempotency_key=f"hook:{_idem}",
                     boundary="tool_output", channel="tool_output",
                     observations=[{
                         "e": f"tool:{session}:{digest}",

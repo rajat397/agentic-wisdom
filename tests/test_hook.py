@@ -408,6 +408,9 @@ def test_post_tool_use_charset_literals(project):
     _cases = (
         ("tablead", "\t\t" + "x" * 13000, "x" * 12000),
         ("tabbound", "x" * 11999 + "\t" + "y" * 100, "x" * 11999),
+        ("leadws", "\n\r\x0b\f\u00a0" + "x" * 13000, "x" * 12000),
+        ("boundws", "x" * 11995 + "\n\r\x0b\f\u00a0" + "y" * 100,
+         "x" * 11995),
     )
     for _tag, _resp, _expect in _cases:
         _pdir = project / _tag
@@ -463,3 +466,56 @@ def test_post_tool_use_absent_direct_handle_silence(project):
     ).fetchone()
     assert n == 0
     log.close()
+
+
+def test_post_tool_use_idem_key_components(project):
+    """Idempotency key injective + pattern-safe over harness/session
+    alphabets (R236 F1)."""
+    from wisdom.hook import handle
+    from wisdom.txlog import TxLog
+
+    _text = "idem component fact"
+
+    def _count(_pdir):
+        _log = TxLog.open(_pdir)
+        (n,) = _log.conn.execute(
+            "SELECT count(*) FROM datom WHERE a='wisdom.tool.output'"
+        ).fetchone()
+        _log.close()
+        return n
+
+    # Boundary-shift pair: distinct keys must both retain.
+    _p1 = project / "boundary"
+    TxLog.open(_p1).close()
+    for _harness, _session in (("ab", "c"), ("a", "bc")):
+        assert handle(_harness, "PostToolUse",
+                      {"cwd": str(_p1), "session_id": _session,
+                       "tool_response": _text}) == ""
+    assert _count(_p1) == 2
+
+    # Colon-bearing components: no live collision.
+    _p2 = project / "colon"
+    TxLog.open(_p2).close()
+    assert handle("a", "PostToolUse",
+                  {"cwd": str(_p2), "session_id": "b:c",
+                   "tool_response": _text}) == ""
+    assert handle("a:b", "PostToolUse",
+                  {"cwd": str(_p2), "session_id": "c",
+                   "tool_response": _text}) == ""
+    assert _count(_p2) == 2
+
+    # Pattern-unsafe session: non-ASCII retains.
+    _p3 = project / "cafe"
+    TxLog.open(_p3).close()
+    assert handle("claude", "PostToolUse",
+                  {"cwd": str(_p3), "session_id": "cafe\u00e9-session",
+                   "tool_response": _text}) == ""
+    assert _count(_p3) == 1
+
+    # Overlong session: derived key stays within ops pattern/length.
+    _p4 = project / "long"
+    TxLog.open(_p4).close()
+    assert handle("claude", "PostToolUse",
+                  {"cwd": str(_p4), "session_id": "s" * 200,
+                   "tool_response": _text}) == ""
+    assert _count(_p4) == 1
