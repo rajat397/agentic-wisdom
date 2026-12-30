@@ -205,10 +205,11 @@ def _mapped_integrity_problems(tests_dir, mapped_names):
                 f"shadowed test {_nm} in {path.name} (non-def binding)")
 
         def _catches_assertion(_t):
+            _names = ("AssertionError", "Exception", "BaseException")
             if isinstance(_t, _ast.Name):
-                return _t.id == "AssertionError"
+                return _t.id in _names
             if isinstance(_t, _ast.Attribute):
-                return _t.attr == "AssertionError"
+                return _t.attr in _names
             if isinstance(_t, _ast.Tuple):
                 return any(_catches_assertion(_e) for _e in _t.elts)
             return False
@@ -225,7 +226,7 @@ def _mapped_integrity_problems(tests_dir, mapped_names):
                                    _ast.AsyncFunctionDef, _ast.ClassDef,
                                    _ast.Lambda)):
                     continue
-                if isinstance(_n, _ast.Try):
+                if isinstance(_n, _ast.Try) or (getattr(_ast, "TryStar", None) is not None and isinstance(_n, _ast.TryStar)):
                     _catches = any(
                         _h.type is None or _catches_assertion(_h.type)
                         for _h in _n.handlers)
@@ -236,9 +237,9 @@ def _mapped_integrity_problems(tests_dir, mapped_names):
                     _stack.extend((_c, _swallowed) for _c in _n.orelse)
                     _stack.extend((_c, _swallowed) for _c in _n.finalbody)
                     continue
-                if isinstance(_n, _ast.If) \
+                if isinstance(_n, (_ast.If, _ast.While)) \
                         and isinstance(_n.test, _ast.Constant) \
-                        and _n.test.value is False:
+                        and not _n.test.value:
                     _stack.extend((_c, _swallowed) for _c in _n.orelse)
                     continue
                 _stack.extend((_c, _swallowed)

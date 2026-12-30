@@ -449,3 +449,20 @@ def test_legacy_shaped_value_vhash_backfilled_on_open(project):
         "SELECT v_hash FROM datom WHERE id = ?", (_dead,)).fetchone()
     assert vh2 is None
     log2.close()
+    # Divergent v_json (garbage) on a destroyed-key enc row: still NULL,
+    # never the shred-marker hash (R248 F1).
+    log = TxLog.open(project)
+    _div = _seed(log, text="divergent zebra fact", key="div1")
+    log.destroy_key(_div)
+    log.conn.execute("DROP TRIGGER IF EXISTS datom_no_update")
+    log.conn.execute(
+        "UPDATE datom SET v_json = 'garbage' WHERE id = ?", (_div,))
+    log.conn.execute("DROP INDEX IF EXISTS idx_datom_vhash")
+    log.conn.execute("ALTER TABLE datom DROP COLUMN v_hash")
+    log.conn.commit()
+    log.close()
+    log3 = TxLog.open(project)
+    (vh3,) = log3.conn.execute(
+        "SELECT v_hash FROM datom WHERE id = ?", (_div,)).fetchone()
+    assert vh3 is None
+    log3.close()

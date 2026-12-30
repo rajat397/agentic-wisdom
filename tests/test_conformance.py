@@ -376,16 +376,97 @@ def test_verify_registry_hollow_swallowed_and_dead(tmp_path, monkeypatch):
         "        assert 1 == 2\n"
         "\n"
         "def test_real():\n"
-        "    assert 1 == 1\n")
+        "    assert 1 == 1\n"
+        "\n"
+        "def test_except_exception():\n"
+        "    try:\n"
+        "        assert 1 == 2\n"
+        "    except Exception:\n"
+        "        pass\n"
+        "\n"
+        "def test_while_false():\n"
+        "    while False:\n"
+        "        assert 1 == 2\n"
+        "\n"
+        "def test_handler_assert():\n"
+        "    try:\n"
+        "        raise ValueError('x')\n"
+        "    except ValueError:\n"
+        "        assert 1 == 1\n"
+        "\n"
+        "def test_orelse_assert():\n"
+        "    try:\n"
+        "        pass\n"
+        "    except ValueError:\n"
+        "        pass\n"
+        "    else:\n"
+        "        assert 1 == 1\n"
+        "\n"
+        "def test_finally_assert():\n"
+        "    try:\n"
+        "        pass\n"
+        "    finally:\n"
+        "        assert 1 == 1\n"
+        "\n"
+        "def test_if_false_else():\n"
+        "    if False:\n"
+        "        assert 1 == 2\n"
+        "    else:\n"
+        "        assert 1 == 1\n"
+        "\n"
+        "def test_handler_after_swallow():\n"
+        "    try:\n"
+        "        assert 1 == 2\n"
+        "    except AssertionError:\n"
+        "        assert 1 == 1\n")
     _orig_spec_ids = _conf.spec_ids
-    monkeypatch.setattr(
-        _conf, "spec_ids",
-        lambda root: ["C-990001", "C-990002", "C-990003"])
+    _spec = ["C-990001", "C-990002", "C-990003", "C-990004", "C-990005",
+             "C-990006", "C-990007", "C-990008", "C-990009", "C-990010"]
+    monkeypatch.setattr(_conf, "spec_ids", lambda root: _spec)
     monkeypatch.setitem(_conf.SHIPPED, "C-990001", "test_swallowed")
     monkeypatch.setitem(_conf.SHIPPED, "C-990002", "test_dead")
     monkeypatch.setitem(_conf.SHIPPED, "C-990003", "test_real")
+    monkeypatch.setitem(_conf.SHIPPED, "C-990004", "test_except_exception")
+    monkeypatch.setitem(_conf.SHIPPED, "C-990005", "test_while_false")
+    monkeypatch.setitem(_conf.SHIPPED, "C-990006", "test_handler_assert")
+    monkeypatch.setitem(_conf.SHIPPED, "C-990007", "test_orelse_assert")
+    monkeypatch.setitem(_conf.SHIPPED, "C-990008", "test_finally_assert")
+    monkeypatch.setitem(_conf.SHIPPED, "C-990009", "test_if_false_else")
+    monkeypatch.setitem(_conf.SHIPPED, "C-990010", "test_handler_after_swallow")
     _ok, _problems = _conf.verify_registry(tmp_path)
     assert any("hollow test test_swallowed" in _p for _p in _problems)
     assert any("hollow test test_dead" in _p for _p in _problems)
     assert not any("hollow test test_real" in _p for _p in _problems)
+    assert any("hollow test test_except_exception" in _p for _p in _problems)
+    assert any("hollow test test_while_false" in _p for _p in _problems)
+    assert not any("hollow test test_handler_assert" in _p for _p in _problems)
+    assert not any("hollow test test_orelse_assert" in _p for _p in _problems)
+    assert not any("hollow test test_finally_assert" in _p for _p in _problems)
+    assert not any("hollow test test_if_false_else" in _p for _p in _problems)
+    assert not any("hollow test test_handler_after_swallow" in _p
+                   for _p in _problems)
     assert _orig_spec_ids is not None
+
+
+def test_verify_registry_hollow_try_star(tmp_path, monkeypatch):
+    """except* AssertionError swallows asserts on 3.11+ (R248 F3)."""
+    import sys
+
+    import pytest
+
+    if sys.version_info < (3, 11):
+        pytest.skip("except* requires Python 3.11+")
+    import wisdom.conformance as _conf
+
+    _tests = tmp_path / "tests"
+    _tests.mkdir(parents=True)
+    (_tests / "test_trystar.py").write_text(
+        "def test_try_star():\n"
+        "    try:\n"
+        "        assert 1 == 2\n"
+        "    except* AssertionError:\n"
+        "        pass\n")
+    monkeypatch.setattr(_conf, "spec_ids", lambda root: ["C-990020"])
+    monkeypatch.setitem(_conf.SHIPPED, "C-990020", "test_try_star")
+    _ok, _problems = _conf.verify_registry(tmp_path)
+    assert any("hollow test test_try_star" in _p for _p in _problems)

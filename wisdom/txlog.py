@@ -586,7 +586,11 @@ class TxLog:
                 _assert_no_surrogates(content, "legacy content")
                 v = content.get("v")
                 if isinstance(v, dict) and set(v) == {"enc"}:
-                    if not self._stored_checkable(did, vj):
+                    _krow = self.conn.execute(
+                        "SELECT CAST(wrapped AS BLOB) FROM datom_keys"
+                        " WHERE CAST(datom_id AS BLOB) = CAST(? AS BLOB)",
+                        (did,)).fetchone()
+                    if _krow is None:
                         continue  # key destroyed: original hash unrecoverable; stays NULL
                     _pv = self.plain_v(v, did)
                     try:

@@ -1412,3 +1412,34 @@ def test_auditor_uppercase_corpus_sha_matches(tmp_path):
         capture_output=True, text=True, check=False)
     assert r.returncode == 0, r.stdout + r.stderr
     assert json.loads(r.stdout)["verdict"] == "reproduced"
+
+
+def test_auditor_uppercase_corpus_arg_matches(tmp_path):
+    """Uppercase corpus_sha256 arg matches lowercase prereg (R248 F2)."""
+    import hashlib
+
+    from auditor.audit import check_report
+
+    corpus = tmp_path / "bench.jsonl"
+    corpus.write_text("{}\n")
+    sha = hashlib.sha256(corpus.read_bytes()).hexdigest()
+    cand = metric_envelope("M1-SRR", value=0.25, k=1, n=4,
+                           denominator="d", weighting="uniform")
+    cand = {**cand, "ci95": [0.0, 1.0]}
+    results = {"metrics": [cand], "candidate_commit": "abc1234"}
+    benvs = [{**metric_envelope("M1-SRR", value=0.25, k=1, n=4,
+                                denominator="d", weighting="uniform"),
+              "ci95": [0.0, 1.0]}]
+    baseline = {"metrics": benvs}
+    report = check_report(
+        results,
+        repro_command=f"{sys.executable} {AUDIT} results.json",
+        corpus=str(corpus), corpus_sha256=sha.upper(),
+        prereg={"corpus_sha256": sha, "commit": "abc1234"},
+        commit="abc1234", baseline=baseline,
+        baseline_cmd=_reproduce_script(tmp_path, [0.25], "repro-base.py"),
+        reproduce_cmd=_reproduce_script(tmp_path, [0.25], "repro-cand.py"),
+        seeds=3)
+    assert not any("corpus hash does not match" in f["claim"]
+                   for f in report["findings"]), report["findings"]
+    assert report["verdict"] == "reproduced", report
