@@ -742,6 +742,10 @@ def test_verify_registry_missing_loop_legs(tmp_path, monkeypatch):
                for _p in _problems)
     assert not any("C-990040" in _p for _p in _problems)
     assert not any("C-990042" in _p for _p in _problems)
+    _ok2, _problems2 = _conf.verify_registry(str(tmp_path))
+    assert not any("root must be a path" in _p for _p in _problems2)
+    assert any("C-990041 -> test_absent_shipped missing" in _p
+               for _p in _problems2)
 
 
 def test_verify_registry_integrity_survives_unreadable(tmp_path, monkeypatch):
@@ -752,16 +756,66 @@ def test_verify_registry_integrity_survives_unreadable(tmp_path, monkeypatch):
     _tests.mkdir(parents=True)
     (_tests / "test_hollow.py").write_text(
         "def test_hollow_mapped():\n"
+        "    pass\n"
+        "def test_hollow_mapped2():\n"
         "    pass\n")
     (_tests / "test_bad.py").write_bytes(b"\x00def test_x(): pass\n")
-    monkeypatch.setattr(_conf, "spec_ids", lambda root: ["C-990050"])
+    monkeypatch.setattr(_conf, "spec_ids",
+                        lambda root: ["C-990050", "C-990051"])
     monkeypatch.setattr(_conf, "SHIPPED",
                         {"C-990050": "test_hollow_mapped"})
-    monkeypatch.setattr(_conf, "PARTIAL", {})
+    monkeypatch.setattr(_conf, "PARTIAL",
+                        {"C-990051": ("test_hollow_mapped2", "x")})
     monkeypatch.setattr(_conf, "DEFERRED", {})
     _ok, _problems = _conf.verify_registry(tmp_path)
     assert not _ok
     assert any("unreadable test file" in _p for _p in _problems)
     assert any("suppressed" in _p for _p in _problems)
     assert any("hollow test test_hollow_mapped" in _p for _p in _problems)
+    assert any("2 mapped-test checks suppressed" in _p for _p in _problems)
     assert not any("missing" in _p for _p in _problems)
+
+
+def test_verify_registry_integrity_partial_leg(tmp_path, monkeypatch):
+    """Hollow PARTIAL-mapped test flagged via integrity (R256 F1)."""
+    import wisdom.conformance as _conf
+
+    _tests = tmp_path / "tests"
+    _tests.mkdir(parents=True)
+    (_tests / "test_m.py").write_text(
+        "def test_ok_shipped():\n"
+        "    assert 1 == 1\n"
+        "def test_hollow_partial():\n"
+        "    pass\n")
+    monkeypatch.setattr(_conf, "spec_ids",
+                        lambda root: ["C-990060", "C-990061"])
+    monkeypatch.setattr(_conf, "SHIPPED",
+                        {"C-990060": "test_ok_shipped"})
+    monkeypatch.setattr(_conf, "PARTIAL",
+                        {"C-990061": ("test_hollow_partial", "x")})
+    monkeypatch.setattr(_conf, "DEFERRED", {})
+    _ok, _problems = _conf.verify_registry(tmp_path)
+    assert not _ok
+    assert any("hollow test test_hollow_partial" in _p for _p in _problems)
+    assert not any("hollow test test_ok_shipped" in _p for _p in _problems)
+    assert not any("missing" in _p for _p in _problems)
+
+
+def test_verify_registry_overlap_deferred_conjuncts(tmp_path, monkeypatch):
+    """SHIPPED∩DEFERRED and PARTIAL∩DEFERRED overlaps reported (R256 F2)."""
+    import wisdom.conformance as _conf
+
+    for _tag, _shipped, _partial in (
+            ("sd", {"C-990070": "test_ok"}, {}),
+            ("pd", {}, {"C-990070": ("test_ok", "x")})):
+        _root = tmp_path / _tag
+        (_root / "tests").mkdir(parents=True)
+        (_root / "tests" / "test_ok.py").write_text(
+            "def test_ok():\n    assert 1 == 1\n")
+        monkeypatch.setattr(_conf, "spec_ids", lambda root: ["C-990070"])
+        monkeypatch.setattr(_conf, "SHIPPED", _shipped)
+        monkeypatch.setattr(_conf, "PARTIAL", _partial)
+        monkeypatch.setattr(_conf, "DEFERRED", {"C-990070": "WPx"})
+        _ok, _problems = _conf.verify_registry(_root)
+        assert not _ok, _tag
+        assert any("mapped more than once" in _p for _p in _problems), _tag
