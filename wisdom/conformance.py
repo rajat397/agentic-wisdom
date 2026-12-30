@@ -289,10 +289,10 @@ def verify_registry(root):
                 [(k, v[0]) for k, v in PARTIAL.items()]:
             if test_name not in names:
                 problems.append(f"{cid} -> {test_name} missing")
-        problems += _mapped_integrity_problems(
-            root / "tests",
-            set(SHIPPED.values())
-            | {v[0] for v in PARTIAL.values()})
+    problems += _mapped_integrity_problems(
+        root / "tests",
+        set(SHIPPED.values())
+        | {v[0] for v in PARTIAL.values()})
     return not problems, problems
 
 

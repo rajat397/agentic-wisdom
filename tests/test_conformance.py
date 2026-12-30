@@ -711,3 +711,57 @@ def test_verify_registry_hollow_try_star(tmp_path, monkeypatch):
     monkeypatch.setitem(_conf.SHIPPED, "C-990020", "test_try_star")
     _ok, _problems = _conf.verify_registry(tmp_path)
     assert any("hollow test test_try_star" in _p for _p in _problems)
+
+
+def test_verify_registry_missing_loop_legs(tmp_path, monkeypatch):
+    """Absent mapped tests reported per leg (R255 F1)."""
+    import wisdom.conformance as _conf
+
+    _tests = tmp_path / "tests"
+    _tests.mkdir(parents=True)
+    (_tests / "test_m.py").write_text(
+        "def test_present_shipped():\n"
+        "    assert 1 == 1\n"
+        "def test_present_partial():\n"
+        "    assert 1 == 1\n")
+    monkeypatch.setattr(
+        _conf, "spec_ids",
+        lambda root: ["C-990040", "C-990041", "C-990042", "C-990043"])
+    monkeypatch.setattr(_conf, "SHIPPED",
+                        {"C-990040": "test_present_shipped",
+                         "C-990041": "test_absent_shipped"})
+    monkeypatch.setattr(_conf, "PARTIAL",
+                        {"C-990042": ("test_present_partial", "x"),
+                         "C-990043": ("test_absent_partial", "x")})
+    monkeypatch.setattr(_conf, "DEFERRED", {})
+    _ok, _problems = _conf.verify_registry(tmp_path)
+    assert not _ok
+    assert any("C-990041 -> test_absent_shipped missing" in _p
+               for _p in _problems)
+    assert any("C-990043 -> test_absent_partial missing" in _p
+               for _p in _problems)
+    assert not any("C-990040" in _p for _p in _problems)
+    assert not any("C-990042" in _p for _p in _problems)
+
+
+def test_verify_registry_integrity_survives_unreadable(tmp_path, monkeypatch):
+    """Integrity runs despite unreadable sibling (R255 F2)."""
+    import wisdom.conformance as _conf
+
+    _tests = tmp_path / "tests"
+    _tests.mkdir(parents=True)
+    (_tests / "test_hollow.py").write_text(
+        "def test_hollow_mapped():\n"
+        "    pass\n")
+    (_tests / "test_bad.py").write_bytes(b"\x00def test_x(): pass\n")
+    monkeypatch.setattr(_conf, "spec_ids", lambda root: ["C-990050"])
+    monkeypatch.setattr(_conf, "SHIPPED",
+                        {"C-990050": "test_hollow_mapped"})
+    monkeypatch.setattr(_conf, "PARTIAL", {})
+    monkeypatch.setattr(_conf, "DEFERRED", {})
+    _ok, _problems = _conf.verify_registry(tmp_path)
+    assert not _ok
+    assert any("unreadable test file" in _p for _p in _problems)
+    assert any("suppressed" in _p for _p in _problems)
+    assert any("hollow test test_hollow_mapped" in _p for _p in _problems)
+    assert not any("missing" in _p for _p in _problems)
