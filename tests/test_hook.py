@@ -662,6 +662,11 @@ def test_brief_cache_filename_branch_and_mode_collisions(project):
     from wisdom.hook import handle
     from wisdom.txlog import TxLog
 
+    import re as _re
+
+    def re_enc(_src):
+        return _re.sub(r"[^A-Za-z0-9._-]", "_", _src)
+
     def _prime(_pdir, _sess, _agent=None):
         _doc = {"cwd": str(_pdir), "session_id": _sess}
         _ev = "UserPromptSubmit"
@@ -703,6 +708,27 @@ def test_brief_cache_filename_branch_and_mode_collisions(project):
     assert len(_files(_pdir)) == 2
     log.close()
 
+    # Prefix-40 codomain pair: B is literally A's hashed stem (R244 F1).
+    _pdir = project / "codomain40"
+    _log = _seed(_pdir)
+    _sa = "x" * 70 + "a"
+    _src_a = f"{len(_sa)}:{_sa}"
+    _enc_a = re_enc(_src_a)
+    _stem_b = f"{_enc_a[:40]}-{hashlib.sha256(_src_a.encode()).hexdigest()[:12]}"
+    assert _prime(_pdir, _sa)
+    assert _prime(_pdir, _stem_b)
+    assert len(_files(_pdir)) == 2
+    _log.close()
+
+    # >251-char identity-safe session: hashed name persists, replay
+    # suppressed (R244 F2).
+    _pdir = project / "longsafe"
+    _log = _seed(_pdir)
+    _sess300 = "s" * 300
+    assert _prime(_pdir, _sess300)
+    assert _prime(_pdir, _sess300) == ""
+    _log.close()
+
     # Subagent partition pair.
     _pdir = project / "subpart"
     log = _seed(_pdir)
@@ -721,7 +747,8 @@ def test_subagent_nonstr_agent_typed_reject(project):
 
     log = _seed(project)
     for _extra in ({"agent_id": 123}, {"agent_type": True},
-                   {"agent_id": 1.5}):
+                   {"agent_id": 1.5},
+                   {"agent_id": "worker", "agent_type": True}):
         with pytest.raises(WisdomError) as _ei:
             hook.handle("claude", "SubagentStart",
                         {"cwd": str(project), "session_id": "s1", **_extra})
