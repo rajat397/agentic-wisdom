@@ -333,3 +333,33 @@ def test_portability_fidelity_blob_stat_oserror_valueerror(project, tmp_path):
     _bdir_b.write_bytes(b"not a directory")
     with pytest.raises(ValueError, match="blob stat failed"):
         portability_fidelity(project / "a", project / "b")
+
+
+def test_portability_fidelity_blob_present_counted(project, tmp_path):
+    """Present B blob counts present (S_ISREG happy leg) (R224 F1)."""
+    import hashlib
+
+    from wisdom.portability import export_log, import_export
+
+    src = TxLog.open(project / "a")
+    _h = hashlib.sha256(b"present-blob").hexdigest()
+    checkpoint(src, {
+        "protocol_version": "0.1", "idempotency_key": "wp10-pfpresent-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:pfpres", "a": "wisdom.fact.claim",
+                          "v": f"blob:sha256:{_h}"}],
+    }, now=NOW)
+    _bdir = project / "a" / ".wisdom" / "blobs" / "sha256"
+    _bdir.mkdir(parents=True, exist_ok=True)
+    (_bdir / _h).write_bytes(b"present-blob")
+    _out = tmp_path / "exp"
+    export_log(src, str(_out))
+    src.close()
+    dst = TxLog.open(project / "b")
+    import_export(dst, str(_out), role="owner", principal="user:rajat",
+                  session="session:imp")
+    dst.close()
+    env = portability_fidelity(project / "a", project / "b")
+    assert env["blob_availability"] == {"present": 1, "missing": 0}, env

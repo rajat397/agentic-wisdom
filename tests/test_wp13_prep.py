@@ -14449,3 +14449,44 @@ def test_load_scenario_symlink_nonregular_valueerror(tmp_path):
     _link.symlink_to(_real)
     with pytest.raises(ValueError, match="non-regular scenario file"):
         load_scenario_jsonl(_link)
+
+
+def test_bench_read_oserror_valueerror(tmp_path, monkeypatch):
+    """read_text OSError in loader: ValueError family (R224 F2)."""
+    from pathlib import Path as _P
+
+    import pytest
+
+    from wisdom.bench.metrics import load_scenario_jsonl
+
+    _f = tmp_path / "s.jsonl"
+    _f.write_text('{"name": "x"}\n')
+
+    def _boom(self, *a, **k):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(_P, "read_text", _boom)
+    with pytest.raises(ValueError):
+        load_scenario_jsonl(str(_f))
+
+
+def test_bench_lstat_type_runtime_members_valueerror(tmp_path, monkeypatch):
+    """lstat except-tuple TypeError/RuntimeError members: ValueError
+    family (R224 F3)."""
+    from pathlib import Path as _P
+
+    import pytest
+
+    from wisdom.bench.metrics import load_scenario_jsonl
+
+    with pytest.raises(ValueError):
+        load_scenario_jsonl(123)
+    _f = tmp_path / "s.jsonl"
+    _f.write_text("{}\n")
+
+    def _boom(self, *a, **k):
+        raise RuntimeError("synthetic lstat failure")
+
+    monkeypatch.setattr(_P, "lstat", _boom)
+    with pytest.raises(ValueError):
+        load_scenario_jsonl(str(_f))
