@@ -87,7 +87,8 @@ def test_handoff_budget_type_legs(project):
             ("itemsstr", {"max_tokens": 2000, "max_items": "x"}),
             ("itemsfloat", {"max_tokens": 2000, "max_items": 2.0}),
             ("itemsbool", {"max_tokens": 2000, "max_items": True}),
-            ("missingtok", {})):
+            ("missingtok", {}),
+            ("missingtokitems", {"max_items": 2})):
         _log = TxLog.open(project / _tag)
         with pytest.raises(WisdomError) as err:
             handoff(_log, _request(budget=_budget), now=NOW)
