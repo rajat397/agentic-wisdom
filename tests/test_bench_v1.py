@@ -297,3 +297,39 @@ def test_portability_fidelity_blob_availability_nonregular(project, tmp_path):
         env = portability_fidelity(_a, _b)
         assert env["blob_availability"] == {"present": 0, "missing": 1}, \
             (_tag, env)
+
+
+def test_portability_fidelity_blob_stat_oserror_valueerror(project, tmp_path):
+    """Non-ENOENT blob stat error raises ValueError, not missing (R223 F1)."""
+    import hashlib
+    import shutil
+
+    import pytest
+
+    from wisdom.portability import export_log, import_export
+
+    src = TxLog.open(project / "a")
+    _h = hashlib.sha256(b"enotdir-blob").hexdigest()
+    checkpoint(src, {
+        "protocol_version": "0.1", "idempotency_key": "wp10-pfenotdir-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:pfnotdir", "a": "wisdom.fact.claim",
+                          "v": f"blob:sha256:{_h}"}],
+    }, now=NOW)
+    _bdir_a = project / "a" / ".wisdom" / "blobs" / "sha256"
+    _bdir_a.mkdir(parents=True, exist_ok=True)
+    (_bdir_a / _h).write_bytes(b"enotdir-blob")
+    _out = tmp_path / "exp"
+    export_log(src, str(_out))
+    src.close()
+    dst = TxLog.open(project / "b")
+    import_export(dst, str(_out), role="owner", principal="user:rajat",
+                  session="session:imp")
+    dst.close()
+    _bdir_b = project / "b" / ".wisdom" / "blobs" / "sha256"
+    shutil.rmtree(_bdir_b)
+    _bdir_b.write_bytes(b"not a directory")
+    with pytest.raises(ValueError, match="blob stat failed"):
+        portability_fidelity(project / "a", project / "b")

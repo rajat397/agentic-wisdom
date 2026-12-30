@@ -14435,3 +14435,17 @@ def test_differ_refuses_fifo_master(tmp_path):
     _os.mkfifo(_master)
     with pytest.raises(ValueError):
         projections(str(proj))
+
+
+def test_load_scenario_symlink_nonregular_valueerror(tmp_path):
+    """Direct loader: symlinked scenario refused at S_ISREG leg (R223 F2)."""
+    import pytest
+
+    from wisdom.bench.metrics import load_scenario_jsonl
+
+    _real = tmp_path / "real.jsonl"
+    _real.write_text('{"ground_truth": {}}\n', encoding="utf-8")
+    _link = tmp_path / "link.jsonl"
+    _link.symlink_to(_real)
+    with pytest.raises(ValueError, match="non-regular scenario file"):
+        load_scenario_jsonl(_link)
