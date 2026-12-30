@@ -368,4 +368,98 @@ def test_post_tool_use_sequential_distinct_and_redelivery(project):
     assert _conts[0]["e"] == f"tool:s1:{_dg}"
     assert _conts[0]["provenance"]["channel"] == "tool_output"
     assert _conts[0]["provenance"]["session_id"] == "s1"
+    assert _conts[0]["provenance"]["harness_id"] == "claude"
+    log.close()
+
+
+def test_post_tool_use_cross_session_and_harness_retained(project):
+    """Same text across sessions/harnesses retained (R235 F1/F2)."""
+    import hashlib
+
+    from wisdom.hook import handle
+
+    log = _seed(project)
+    _text = "cross zebra output"
+    for _harness, _session in (("claude", "s1"), ("claude", "s2"),
+                               ("opencode", "s2")):
+        _out = handle(_harness, "PostToolUse",
+                      {"cwd": str(project), "session_id": _session,
+                       "tool_response": _text})
+        assert _out == ""
+    _rows = log.conn.execute(
+        "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB)"
+        " FROM datom WHERE a='wisdom.tool.output' ORDER BY rowid").fetchall()
+    assert len(_rows) == 3
+    _conts = [log.plain_content(r[1], r[0], r[2]) for r in _rows]
+    _dg = hashlib.sha256(_text.encode("utf-8")).hexdigest()[:12]
+    assert [c["e"] for c in _conts] == [f"tool:s1:{_dg}", f"tool:s2:{_dg}",
+                                        f"tool:s2:{_dg}"]
+    assert [_c["provenance"]["harness_id"] for _c in _conts] == [
+        "claude", "claude", "opencode"]
+    assert [_c["provenance"]["session_id"] for _c in _conts] == [
+        "s1", "s2", "s2"]
+    log.close()
+
+
+def test_post_tool_use_charset_literals(project):
+    """Tab/non-ASCII geometries pin strip/encode/decode literals (R235 F3)."""
+    import hashlib
+
+    _cases = (
+        ("tablead", "\t\t" + "x" * 13000, "x" * 12000),
+        ("tabbound", "x" * 11999 + "\t" + "y" * 100, "x" * 11999),
+    )
+    for _tag, _resp, _expect in _cases:
+        _pdir = project / _tag
+        log = _seed(_pdir)
+        r = _run("PostToolUse", {"cwd": str(_pdir), "session_id": "s1",
+                                 "tool_response": _resp})
+        assert r.returncode == 0 and r.stdout == "", _tag
+        _row = log.conn.execute(
+            "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB)"
+            " FROM datom WHERE a='wisdom.tool.output'").fetchone()
+        assert _row is not None, _tag
+        assert log.plain_content(_row[1], _row[0], _row[2])["v"] == _expect, _tag
+        log.close()
+
+    _pdir = project / "cafe"
+    log = _seed(_pdir)
+    r = _run("PostToolUse", {"cwd": str(_pdir), "session_id": "s1",
+                             "tool_response": {"stdout": "caf\u00e9"}})
+    assert r.returncode == 0 and r.stdout == ""
+    _row = log.conn.execute(
+        "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB)"
+        " FROM datom WHERE a='wisdom.tool.output'").fetchone()
+    assert _row is not None
+    assert log.plain_content(_row[1], _row[0], _row[2])["v"] == \
+        '{"stdout":"caf\u00e9"}'
+    log.close()
+
+    _pdir = project / "e-acute"
+    log = _seed(_pdir)
+    r = _run("PostToolUse", {"cwd": str(_pdir), "session_id": "s1",
+                             "tool_response": "\u00e9" * 7000})
+    assert r.returncode == 0 and r.stdout == ""
+    _row = log.conn.execute(
+        "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB)"
+        " FROM datom WHERE a='wisdom.tool.output'").fetchone()
+    assert _row is not None
+    _cont = log.plain_content(_row[1], _row[0], _row[2])
+    assert _cont["v"] == "\u00e9" * 6000
+    _dg = hashlib.sha256(("\u00e9" * 6000).encode("utf-8")).hexdigest()[:12]
+    assert _cont["e"] == f"tool:s1:{_dg}"
+    log.close()
+
+
+def test_post_tool_use_absent_direct_handle_silence(project):
+    """Direct handle() absent-input silence, no NameError (R235 F4)."""
+    from wisdom.hook import handle
+
+    log = _seed(project)
+    assert handle("claude", "PostToolUse",
+                  {"cwd": str(project), "session_id": "s1"}) == ""
+    (n,) = log.conn.execute(
+        "SELECT count(*) FROM datom WHERE a='wisdom.tool.output'"
+    ).fetchone()
+    assert n == 0
     log.close()
