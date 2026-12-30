@@ -225,3 +225,32 @@ def test_cli_forget_partial_receipt_exit_5(project):
                  json.dumps(req))
     assert json.loads(r2.stdout)["status"] == "partial"
     assert r2.returncode == 5
+
+
+def test_cli_verify_exit_codes(project, tmp_path):
+    """CLI verify: clean export rc0, tampered export rc2 (R226 F6)."""
+    import hashlib
+
+    from wisdom.ops import checkpoint
+    from wisdom.portability import export_log
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    _h = hashlib.sha256(b"cli-verify-blob").hexdigest()
+    checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "cli-verify-seed-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1.18.35"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:cvfy", "a": "wisdom.fact.claim",
+                          "v": "cli verify fact"}],
+    }, now="2026-12-23T00:00:00.000000Z")
+    _bdir = project / ".wisdom" / "blobs" / "sha256"
+    _bdir.mkdir(parents=True, exist_ok=True)
+    (_bdir / _h).write_bytes(b"cli-verify-blob")
+    _out = tmp_path / "exp"
+    export_log(log, _out)
+    log.close()
+    assert run_cli(["verify", str(_out)]).returncode == 0
+    (_out / "blobs" / "sha256" / _h).write_bytes(b"tampered")
+    assert run_cli(["verify", str(_out)]).returncode == 2

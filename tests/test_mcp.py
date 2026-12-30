@@ -395,3 +395,33 @@ def test_mcp_resources_read_slash_project_id(project):
         assert _read["result"]["contents"]
     finally:
         c.close()
+
+
+def test_mcp_demarcate_all_separators_unit():
+    """_brief_demarcate covers all six separators, CRLF as one (R226 F1)."""
+    from wisdom.mcp_server import _brief_demarcate
+    from wisdom.paging import QUOTE_PREFIX as QP
+
+    _inp = QP + "a\r\nb\rc\nd\u2028e\u2029f\u0085g"
+    _exp = (QP + "a" + "\n" + QP + "b" + "\n" + QP + "c" + "\n" + QP
+            + "d" + "\n" + QP + "e" + "\n" + QP + "f" + "\n" + QP + "g")
+    assert _brief_demarcate(_inp) == _exp
+
+
+def test_mcp_brief_pid_unicode_separator_sanitized(project):
+    """Pid with U+2028 sanitized in brief identity line (R226 F1)."""
+    from urllib.parse import quote
+
+    from wisdom.mcp_server import _read_resource
+    from wisdom.ops import checkpoint
+
+    log = TxLog.open(project)
+    checkpoint(log, {**REQ, "idempotency_key": "mcp-piduni-1",
+                     "project_id": "project:a\u2028b"}, now=NOW)
+    _pid = "project:a\u2028b"
+    _uri = f"wisdom://{quote(_pid, safe=':')}/brief"
+    _out = _read_resource(log, _uri)
+    _identity = _out["text"].splitlines()[0]
+    assert "project:a_b" in _identity
+    assert "\u2028" not in _identity
+    log.close()

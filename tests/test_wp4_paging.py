@@ -2188,3 +2188,30 @@ def test_per_item_cap_reject_side(project):
                                 "per_item_max_tokens": _cap})
         assert _ei.value.code == "WISDOM_E_INVALID_BUDGET", _tag
         log.close()
+
+
+def test_rank_tie_break_datom_id_ascending():
+    """Exact score tie resolves by datom id ascending (R226 F4)."""
+    from wisdom.paging import rank_candidates
+
+    _a = "sha256:" + "a" * 64
+    _b = "sha256:" + "b" * 64
+
+    def _cand(did, text):
+        return {"did": did, "score": 1.0, "trust": "user",
+                "fresh": {"state": "fresh"}, "delivered": text}
+
+    _deliverable = [
+        (_cand(_b, "alpha bravo charlie delta echo"), "belief"),
+        (_cand(_a, "one two three four five"), "belief"),
+    ]
+    ranked, _deduped = rank_candidates(_deliverable, {}, {})
+    assert [c["did"] for c, _ in ranked] == [_a, _b]
+
+
+def test_freshness_age_seconds_negative_floor():
+    """Negative fractional age floors to -1 (R226 F5)."""
+    f = freshness_of(None, None, "2026-01-01T00:00:00Z",
+                     tx_time="2026-01-01T00:00:00.500000Z", ttl_days=7,
+                     last_corroboration="2026-01-01T00:00:00.500000Z")
+    assert f["age_seconds"] == -1

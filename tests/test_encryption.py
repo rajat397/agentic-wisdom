@@ -402,3 +402,22 @@ def test_migration_probe_blob_key_heals(project):
             "SELECT v_hash FROM datom WHERE id=?", (tid,)).fetchone()[0]
         assert _vh is not None
         log2.close()
+
+
+def test_legacy_delivery_audit_columns_upgraded_on_open(project):
+    """Legacy delivery_audit missing WP9 columns gains them on open
+    (R226 F7)."""
+    log = TxLog.open(project)
+    _tid = _seed(log)
+    for _col in ("exposed", "decision_id", "outcome", "page_id",
+                 "verdict", "reason_codes", "freshness_state"):
+        log.conn.execute(f"ALTER TABLE delivery_audit DROP COLUMN {_col}")
+    log.conn.commit()
+    log.close()
+    log2 = TxLog.open(project)
+    _cols = {r[1] for r in log2.conn.execute(
+        "PRAGMA table_info(delivery_audit)")}
+    assert {"exposed", "decision_id", "outcome", "page_id", "verdict",
+            "reason_codes", "freshness_state"} <= _cols
+    assert _recall_texts(log2) == ["zebra-atrest-6789 fact"]
+    log2.close()

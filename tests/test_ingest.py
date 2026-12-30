@@ -72,3 +72,53 @@ def test_ingest_skips_secret_shaped_parts(project):
     out = project / "exp"
     export_log(log, out)
     assert verify_export(out)["ok"] is True
+
+
+def _multi_fixture(tmp_path, project_dir):
+    db = tmp_path / "multi.db"
+    conn = sqlite3.connect(db)
+    conn.executescript(SCHEMA)
+    conn.execute("INSERT INTO session VALUES ('ses_late', ?, 'late', 1000, 9000)",
+                 (str(project_dir),))
+    conn.execute("INSERT INTO session VALUES ('ses_early', ?, 'early', 1000, 1000)",
+                 (str(project_dir),))
+    conn.execute("INSERT INTO message VALUES ('msg_late','ses_late',5000,5000,?)",
+                 (json.dumps({"role": "user"}),))
+    conn.execute("INSERT INTO message VALUES ('msg_early','ses_early',1500,1500,?)",
+                 (json.dumps({"role": "user"}),))
+    conn.execute("INSERT INTO part VALUES ('prt_late','msg_late','ses_late',5000,5000,?)",
+                 (json.dumps({"type": "text", "text": "late part"}),))
+    conn.execute("INSERT INTO part VALUES ('prt_mid','msg_early','ses_early',3000,3000,?)",
+                 (json.dumps({"type": "text", "text": "mid part"}),))
+    conn.execute("INSERT INTO part VALUES ('prt_early','msg_early','ses_early',1500,1500,?)",
+                 (json.dumps({"type": "text", "text": "early part"}),))
+    conn.commit()
+    conn.close()
+    return db
+
+
+def test_ingest_limit_counts(project, tmp_path):
+    """limit bounds ingested parts exactly (R226 F2 limit)."""
+    db = _multi_fixture(tmp_path, project)
+    log = TxLog.open(project)
+    _out = ingest(log, db, project_dir=str(project), limit=1)
+    assert _out["parts"] == 1
+    log.close()
+    log2 = TxLog.open(project)
+    _out0 = ingest(log2, db, project_dir=str(project), limit=0)
+    assert _out0["parts"] == 0
+    log2.close()
+
+
+def test_ingest_session_and_part_order(project, tmp_path):
+    """Sessions by time_updated, parts by time_created (R226 F2 order)."""
+    db = _multi_fixture(tmp_path, project)
+    log = TxLog.open(project)
+    _out = ingest(log, db, project_dir=str(project))
+    assert _out["sessions"] == 2 and _out["parts"] == 3, _out
+    _rows = log.conn.execute(
+        "SELECT id, CAST(content AS BLOB) FROM datom ORDER BY rowid").fetchall()
+    _texts = [log.plain_content(r[1], r[0])["v"] for r in _rows]
+    assert _texts[:2] == ["early part", "mid part"], _texts
+    assert _texts[2] == "late part", _texts
+    log.close()

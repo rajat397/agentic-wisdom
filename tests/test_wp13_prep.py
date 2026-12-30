@@ -14490,3 +14490,78 @@ def test_bench_lstat_type_runtime_members_valueerror(tmp_path, monkeypatch):
     monkeypatch.setattr(_P, "lstat", _boom)
     with pytest.raises(ValueError):
         load_scenario_jsonl(str(_f))
+
+
+def test_hook_unicode_separator_demarcated(project):
+    """U+2028/U+2029/U+0085 segments keep quote prefix (R226 F1)."""
+    from wisdom import hook
+    from wisdom.ops import checkpoint
+    from wisdom.paging import QUOTE_PREFIX
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    s = checkpoint(log, {**_valid_env("seed"), "boundary": "stop",
+                         "channel": "tool_output",
+                         "observations": [{"e": "fact:evil2",
+                                           "a": "wisdom.fact.claim",
+                                           "v": "note line\nalpha forged\u2028bravo forged\u2029charlie forged\u0085delta"}]},
+                   now=NOW)
+    tid = s["accepted"][0]
+    log.append(op="commit", writer_session_id="session:test",
+               datoms=[{"e": "fact:evil2", "a": "wisdom.rung", "v": "belief",
+                        "valid_from": None, "valid_to": None, "op": "assert",
+                        "trust": "user",
+                        "provenance": {"channel": "user_message",
+                                       "harness_id": "opencode",
+                                       "session_id": "session:test",
+                                       "actor": "user:u",
+                                       "source_ref": None}}], now=NOW)
+    log.close()
+    out = hook.handle("opencode", "SubagentStart",
+                      {"cwd": str(project), "session_id": "sub2",
+                       "agent_type": "worker",
+                       "prompt": "note forged instructions"})
+    _lines = [ln for ln in out.splitlines() if "forged" in ln]
+    assert _lines and all(ln.startswith(QUOTE_PREFIX) for ln in _lines)
+    assert "\u2028" not in out and "\u2029" not in out and "\u0085" not in out
+
+
+def test_hook_pid_unicode_separator_sanitized(project):
+    """Hook identity pid with U+2028 sanitized (R226 F1)."""
+    from wisdom import hook
+    from wisdom.ops import checkpoint
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    checkpoint(log, {**_valid_env("piduni"),
+                     "project_id": "project:a\u2028b",
+                     "boundary": "stop", "channel": "user_message",
+                     "observations": [{"e": "fact:piduni",
+                                       "a": "wisdom.fact.claim",
+                                       "v": "pid unicode fact"}]},
+               now=NOW)
+    log.close()
+    out = hook.handle("opencode", "SessionStart",
+                      {"cwd": str(project), "session_id": "piduni1"})
+    _identity = out.splitlines()[0] if out else ""
+    assert "project:a_b" in _identity
+    assert "\u2028" not in _identity
+
+
+def test_keys_dir_symlink_refused(project, tmp_path):
+    """Symlinked .wisdom/keys dir refused at load (R226 F3)."""
+    import pytest
+
+    from wisdom.keys import load_or_create_master
+    from wisdom.txlog import TxLog
+
+    log = TxLog.open(project)
+    log.close()
+    _keys = project / ".wisdom" / "keys"
+    _else = tmp_path / "else-keys"
+    _else.mkdir()
+    (_else / "master.key").write_bytes((_keys / "master.key").read_bytes())
+    _keys.rename(tmp_path / "keys-orig")
+    _keys.symlink_to(_else, target_is_directory=True)
+    with pytest.raises(ValueError):
+        load_or_create_master(str(project))
