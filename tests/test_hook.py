@@ -365,7 +365,8 @@ def test_post_tool_use_sequential_distinct_and_redelivery(project):
     assert [c["v"] for c in _conts] == ["first zebra output",
                                         "second zebra output"]
     _dg = hashlib.sha256(b"first zebra output").hexdigest()[:12]
-    assert _conts[0]["e"] == f"tool:s1:{_dg}"
+    assert _conts[0]["e"] == (
+        f"tool:s1-{hashlib.sha256(b's1').hexdigest()[:12]}:{_dg}")
     assert _conts[0]["provenance"]["channel"] == "tool_output"
     assert _conts[0]["provenance"]["session_id"] == "s1"
     assert _conts[0]["provenance"]["harness_id"] == "claude"
@@ -392,8 +393,11 @@ def test_post_tool_use_cross_session_and_harness_retained(project):
     assert len(_rows) == 3
     _conts = [log.plain_content(r[1], r[0], r[2]) for r in _rows]
     _dg = hashlib.sha256(_text.encode("utf-8")).hexdigest()[:12]
-    assert [c["e"] for c in _conts] == [f"tool:s1:{_dg}", f"tool:s2:{_dg}",
-                                        f"tool:s2:{_dg}"]
+    _s1 = hashlib.sha256(b"s1").hexdigest()[:12]
+    _s2 = hashlib.sha256(b"s2").hexdigest()[:12]
+    assert [c["e"] for c in _conts] == [f"tool:s1-{_s1}:{_dg}",
+                                        f"tool:s2-{_s2}:{_dg}",
+                                        f"tool:s2-{_s2}:{_dg}"]
     assert [_c["provenance"]["harness_id"] for _c in _conts] == [
         "claude", "claude", "opencode"]
     assert [_c["provenance"]["session_id"] for _c in _conts] == [
@@ -409,8 +413,8 @@ def test_post_tool_use_charset_literals(project):
         ("tablead", "\t\t" + "x" * 13000, "x" * 12000),
         ("tabbound", "x" * 11999 + "\t" + "y" * 100, "x" * 11999),
         ("leadws", "\n\r\x0b\f\u00a0" + "x" * 13000, "x" * 12000),
-        ("boundws", "x" * 11995 + "\n\r\x0b\f\u00a0" + "y" * 100,
-         "x" * 11995),
+        ("boundws", "x" * 11994 + "\n\r\x0b\f\u00a0" + "y" * 100,
+         "x" * 11994),
     )
     for _tag, _resp, _expect in _cases:
         _pdir = project / _tag
@@ -450,7 +454,8 @@ def test_post_tool_use_charset_literals(project):
     _cont = log.plain_content(_row[1], _row[0], _row[2])
     assert _cont["v"] == "\u00e9" * 6000
     _dg = hashlib.sha256(("\u00e9" * 6000).encode("utf-8")).hexdigest()[:12]
-    assert _cont["e"] == f"tool:s1:{_dg}"
+    assert _cont["e"] == (
+        f"tool:s1-{hashlib.sha256(b's1').hexdigest()[:12]}:{_dg}")
     log.close()
 
 
@@ -519,3 +524,76 @@ def test_post_tool_use_idem_key_components(project):
                   {"cwd": str(_p4), "session_id": "s" * 200,
                    "tool_response": _text}) == ""
     assert _count(_p4) == 1
+
+
+def test_hook_request_leg_keys_pattern_safe_and_distinct(project):
+    """_request default keys: pattern-safe, collision-free (R237 F1)."""
+    from wisdom.hook import handle
+    from wisdom.txlog import TxLog
+
+    def _task_contents(_pdir):
+        _log = TxLog.open(_pdir)
+        _rows = _log.conn.execute(
+            "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB)"
+            " FROM datom WHERE a='wisdom.task.state'").fetchall()
+        _out = [_log.plain_content(r[1], r[0], r[2]) for r in _rows]
+        _log.close()
+        return _out
+
+    for _tag, _sess in (("cafe", "caf\u00e9-session"), ("long", "s" * 200)):
+        _pdir = project / _tag
+        TxLog.open(_pdir).close()
+        _out = handle("claude", "SessionStart",
+                      {"cwd": str(_pdir), "session_id": _sess})
+        assert _out.startswith("[wisdom brief]"), _tag
+
+    _pdir = project / "colon"
+    TxLog.open(_pdir).close()
+    assert handle("a", "Stop",
+                  {"cwd": str(_pdir), "session_id": "b:c"}) == ""
+    assert handle("a:b", "Stop",
+                  {"cwd": str(_pdir), "session_id": "c"}) == ""
+    assert len(_task_contents(_pdir)) == 2
+
+    _pdir = project / "stopend"
+    TxLog.open(_pdir).close()
+    assert handle("claude", "Stop",
+                  {"cwd": str(_pdir), "session_id": "s1"}) == ""
+    assert handle("claude", "SessionEnd",
+                  {"cwd": str(_pdir), "session_id": "s1"}) == ""
+    _events = sorted(t["v"]["event"] for t in _task_contents(_pdir))
+    assert _events == ["SessionEnd", "Stop"]
+
+
+def test_post_tool_use_entity_session_encoding(project):
+    """Whitespace/control/oversize sessions encode into entity (R237 F2)."""
+    import hashlib
+
+    from wisdom.hook import handle
+    from wisdom.txlog import TxLog
+
+    def _enc(_sess):
+        _e = "".join(
+            _ch if _ch.isascii() and (_ch.isalnum() or _ch in "._-")
+            else "".join(f"%{b:02X}" for b in _ch.encode("utf-8"))
+            for _ch in _sess)[:40] or "unknown"
+        _suffix = hashlib.sha256(_sess.encode("utf-8")).hexdigest()[:12]
+        return f"{_e}-{_suffix}"
+
+    for _tag, _sess in (("space", "a b"), ("nul", "a\x00b"),
+                        ("long", "s" * 600)):
+        _pdir = project / _tag
+        TxLog.open(_pdir).close()
+        _out = handle("claude", "PostToolUse",
+                      {"cwd": str(_pdir), "session_id": _sess,
+                       "tool_response": "entity encoding fact"})
+        assert _out == "", _tag
+        _log = TxLog.open(_pdir)
+        _rows = _log.conn.execute(
+            "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB)"
+            " FROM datom WHERE a='wisdom.tool.output'").fetchall()
+        assert len(_rows) == 1, _tag
+        _dg = hashlib.sha256(b"entity encoding fact").hexdigest()[:12]
+        _cont = _log.plain_content(_rows[0][1], _rows[0][0], _rows[0][2])
+        assert _cont["e"] == f"tool:{_enc(_sess)}:{_dg}", _tag
+        _log.close()

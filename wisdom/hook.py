@@ -29,10 +29,24 @@ _CHECKPOINT_BOUNDARY = {
 }
 
 
-def _request(session, harness, **extra):
+def _entity_session(_sess):
+    _enc = "".join(
+        _ch if _ch.isascii() and (_ch.isalnum() or _ch in "._-")
+        else "".join(f"%{bb:02X}" for bb in _ch.encode("utf-8"))
+        for _ch in _sess)[:40] or "unknown"
+    _suffix = hashlib.sha256(_sess.encode("utf-8")).hexdigest()[:12]
+    return f"{_enc}-{_suffix}"
+
+
+def _request(session, harness, _key_label=None, **extra):
+    _label = _key_label or extra.get("boundary", "recall")
+    _idem_src = (
+        f"{len(harness)}:{harness}\x00{len(session)}:{session}"
+        f"\x00{_label}").encode("utf-8", "surrogatepass")
+    _idem = hashlib.sha256(_idem_src).hexdigest()[:32]
     req = {
         "protocol_version": "0.1",
-        "idempotency_key": f"hook:{harness}:{session}:{extra.get('boundary', 'recall')}",
+        "idempotency_key": f"hook:{_idem}",
         "project_id": "project:local",
         "session_id": session,
         "harness": {"id": harness, "version": "hook"},
@@ -157,7 +171,7 @@ def handle(harness, event, doc, now=None):
                     idempotency_key=f"hook:{_idem}",
                     boundary="tool_output", channel="tool_output",
                     observations=[{
-                        "e": f"tool:{session}:{digest}",
+                        "e": f"tool:{_entity_session(session)}:{digest}",
                         "a": "wisdom.tool.output",
                         "v": text,
                     }],
@@ -202,7 +216,7 @@ def handle(harness, event, doc, now=None):
                     # the MCP brief resource (R178 F1).
                     query = {"rungs": ["belief", "wisdom"] if is_sub
                              else ["wisdom"]}
-                page = recall(log, _request(session, harness, project_id=pid,
+                page = recall(log, _request(session, harness, event, project_id=pid,
                                             query=query, tier=tier,
                                             budget=budget), now=now)
                 _expose_ids = [i["datom_ids"][0] for i in page["items"]]
@@ -246,10 +260,10 @@ def handle(harness, event, doc, now=None):
         boundary = _CHECKPOINT_BOUNDARY.get(event)
         if boundary:
             checkpoint(log, _request(
-                session, harness, project_id=pid,
+                session, harness, event, project_id=pid,
                 boundary=boundary, channel="assistant_output",
                 observations=[{
-                    "e": f"task:{session}", "a": "wisdom.task.state",
+                    "e": f"task:{_entity_session(session)}", "a": "wisdom.task.state",
                     "v": {"boundary": boundary, "event": event},
                 }],
             ), now=now)
