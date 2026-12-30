@@ -14393,3 +14393,45 @@ def test_keys_chmod_failure_swallowed(project, monkeypatch):
     monkeypatch.setattr(_os, "chmod", _boom)
     _raw = load_or_create_master(str(project))
     assert len(_raw) == 32
+
+
+def test_differ_refuses_symlinked_keys_dir(tmp_path):
+    """Symlinked .wisdom/keys directory: differ fails closed (R217 F2)."""
+    import pytest
+
+    from interop.differ import projections
+    from wisdom.txlog import TxLog
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    _log = TxLog.open(proj)
+    _log.close()
+    _keys = proj / ".wisdom" / "keys"
+    _elsewhere = tmp_path / "elsewhere-keys"
+    _elsewhere.mkdir()
+    (_elsewhere / "master.key").write_bytes(
+        (_keys / "master.key").read_bytes())
+    _keys.rename(tmp_path / "keys-orig")
+    _keys.symlink_to(_elsewhere, target_is_directory=True)
+    with pytest.raises(ValueError):
+        projections(str(proj))
+
+
+def test_differ_refuses_fifo_master(tmp_path):
+    """FIFO master.key: differ fails closed, never blocks (R217 F3)."""
+    import os as _os
+
+    import pytest
+
+    from interop.differ import projections
+    from wisdom.txlog import TxLog
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    _log = TxLog.open(proj)
+    _log.close()
+    _master = proj / ".wisdom" / "keys" / "master.key"
+    _master.unlink()
+    _os.mkfifo(_master)
+    with pytest.raises(ValueError):
+        projections(str(proj))

@@ -96,7 +96,14 @@ def projections(project_dir):
                 raise ValueError(f"wal copy failed: {_err}") from _err
         # Master key lives beside the PROJECT (link side), matching
         # TxLog/keys.py — not beside a symlinked db target (R14 F3).
-        master = db.parent / "keys" / "master.key"
+        _keys_dir = db.parent / "keys"
+        try:
+            _keys_link = _keys_dir.is_symlink()
+        except (OSError, MemoryError) as _err:
+            raise ValueError(f"keys stat failed: {_err}") from _err
+        if _keys_link:
+            raise ValueError("refusing symlinked keys directory")
+        master = _keys_dir / "master.key"
         try:
             _mst = master.lstat()
         except FileNotFoundError:

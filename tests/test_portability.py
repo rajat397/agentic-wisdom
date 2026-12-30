@@ -568,3 +568,146 @@ def test_export_refuses_missing_live_blob_source(project):
     with pytest.raises(WisdomError) as err:
         export_log(src, project / "exp2")
     assert err.value.code == "WISDOM_E_STORAGE"
+
+
+def _seed_custom(src, v, key="cust1", source_ref=None):
+    req = {
+        "protocol_version": "0.1", "idempotency_key": f"seedref-{key}",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1.18.35"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:demo", "a": "wisdom.fact.claim",
+                          "v": v}],
+    }
+    if source_ref is not None:
+        req["source_ref"] = source_ref
+    return checkpoint(src, req, now=NOW)["accepted"][0]
+
+
+def _plant(project, sub, digest):
+    blob_dir = project / sub / ".wisdom" / "blobs" / "sha256"
+    blob_dir.mkdir(parents=True, exist_ok=True)
+    (blob_dir / digest).write_bytes(b"exact payload")
+
+
+def _delete_dest_blob(out, digest):
+    (out / "blobs" / "sha256" / digest).unlink()
+    _man = json.loads((out / "manifest.json").read_text())
+    _man["blobs"] = [b for b in _man["blobs"] if b != digest]
+    (out / "manifest.json").write_text(json.dumps(_man, indent=2) + "\n")
+
+
+def test_verify_rejects_bare_live_blob_deleted(project):
+    """Bare-hex live ref deleted file+manifest: verify fails (R217 F1a)."""
+    import hashlib
+
+    src = TxLog.open(project / "a")
+    digest = hashlib.sha256(b"exact payload").hexdigest()
+    _seed_custom(src, digest)
+    _plant(project, "a", digest)
+    out = project / "exp"
+    export_log(src, out)
+    assert verify_export(out)["ok"] is True
+    _delete_dest_blob(out, digest)
+    assert verify_export(out)["ok"] is False
+
+
+def test_dict_key_live_blob_export_and_verify(project):
+    """Dict-key live ref: exported while present, required by verify
+    (R217 F1b/d)."""
+    import hashlib
+
+    src = TxLog.open(project / "a")
+    digest = hashlib.sha256(b"exact payload").hexdigest()
+    _seed_custom(src, {f"blob:sha256:{digest}": "x"})
+    _plant(project, "a", digest)
+    out = project / "exp"
+    export_log(src, out)
+    _man = json.loads((out / "manifest.json").read_text())
+    assert digest in _man["blobs"]
+    _delete_dest_blob(out, digest)
+    assert verify_export(out)["ok"] is False
+
+
+def test_verify_rejects_list_live_blob_deleted(project):
+    """List-position live ref deleted: verify fails (R217 F1e)."""
+    import hashlib
+
+    src = TxLog.open(project / "a")
+    digest = hashlib.sha256(b"exact payload").hexdigest()
+    _seed_custom(src, [f"blob:sha256:{digest}"])
+    _plant(project, "a", digest)
+    out = project / "exp"
+    export_log(src, out)
+    assert verify_export(out)["ok"] is True
+    _delete_dest_blob(out, digest)
+    assert verify_export(out)["ok"] is False
+
+
+def test_verify_rejects_provenance_live_blob_deleted(project):
+    """Provenance-position live ref deleted: verify fails (R217 F1f)."""
+    import hashlib
+
+    src = TxLog.open(project / "a")
+    digest = hashlib.sha256(b"exact payload").hexdigest()
+    _seed_custom(src, "prov live fact",
+                 source_ref=f"blob:sha256:{digest}")
+    _plant(project, "a", digest)
+    out = project / "exp"
+    export_log(src, out)
+    assert verify_export(out)["ok"] is True
+    _delete_dest_blob(out, digest)
+    assert verify_export(out)["ok"] is False
+
+
+def test_verify_ok_scrubbed_provenance_ref_absent(project):
+    """Scrubbed original's provenance ref is not live-required (R217 F1c)."""
+    import hashlib
+
+    from wisdom.ops import forget
+
+    src = TxLog.open(project / "a")
+    digest = hashlib.sha256(b"exact payload").hexdigest()
+    _did = _seed_custom(src, "prov scrub fact",
+                        source_ref=f"blob:sha256:{digest}")
+    _plant(project, "a", digest)
+    forget(src, {
+        "protocol_version": "0.1", "idempotency_key": "forget-scrub-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1.18.35"},
+        "mode": "redact", "reason_code": "user_request",
+        "authorization": {"principal": "user:rajat", "role": "owner"},
+        "selectors": {"datom_ids": [_did]},
+    }, now=NOW)
+    _plant(project, "a", digest)  # restore post-forget (file-present)
+    out = project / "exp"
+    export_log(src, out)
+    _man = json.loads((out / "manifest.json").read_text())
+    assert digest not in _man["blobs"]
+    assert verify_export(out)["ok"] is True
+
+
+def test_verify_ok_redact_tombstone_ref_not_required(project):
+    """Redact tombstone blob_refs are erasure metadata, never live
+    requirements (R217 F1g)."""
+    import hashlib
+
+    from wisdom.ops import forget
+
+    src = TxLog.open(project / "a")
+    digest = hashlib.sha256(b"exact payload").hexdigest()
+    _did = _seed_custom(src, f"blob:sha256:{digest}")
+    _plant(project, "a", digest)
+    forget(src, {
+        "protocol_version": "0.1", "idempotency_key": "forget-tomb-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1.18.35"},
+        "mode": "redact", "reason_code": "user_request",
+        "authorization": {"principal": "user:rajat", "role": "owner"},
+        "selectors": {"datom_ids": [_did]},
+    }, now=NOW)
+    out = project / "exp"
+    export_log(src, out)
+    _man = json.loads((out / "manifest.json").read_text())
+    assert digest not in _man["blobs"]
+    assert verify_export(out)["ok"] is True
