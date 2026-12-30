@@ -444,12 +444,12 @@ def test_ts_adapter_argv_accepted_by_cli_parsers():
         "demarcate": "be30f9ecdf111c1c633830a28ae253a8a129032bf71ce34efc88f62b30e08eda",
         "call": "20c4f1d7f881a68a217c123a5845902ba1fc1ff198524c2ff4f2289c27a46039",
         "recordExposure": "b94201c93d56a2129f21967a7968e676df672f4fb5b3729850753f6e367cd07e",
-        "primeBrief": "58aea49e5bfe32769abdd5a77f93dad8d8eb22621c2e8158d8ed16a7ab165a36",
-        "checkpoint": "a4150206ddcae7bdecc83a3611a9054244fb5da3e7a9ae310b4ebce8e08adf81",
+        "primeBrief": "b63fb3912959de190b7beb7d9db7d31228d829a34f678b95ece08e3cc9aae907",
+        "checkpoint": "47f106c7b7a932ee7035293a97992d56d44285d3f885600ac55172d8032f5650",
         "compacting": "1c465f6635dbc47ce04d8691c1b6148757d87b74a3b924a2b13ceaecacfd46ae",
-        "tool_before": "83e683c3451f7046452e23e0da9bf21bb232266f2cc5011e59657075c9b23ab6",
-        "tool_after": "a93cd261e79d239537684fb30f7dcba7546aee77478075a8ee2d85a607aa21ef",
-        "whole": "38e4a9742c2ba3726b9918f0083aaf90a589c0b3678f644d5f91dfa71bc54ad2",
+        "tool_before": "ec3dd307f55a4715a5e295e676e68465a48ba38c10e6bca8948af39af7af2c1b",
+        "tool_after": "c9946d8b3fe7c4a6b252a12b21d5a9cb21772e0c0731729db1eeb4b32bc8fb5b",
+        "whole": "ad70d799acaafff0f3f5aed3abfe5848567ceab3dce5ef7d8e1648257c114f35",
     }
     # Anchored lines + parity + handler wiring (R138 F1-F4).
     assert 'return _res?.status === "ok"\n' in _ck_seg

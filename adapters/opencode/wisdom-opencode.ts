@@ -22,6 +22,7 @@ import { execFileSync } from "node:child_process"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
+import { createHash } from "node:crypto"
 
 const CLI = process.env.WISDOM_CLI || "wisdom"
 const TIMEOUT_MS = Number(process.env.WISDOM_TIMEOUT_MS || 2000)
@@ -111,6 +112,22 @@ function resolvePid(directory: string, sessionID: string): string {
   return `project:${path.basename(directory) || "local"}`
 }
 
+function entitySession(v: string): string {
+  let enc = ""
+  for (const ch of v) {
+    if (/^[A-Za-z0-9._-]$/.test(ch)) enc += ch
+    else for (const b of Buffer.from(ch, "utf-8")) enc += "%" + b.toString(16).toUpperCase().padStart(2, "0")
+  }
+  enc = enc.slice(0, 40) || "unknown"
+  const suffix = createHash("sha256").update(v, "utf-8").digest("hex").slice(0, 12)
+  return `${enc}-${suffix}`
+}
+
+function idemKey(prefix: string, parts: string[]): string {
+  const src = parts.map((p) => `${p.length}:${p}`).join("\x00")
+  return `${prefix}:${createHash("sha256").update(src, "utf-8").digest("hex").slice(0, 32)}`
+}
+
 function harness() {
   return { id: "opencode", version: process.env.OPENCODE_VERSION || "1.18.35" }
 }
@@ -140,7 +157,7 @@ function primeBrief(directory: string, sessionID: string, query: string, allowEm
   try {
     if (!query.trim()) return
     const page = call(directory, "recall", sessionID, {
-      ...baseRequest(directory, sessionID, `brief:${sessionID}`),
+      ...baseRequest(directory, sessionID, idemKey("brief", [sessionID])),
       query: { text: query },
       tier: "always",
       budget: { max_tokens: 300, max_items: 8 },
@@ -169,7 +186,7 @@ function checkpoint(
   try {
     const obs = observations ?? [
       {
-        e: `task:${sessionID}`,
+        e: `task:${entitySession(sessionID)}`,
         a: "wisdom.task.state",
         v: { boundary, at: new Date().toISOString() },
       },
@@ -179,7 +196,7 @@ function checkpoint(
     let _h = 0
     const _s = JSON.stringify(obs)
     for (let i = 0; i < _s.length; i++) _h = (( _h << 5) - _h + _s.charCodeAt(i)) | 0
-    const _key = `ckpt:${sessionID}:${boundary}:${(_h >>> 0).toString(16)}`
+    const _key = idemKey("ckpt", [sessionID, boundary, (_h >>> 0).toString(16)])
     const _res = call(directory, "checkpoint", sessionID, {
       ...baseRequest(directory, sessionID, _key),
       boundary,
@@ -263,7 +280,7 @@ export const WisdomOpencode: Plugin = async ({ directory }) => {
         const promptText = typeof args?.prompt === "string" ? args.prompt : ""
         if (!promptText.trim()) return
         const page = call(directory, "recall", input.sessionID, {
-          ...baseRequest(directory, input.sessionID, `sub:${input.sessionID}:${input.callID ?? ""}`),
+          ...baseRequest(directory, input.sessionID, idemKey("sub", [input.sessionID, input.callID ?? ""])),
           query: { text: promptText },
           tier: "background",
           budget: { max_tokens: 1500, max_items: 50 },
@@ -291,7 +308,7 @@ export const WisdomOpencode: Plugin = async ({ directory }) => {
         if (_lc >= 0xd800 && _lc <= 0xdbff) text = text.slice(0, -1)
         checkpoint(directory, input.sessionID, "tool_output", "tool_output", [
           {
-            e: `tool:${input.sessionID}:${input.callID ?? "x"}`,
+            e: `tool:${entitySession(input.sessionID)}:${entitySession(input.callID ?? "x")}`,
             a: "wisdom.tool.output",
             v: text,
           },

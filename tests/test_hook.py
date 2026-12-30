@@ -564,6 +564,24 @@ def test_hook_request_leg_keys_pattern_safe_and_distinct(project):
     _events = sorted(t["v"]["event"] for t in _task_contents(_pdir))
     assert _events == ["SessionEnd", "Stop"]
 
+    # Boundary-shift pair: distinct keys must both retain (R238 F3).
+    _pdir = project / "shift"
+    TxLog.open(_pdir).close()
+    assert handle("ab", "Stop",
+                  {"cwd": str(_pdir), "session_id": "c"}) == ""
+    assert handle("a", "Stop",
+                  {"cwd": str(_pdir), "session_id": "bc"}) == ""
+    assert len(_task_contents(_pdir)) == 2
+
+    # NUL-bearing pair: length prefixes disambiguate (R238 F3).
+    _pdir = project / "nulpair"
+    TxLog.open(_pdir).close()
+    assert handle("a\x00b", "Stop",
+                  {"cwd": str(_pdir), "session_id": "c"}) == ""
+    assert handle("a", "Stop",
+                  {"cwd": str(_pdir), "session_id": "b\x00c"}) == ""
+    assert len(_task_contents(_pdir)) == 2
+
 
 def test_post_tool_use_entity_session_encoding(project):
     """Whitespace/control/oversize sessions encode into entity (R237 F2)."""
@@ -596,4 +614,20 @@ def test_post_tool_use_entity_session_encoding(project):
         _dg = hashlib.sha256(b"entity encoding fact").hexdigest()[:12]
         _cont = _log.plain_content(_rows[0][1], _rows[0][0], _rows[0][2])
         assert _cont["e"] == f"tool:{_enc(_sess)}:{_dg}", _tag
+        _log.close()
+
+    for _tag, _sess in (("stopspace", "a b"), ("stopnul", "a\x00b"),
+                        ("stoplong", "s" * 600)):
+        _pdir = project / _tag
+        TxLog.open(_pdir).close()
+        _out = handle("claude", "Stop",
+                      {"cwd": str(_pdir), "session_id": _sess})
+        assert _out == "", _tag
+        _log = TxLog.open(_pdir)
+        _rows = _log.conn.execute(
+            "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB)"
+            " FROM datom WHERE a='wisdom.task.state'").fetchall()
+        assert len(_rows) == 1, _tag
+        _cont = _log.plain_content(_rows[0][1], _rows[0][0], _rows[0][2])
+        assert _cont["e"] == f"task:{_enc(_sess)}", _tag
         _log.close()
