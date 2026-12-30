@@ -381,7 +381,8 @@ def test_measure_verdicts_by_reason_exact(project):
     for _did, _verdict, _codes in (
             ("d-rely", "rely", ""),
             ("d-stale", "caution", "stale"),
-            ("d-multi", "caution", "stale,expired")):
+            ("d-multi", "caution", "stale,expired"),
+            ("d-null", "caution", None)):
         log.conn.execute(
             f"INSERT INTO delivery_audit ({', '.join(_cols)})"
             " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",

@@ -226,3 +226,21 @@ def test_verify_chain_detects_prev_tx_column_tamper(project):
     raw.commit()
     raw.close()
     assert TxLog.open(project).verify_chain() == 2
+
+
+def test_verify_chain_detects_tx_seq_tamper(project):
+    """tx_seq column-only tamper (prev/digest intact): chain
+    verification fails at the tampered row (R232 F2)."""
+    import sqlite3
+
+    log = TxLog.open(project)
+    log.append(op="checkpoint", writer_session_id="s1", datoms=[_datom("one")], now=FIXED_NOW)
+    log.append(op="checkpoint", writer_session_id="s1", datoms=[_datom("two")], now=FIXED_NOW)
+    db_path = log.db_path
+    log.close()
+    raw = sqlite3.connect(db_path)
+    raw.execute("DROP TRIGGER tx_no_update")
+    raw.execute("UPDATE tx SET tx_seq = 3 WHERE tx_seq = 2")
+    raw.commit()
+    raw.close()
+    assert TxLog.open(project).verify_chain() == 3

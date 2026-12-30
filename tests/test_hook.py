@@ -247,7 +247,17 @@ def test_post_tool_use_falsy_values_checkpointed(project):
                                   "tool_output": "real output"},
              "real output"),
             ("zero_precedence", {"tool_response": 0,
-                                  "tool_output": "other output"}, "0")):
+                                  "tool_output": "other output"}, "0"),
+            ("none_fallback", {"tool_response": None,
+                                "tool_output": "real output"},
+             "real output"),
+            ("absent_fallback", {"tool_output": "real output"},
+             "real output"),
+            ("response_only", {"response": "response output"},
+             "response output"),
+            ("response_zero", {"response": 0}, "0"),
+            ("empty_dict", {"tool_response": {}}, "{}"),
+            ("empty_list", {"tool_response": []}, "[]")):
         _pdir = project / _tag
         log = _seed(_pdir)
         r = _run("PostToolUse", {"cwd": str(_pdir), "session_id": "s1",
