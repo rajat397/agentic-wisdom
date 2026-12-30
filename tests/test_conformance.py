@@ -92,6 +92,18 @@ def test_mapped_integrity_detects_shadow_and_hollow(tmp_path):
         _td, {"test_chain_detects_tamper", "test_cursor_resume"})
     assert any("duplicate" in p for p in _probs)
     assert any("hollow" in p for p in _probs)
+    assert not any("hollow test test_chain_detects_tamper" in p
+                   for p in _probs)
+    (_td / "test_x.py").write_text(
+        "def test_chain_detects_tamper():\n"
+        "    pass\n"
+        "def test_chain_detects_tamper():\n"
+        "    assert True\n")
+    _probs6 = _mapped_integrity_problems(
+        _td, {"test_chain_detects_tamper"})
+    assert any("duplicate" in p for p in _probs6)
+    assert not any("hollow test test_chain_detects_tamper" in p
+                   for p in _probs6)
     (_td / "test_x.py").write_text(
         "def test_chain_detects_tamper():\n"
         "    assert True\n")
