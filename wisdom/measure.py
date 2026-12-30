@@ -149,8 +149,10 @@ def measure(log, since=None):
             if code:
                 verdicts_by_reason[code] += 1
     conflicts_resolved = sum(
-        1 for (a,) in conn.execute("SELECT CAST(a AS BLOB) FROM datom")
-        if _decode_text(a, "attribute") == "wisdom.supersedes")
+        1 for (a, _op) in conn.execute(
+            "SELECT CAST(a AS BLOB), CAST(op AS BLOB) FROM datom")
+        if _decode_text(_op, "op") == "assert"
+        and _decode_text(a, "attribute") == "wisdom.supersedes")
     try:
         lease_acquisitions = int(log.get_meta("lease_token_highwater", "0") or 0)
     except (TypeError, ValueError) as err:

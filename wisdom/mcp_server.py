@@ -274,7 +274,7 @@ def _read_resource(log, uri):
                 if page["items"] else "memory empty")
         return {"uri": uri, "mimeType": "text/plain", "text": f"{identity}\n{body}"}
     if rest.startswith("datom/"):
-        did = rest[len("datom/"):]
+        did = unquote(rest[len("datom/"):])
         try:
             did.encode("utf-8")
         except UnicodeEncodeError as err:

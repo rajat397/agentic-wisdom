@@ -1377,3 +1377,38 @@ def test_auditor_rejects_whitespace_version_pin(tmp_path):
     assert report["verdict"] == "invalid"
     assert any(f["severity"] == "P0" and "versions" in f["claim"]
                for f in report["findings"])
+
+
+def test_auditor_uppercase_corpus_sha_matches(tmp_path):
+    """Uppercase prereg corpus_sha256 matches lowercase digest (R247 F2)."""
+    import hashlib
+
+    corpus = tmp_path / "bench.jsonl"
+    corpus.write_text("{}\n")
+    sha = hashlib.sha256(corpus.read_bytes()).hexdigest()
+    prereg = tmp_path / "prereg.json"
+    prereg.write_text(json.dumps(
+        {"corpus_sha256": sha.upper(), "commit": "abc1234"}))
+    cand = metric_envelope("M1-SRR", value=0.25, k=1, n=4,
+                           denominator="d", weighting="uniform")
+    cand = {**cand, "ci95": [0.0, 1.0]}
+    p = tmp_path / "results.json"
+    p.write_text(json.dumps({"metrics": [cand],
+                             "candidate_commit": "abc1234"}))
+    base = tmp_path / "baseline.json"
+    benvs = [{**metric_envelope("M1-SRR", value=0.25, k=1, n=4,
+                                denominator="d", weighting="uniform"),
+              "ci95": [0.0, 1.0]}]
+    base.write_text(json.dumps({"metrics": benvs}))
+    r = subprocess.run(
+        [sys.executable, str(AUDIT), str(p),
+         "--corpus", str(corpus), "--prereg", str(prereg),
+         "--commit", "abc1234", "--baseline", str(base),
+         "--baseline-cmd", _reproduce_script(tmp_path, [0.25],
+                                             "repro-base.py"),
+         "--reproduce-cmd", _reproduce_script(tmp_path, [0.25],
+                                              "repro-cand.py"),
+         "--seeds", "3"],
+        capture_output=True, text=True, check=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert json.loads(r.stdout)["verdict"] == "reproduced"

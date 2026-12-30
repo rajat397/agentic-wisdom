@@ -12,6 +12,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 
 import hashlib
+from urllib.request import pathname2url
 
 from .canonical import canonical_bytes
 from .channel import trust_for_channel
@@ -68,7 +69,7 @@ def ingest(log, db_path, *, project_dir, limit=None, now=None):
     if not _stat.S_ISREG(_db_mode):
         raise WisdomError(STORAGE, "source database is not a regular file")
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn = sqlite3.connect(f"file:{pathname2url(str(db_path))}?mode=ro", uri=True)
         conn.execute("PRAGMA busy_timeout=5000")
     except sqlite3.Error as err:
         raise WisdomError(STORAGE,

@@ -62,7 +62,7 @@ function log(line: string) {
       if (_st2.isSymbolicLink() || !_st2.isFile()) return
     } catch {}
     fs.mkdirSync(_dir, { recursive: true })
-    fs.appendFileSync(LOG, `${new Date().toISOString()} ${line}\n`)
+    fs.appendFileSync(LOG, `${new Date().toISOString()} ${line.replace(/[\r\n\u2028\u2029\u0085]/g, "_")}\n`)
   } catch {}
 }
 
@@ -212,7 +212,9 @@ function checkpoint(
 }
 
 export const WisdomOpencode: Plugin = async ({ directory }) => {
-  const optedIn = () => fs.existsSync(path.join(directory, ".wisdom"))
+  const optedIn = () => {
+    try { return fs.statSync(path.join(directory, ".wisdom")).isDirectory() } catch { return false }
+  }
   return {
     event: async ({ event }: any) => {
       try {

@@ -562,7 +562,7 @@ def _check_report_impl(results, *, repro_command, corpus=None, corpus_sha256=Non
         if corpus_sha256 is not None \
                 and isinstance(prereg.get("corpus_sha256"), str) \
                 and prereg["corpus_sha256"] \
-                and prereg["corpus_sha256"] != corpus_sha256:
+                and prereg["corpus_sha256"].lower() != str(corpus_sha256).lower():
             findings.append(_finding("P0", "ALL", "corpus hash does not match pre-registration",
                                      {"prereg": prereg["corpus_sha256"],
                                       "actual": corpus_sha256},
@@ -589,7 +589,7 @@ def _check_report_impl(results, *, repro_command, corpus=None, corpus_sha256=Non
     # baseline. Missing pins cap the verdict and are named in findings.
     prereg_corpus_ok = bool(prereg and sha_format_ok and corpus_sha256
                             and isinstance(prereg.get("corpus_sha256"), str)
-                            and prereg.get("corpus_sha256") == corpus_sha256)
+                            and prereg.get("corpus_sha256").lower() == str(corpus_sha256).lower())
     prereg_commit_ok = bool(prereg and commit_norm
                             and isinstance(prereg.get("commit"), str)
                             and prereg["commit"].lower() == commit_norm)

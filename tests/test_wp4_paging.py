@@ -2234,3 +2234,15 @@ def test_freshness_unverified_outranks_unknown():
     assert _f1["state"] == "unverified"
     _f2 = freshness_of(None, None, NOW, source_ref="src:x", ttl_days=None)
     assert _f2["state"] == "unverified"
+
+
+def test_estimate_tokens_ceil_rounding():
+    """estimate_tokens rounds up (ceil div by 4) (R247 F8)."""
+    from wisdom.paging import estimate_tokens, item_tokens
+
+    assert estimate_tokens("abcde") == 2
+    assert estimate_tokens("abcdefg") == 2
+    assert estimate_tokens("abcdefgh") == 2
+    assert estimate_tokens("abcdefghi") == 3
+    assert estimate_tokens("") == 0
+    assert item_tokens("abcde") == estimate_tokens("abcde") + 32

@@ -14701,3 +14701,36 @@ def test_ingest_conjoint_defect_counters(tmp_path):
     assert result["skipped_oversize"] == 1, result
     assert result["skipped_bad_id"] == 0, result
     log.close()
+
+
+def test_ingest_uri_metachar_path(tmp_path):
+    """Source db path with URI metachars ingests via quoted URI (R247 F5)."""
+    import json
+    import sqlite3
+
+    from wisdom.ingest import ingest
+    from wisdom.txlog import TxLog
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    _dir = tmp_path / "100%"
+    _dir.mkdir()
+    dbp = _dir / "a?b.db"
+    c = sqlite3.connect(dbp)
+    c.executescript(
+        "CREATE TABLE session(id TEXT, directory TEXT, time_updated INT);"
+        "CREATE TABLE message(id TEXT, session_id TEXT, time_created INT,"
+        " data TEXT);"
+        "CREATE TABLE part(id TEXT, session_id TEXT, message_id TEXT,"
+        " time_created, data TEXT);")
+    c.execute("INSERT INTO session VALUES ('s1', ?, 1)", (str(proj),))
+    c.execute("INSERT INTO message VALUES ('m1','s1',1,?)",
+              (json.dumps({"role": "user"}),))
+    c.execute("INSERT INTO part VALUES ('p1','s1','m1',1000,?)",
+              (json.dumps({"type": "text", "text": "good one here"}),))
+    c.commit()
+    c.close()
+    log = TxLog.open(proj)
+    result = ingest(log, dbp, project_dir=proj)
+    assert result["parts"] == 1, result
+    log.close()

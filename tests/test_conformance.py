@@ -356,3 +356,36 @@ def test_verify_registry_mapping_and_overlap_legs(monkeypatch):
     assert any("mapped more than once" in _p for _p in _problems)
     assert not any("unmapped C-IDs" in _p or "unknown C-IDs" in _p
                    for _p in _problems)
+
+
+def test_verify_registry_hollow_swallowed_and_dead(tmp_path, monkeypatch):
+    """Swallowed/dead asserts are hollow; plain assert is not (R247 F7)."""
+    import wisdom.conformance as _conf
+
+    _tests = tmp_path / "tests"
+    _tests.mkdir(parents=True)
+    (_tests / "test_hollow.py").write_text(
+        "def test_swallowed():\n"
+        "    try:\n"
+        "        assert 1 == 2\n"
+        "    except AssertionError:\n"
+        "        pass\n"
+        "\n"
+        "def test_dead():\n"
+        "    if False:\n"
+        "        assert 1 == 2\n"
+        "\n"
+        "def test_real():\n"
+        "    assert 1 == 1\n")
+    _orig_spec_ids = _conf.spec_ids
+    monkeypatch.setattr(
+        _conf, "spec_ids",
+        lambda root: ["C-990001", "C-990002", "C-990003"])
+    monkeypatch.setitem(_conf.SHIPPED, "C-990001", "test_swallowed")
+    monkeypatch.setitem(_conf.SHIPPED, "C-990002", "test_dead")
+    monkeypatch.setitem(_conf.SHIPPED, "C-990003", "test_real")
+    _ok, _problems = _conf.verify_registry(tmp_path)
+    assert any("hollow test test_swallowed" in _p for _p in _problems)
+    assert any("hollow test test_dead" in _p for _p in _problems)
+    assert not any("hollow test test_real" in _p for _p in _problems)
+    assert _orig_spec_ids is not None

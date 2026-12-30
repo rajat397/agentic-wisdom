@@ -204,17 +204,45 @@ def _mapped_integrity_problems(tests_dir, mapped_names):
             problems.append(
                 f"shadowed test {_nm} in {path.name} (non-def binding)")
 
+        def _catches_assertion(_t):
+            if isinstance(_t, _ast.Name):
+                return _t.id == "AssertionError"
+            if isinstance(_t, _ast.Attribute):
+                return _t.attr == "AssertionError"
+            if isinstance(_t, _ast.Tuple):
+                return any(_catches_assertion(_e) for _e in _t.elts)
+            return False
+
         def _own_assert(_fn):
-            _stack = list(_fn.body)
+            _stack = [(_n, False) for _n in _fn.body]
             while _stack:
-                _n = _stack.pop()
+                _n, _swallowed = _stack.pop()
                 if isinstance(_n, _ast.Assert):
-                    return True
+                    if not _swallowed:
+                        return True
+                    continue
                 if isinstance(_n, (_ast.FunctionDef,
                                    _ast.AsyncFunctionDef, _ast.ClassDef,
                                    _ast.Lambda)):
                     continue
-                _stack.extend(_ast.iter_child_nodes(_n))
+                if isinstance(_n, _ast.Try):
+                    _catches = any(
+                        _h.type is None or _catches_assertion(_h.type)
+                        for _h in _n.handlers)
+                    _stack.extend((_c, _swallowed or _catches)
+                                  for _c in _n.body)
+                    for _h in _n.handlers:
+                        _stack.append((_h, _swallowed))
+                    _stack.extend((_c, _swallowed) for _c in _n.orelse)
+                    _stack.extend((_c, _swallowed) for _c in _n.finalbody)
+                    continue
+                if isinstance(_n, _ast.If) \
+                        and isinstance(_n.test, _ast.Constant) \
+                        and _n.test.value is False:
+                    _stack.extend((_c, _swallowed) for _c in _n.orelse)
+                    continue
+                _stack.extend((_c, _swallowed)
+                              for _c in _ast.iter_child_nodes(_n))
             return False
 
         for _name, _defs in _seen.items():

@@ -421,3 +421,31 @@ def test_legacy_delivery_audit_columns_upgraded_on_open(project):
             "reason_codes", "freshness_state"} <= _cols
     assert _recall_texts(log2) == ["zebra-atrest-6789 fact"]
     log2.close()
+
+
+def test_legacy_shaped_value_vhash_backfilled_on_open(project):
+    """Legit {"shredded":...} value backfills v_hash on migration; genuine
+    destroyed-key row stays NULL (R247 F1)."""
+    log = TxLog.open(project)
+    _shaped = checkpoint(log, {
+        "protocol_version": "0.1", "idempotency_key": "wp5b-shaped-001",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "boundary": "stop", "channel": "user_message",
+        "observations": [{"e": "fact:shaped", "a": "wisdom.fact.claim",
+                          "v": {"shredded": True, "doc": "x"}}],
+    }, now=NOW)["accepted"][0]
+    _dead = _seed(log)
+    log.destroy_key(_dead)
+    log.conn.execute("DROP INDEX IF EXISTS idx_datom_vhash")
+    log.conn.execute("ALTER TABLE datom DROP COLUMN v_hash")
+    log.conn.commit()
+    log.close()
+    log2 = TxLog.open(project)
+    (vh,) = log2.conn.execute(
+        "SELECT v_hash FROM datom WHERE id = ?", (_shaped,)).fetchone()
+    assert vh
+    (vh2,) = log2.conn.execute(
+        "SELECT v_hash FROM datom WHERE id = ?", (_dead,)).fetchone()
+    assert vh2 is None
+    log2.close()

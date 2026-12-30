@@ -474,3 +474,34 @@ def test_forget_shred_blob_key_row_shreddable(project):
         (_tid,)).fetchone()[0]
     assert _left == 0
     log.close()
+
+
+def test_measure_conflicts_resolved_excludes_tombstones(project):
+    """Retracted supersedes tombstone does not double-count (R247 F3)."""
+    from wisdom.ops import forget
+
+    log = TxLog.open(project)
+    _seed(log)
+    _tid = log.conn.execute(
+        "SELECT id FROM datom WHERE op='assert' LIMIT 1").fetchone()[0]
+    _sup = log.append(op="checkpoint", writer_session_id="session:test",
+                      datoms=[{"e": "fact:sup", "a": "wisdom.supersedes",
+                               "v": [_tid], "op": "assert", "trust": "user",
+                               "provenance": {
+                                   "channel": "user_message",
+                                   "harness_id": "opencode",
+                                   "session_id": "session:test",
+                                   "actor": "user:o", "source_ref": None},
+                               "valid_from": None, "valid_to": None}],
+                      now=NOW, idempotency_key="meas-sup-tomb-1")
+    _sup_id = _sup["datom_ids"][0]
+    assert measure(log)["conflicts_resolved"] == 1
+    forget(log, {
+        "protocol_version": "0.1", "idempotency_key": "meas-sup-expire-1",
+        "project_id": "project:test", "session_id": "session:test",
+        "harness": {"id": "opencode", "version": "1"},
+        "mode": "expire", "reason_code": "user_request",
+        "authorization": {"principal": "user:o", "role": "owner"},
+        "selectors": {"datom_ids": [_sup_id]}}, now=NOW)
+    assert measure(log)["conflicts_resolved"] == 1
+    log.close()

@@ -469,3 +469,18 @@ def test_mcp_blob_resource_binary_and_text_mime(project, client):
     _c2 = _r2["result"]["contents"][0]
     assert _c2["mimeType"] == "text/plain"
     assert _c2["text"] == "hello blob"
+
+
+def test_mcp_datom_resource_percent_encoded_id(project, client):
+    """Percent-encoded datom id segment resolves (R247 F4)."""
+    r = client.call("tools/call", {"name": "wisdom_checkpoint",
+                                   "arguments": REQ})
+    did = r["result"]["structuredContent"]["accepted"][0]
+    enc = did.replace(":", "%3A")
+    got = client.call("resources/read",
+                      {"uri": f"wisdom://project:test/datom/{enc}"})
+    assert "result" in got, got
+    raw = client.call("resources/read",
+                      {"uri": f"wisdom://project:test/datom/{did}"})
+    assert got["result"]["contents"][0]["text"] == \
+        raw["result"]["contents"][0]["text"]

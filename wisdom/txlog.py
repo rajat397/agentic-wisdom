@@ -564,8 +564,9 @@ class TxLog:
         self.conn.execute("BEGIN IMMEDIATE")
         try:
             self.conn.execute("DROP TRIGGER IF EXISTS datom_no_update")
-            for did, ctext in self.conn.execute(
-                    "SELECT id, CAST(content AS BLOB) FROM datom ORDER BY tx_seq").fetchall():
+            for did, ctext, vj in self.conn.execute(
+                    "SELECT id, CAST(content AS BLOB), CAST(v_json AS BLOB)"
+                    " FROM datom ORDER BY tx_seq").fetchall():
                 if not isinstance(did, str):
                     raise WisdomError(
                         STORAGE,
@@ -585,9 +586,9 @@ class TxLog:
                 _assert_no_surrogates(content, "legacy content")
                 v = content.get("v")
                 if isinstance(v, dict) and set(v) == {"enc"}:
-                    _pv = self.plain_v(v, did)
-                    if isinstance(_pv, dict) and _pv.get("shredded"):
+                    if not self._stored_checkable(did, vj):
                         continue  # key destroyed: original hash unrecoverable; stays NULL
+                    _pv = self.plain_v(v, did)
                     try:
                         _vh = hashlib.sha256(
                             canonical_bytes(_pv)).hexdigest()
