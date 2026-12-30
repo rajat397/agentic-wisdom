@@ -583,6 +583,20 @@ def test_verify_registry_hollow_swallowed_and_dead(tmp_path, monkeypatch):
         "    try:\n"
         "        assert 1 == 2\n"
         "    except AssertionError:\n"
+        "        pass\n"
+        "\n"
+        "def test_tuple_reversed():\n"
+        "    try:\n"
+        "        assert 1 == 2\n"
+        "    except (AssertionError, ValueError):\n"
+        "        pass\n"
+        "\n"
+        "def test_handlers_reversed():\n"
+        "    try:\n"
+        "        assert 1 == 2\n"
+        "    except AssertionError:\n"
+        "        pass\n"
+        "    except ValueError:\n"
         "        pass\n")
     _orig_spec_ids = _conf.spec_ids
     _spec = ["C-990001", "C-990002", "C-990003", "C-990004", "C-990005",
@@ -591,7 +605,7 @@ def test_verify_registry_hollow_swallowed_and_dead(tmp_path, monkeypatch):
              "C-990016", "C-990017", "C-990018", "C-990019", "C-990021",
              "C-990022", "C-990023", "C-990024", "C-990025", "C-990026",
              "C-990027", "C-990028", "C-990029", "C-990030", "C-990031",
-             "C-990032", "C-990033", "C-990034"]
+             "C-990032", "C-990033", "C-990034", "C-990035", "C-990036"]
     monkeypatch.setattr(_conf, "spec_ids", lambda root: _spec)
     monkeypatch.setitem(_conf.SHIPPED, "C-990001", "test_swallowed")
     monkeypatch.setitem(_conf.SHIPPED, "C-990002", "test_dead")
@@ -626,6 +640,8 @@ def test_verify_registry_hollow_swallowed_and_dead(tmp_path, monkeypatch):
     monkeypatch.setitem(_conf.SHIPPED, "C-990032", "test_tuple_negative")
     monkeypatch.setitem(_conf.SHIPPED, "C-990033", "test_multi_handler")
     monkeypatch.setitem(_conf.SHIPPED, "C-990034", "test_live_then_swallowed")
+    monkeypatch.setitem(_conf.SHIPPED, "C-990035", "test_tuple_reversed")
+    monkeypatch.setitem(_conf.SHIPPED, "C-990036", "test_handlers_reversed")
     _ok, _problems = _conf.verify_registry(tmp_path)
     assert any("hollow test test_swallowed" in _p for _p in _problems)
     assert any("hollow test test_dead" in _p for _p in _problems)
@@ -667,6 +683,9 @@ def test_verify_registry_hollow_swallowed_and_dead(tmp_path, monkeypatch):
     assert any("hollow test test_multi_handler" in _p for _p in _problems)
     assert not any("hollow test test_live_then_swallowed" in _p
                    for _p in _problems)
+    assert any("hollow test test_tuple_reversed" in _p for _p in _problems)
+    assert any("hollow test test_handlers_reversed" in _p
+               for _p in _problems)
     assert _orig_spec_ids is not None
 
 
